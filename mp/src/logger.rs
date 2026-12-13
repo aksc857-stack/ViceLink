@@ -24,6 +24,11 @@ const MAX_LOG_BYTES: u64 = 1024 * 1024 * 1024;
 enum LogMsg {
     Line { important: bool, text: String },
     Profile(String),
+    /// Co-op log (0.17.0): start a new `ViceLink-coop-<date>_<time>.log` next to the main log
+    /// that gets every line too (`false`: close it).
+    Coop(bool),
+    /// A line for the co-op log only.
+    CoopOnly(String),
     Flush,
     Shutdown,
 }
@@ -79,6 +84,20 @@ impl LogHandle {
     /// Enqueues a pre-formatted `profile.log` summary or hitch block. Never blocks the caller.
     pub fn profile(&self, block: String) {
         if let Err(TrySendError::Full(_)) = self.tx.try_send(LogMsg::Profile(block)) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Starts a new co-op log file next to `ViceLink.log`: from now every line also goes there,
+    /// with the [`Self::coop`] details. `false` closes it.
+    pub fn coop_log(&self, on: bool) {
+        let _ = self.tx.send(LogMsg::Coop(on));
+    }
+
+    /// A detail line for the co-op log only (dropped when no co-op log is open).
+    pub fn coop(&self, msg: impl Into<String>) {
+        let line = format!("{} | COOP  | {}\r\n", format_local_hms_ms(), msg.into());
+        if let Err(TrySendError::Full(_)) = self.tx.try_send(LogMsg::CoopOnly(line)) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -178,12 +197,19 @@ fn open_append_writer(path: &PathBuf) -> Option<BufWriter<File>> {
 fn run_log_thread(log_path: PathBuf, profile_path: PathBuf, rx: mpsc::Receiver<LogMsg>) {
     let mut main_writer = open_append_writer(&log_path);
     let mut prof_writer: Option<BufWriter<File>> = None;
+    let mut coop_writer: Option<BufWriter<File>> = None;
     let mut main_dirty = false;
     let mut prof_dirty = false;
 
     loop {
         match rx.recv_timeout(FLUSH_INTERVAL) {
             Ok(LogMsg::Line { important, text }) => {
+                if let Some(w) = coop_writer.as_mut() {
+                    let _ = w.write_all(text.as_bytes());
+                    if important {
+                        let _ = w.flush();
+                    }
+                }
                 if main_writer.is_none() {
                     main_writer = open_append_writer(&log_path);
                 }
@@ -207,7 +233,21 @@ fn run_log_thread(log_path: PathBuf, profile_path: PathBuf, rx: mpsc::Receiver<L
                     prof_dirty = false;
                 }
             }
+            Ok(LogMsg::Coop(on)) => {
+                if let Some(mut w) = coop_writer.take() {
+                    let _ = w.flush();
+                }
+                coop_writer = if on { open_append_writer(&coop_log_path(&log_path)) } else { None };
+            }
+            Ok(LogMsg::CoopOnly(text)) => {
+                if let Some(w) = coop_writer.as_mut() {
+                    let _ = w.write_all(text.as_bytes());
+                }
+            }
             Ok(LogMsg::Flush) => {
+                if let Some(w) = coop_writer.as_mut() {
+                    let _ = w.flush();
+                }
                 if main_dirty && let Some(w) = main_writer.as_mut() {
                     let _ = w.flush();
                     main_dirty = false;
@@ -218,6 +258,9 @@ fn run_log_thread(log_path: PathBuf, profile_path: PathBuf, rx: mpsc::Receiver<L
                 }
             }
             Ok(LogMsg::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
+                if let Some(w) = coop_writer.as_mut() {
+                    let _ = w.flush();
+                }
                 if let Some(w) = main_writer.as_mut() {
                     let _ = w.flush();
                 }
@@ -227,6 +270,9 @@ fn run_log_thread(log_path: PathBuf, profile_path: PathBuf, rx: mpsc::Receiver<L
                 break;
             }
             Err(RecvTimeoutError::Timeout) => {
+                if let Some(w) = coop_writer.as_mut() {
+                    let _ = w.flush();
+                }
                 if main_dirty && let Some(w) = main_writer.as_mut() {
                     let _ = w.flush();
                     main_dirty = false;
@@ -238,6 +284,28 @@ fn run_log_thread(log_path: PathBuf, profile_path: PathBuf, rx: mpsc::Receiver<L
             }
         }
     }
+}
+
+/// `ViceLink-coop-YYYY-MM-DD_HH-MM-SS.log` next to the main log: one file per co-op session.
+fn coop_log_path(main: &std::path::Path) -> PathBuf {
+    let (y, mo, d) = local_ymd();
+    let (h, m, s, _) = local_hms_ms();
+    main.with_file_name(format!("ViceLink-coop-{y:04}-{mo:02}-{d:02}_{h:02}-{m:02}-{s:02}.log"))
+}
+
+#[cfg(windows)]
+fn local_ymd() -> (u16, u16, u16) {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    let mut st: SYSTEMTIME = unsafe { core::mem::zeroed() };
+    // SAFETY: `st` is a valid stack-allocated `SYSTEMTIME`.
+    unsafe { GetLocalTime(&mut st) };
+    (st.wYear, st.wMonth, st.wDay)
+}
+
+#[cfg(not(windows))]
+fn local_ymd() -> (u16, u16, u16) {
+    (0, 0, 0)
 }
 
 /// Formats local wall-clock time as `HH:MM:SS` (for `profile.log` S5 §5.3 lines).

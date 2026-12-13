@@ -565,6 +565,27 @@ pub fn scan_ambient_candidates(
     is_excluded: impl Fn(usize, u64) -> bool,
     out: &mut Vec<AmbientCandidate>,
 ) -> usize {
+    scan_candidates_of(slab, cursor, max_slots, max_candidates, center, radius_m, rvas, is_excluded, is_ambient_pop_type, out)
+}
+
+/// `MISSION` population type (7): people a story mission's script made (its enemies, its crew).
+pub const POPTYPE_MISSION: u8 = 7;
+
+/// [`scan_ambient_candidates`] with the population types `accept` allows (read only: never
+/// pass this to anything that deletes).
+#[allow(clippy::too_many_arguments)]
+pub fn scan_candidates_of(
+    slab: &PoolSlab,
+    cursor: &mut usize,
+    max_slots: usize,
+    max_candidates: usize,
+    center: [f32; 3],
+    radius_m: f32,
+    rvas: &RvaTable,
+    is_excluded: impl Fn(usize, u64) -> bool,
+    accept: impl Fn(u8) -> bool,
+    out: &mut Vec<AmbientCandidate>,
+) -> usize {
     out.clear();
     let max_count = slab.max_count;
     if max_count == 0
@@ -625,7 +646,7 @@ pub fn scan_ambient_candidates(
             continue;
         };
         let pop = ((pop_word >> 18) & 0xF) as u8;
-        if !is_ambient_pop_type(pop) {
+        if !accept(pop) {
             continue;
         }
 

@@ -64,10 +64,10 @@ pub fn set_live_empty_world(enabled: bool) {
     EMPTY_WORLD_LIVE.store(enabled, Ordering::Release);
 }
 
-/// Reads the live `empty_world` toggle (`true` by default).
+/// Reads the live `empty_world` toggle (`true` by default). Always off in a co-op session.
 #[inline]
 pub fn live_empty_world() -> bool {
-    EMPTY_WORLD_LIVE.load(Ordering::Acquire)
+    EMPTY_WORLD_LIVE.load(Ordering::Acquire) && !crate::coop::active()
 }
 
 /// Updates the live `[sync] pose_sync` toggle read on the game thread.
@@ -232,6 +232,8 @@ pub struct MpConfig {
     pub duel_own_weapons: bool,
     /// When hosting, shared NPCs and zones (0.8.0; default `true` since 0.13.0).
     pub npc_sync: bool,
+    /// Host a co-op server (0.17.0): story world on, Jason and Lucia one player each.
+    pub coop: bool,
     /// Our random friend id (`friend_key`, hex); generated on first start.
     pub friend_key: u64,
     /// Saved friends (`friends = Name#1234=<id hex>, ...`).
@@ -304,6 +306,7 @@ impl Default for MpConfig {
             duel_minutes: 30,
             duel_arena_m: 60,
             npc_sync: true,
+            coop: false,
             duel_own_weapons: true,
             pvp: true,
             server_password: String::new(),
@@ -512,6 +515,11 @@ impl MpConfig {
                 // 0.13.0: on by default; renamed again so every saved `shared_npcs = false` (the
                 // 0.9.0 to 0.12.0 default) starts on once. Both old keys are read and ignored.
                 "npc_sync" | "shared_npcs" => {}
+                "coop" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.coop = b;
+                    }
+                }
                 "shared_people" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.npc_sync = b;
@@ -680,6 +688,7 @@ impl MpConfig {
         out.push_str(&format!("duel_minutes = {} ; 1v1 time limit, 0 = none\r\n", self.duel_minutes));
         out.push_str(&format!("duel_arena_m = {} ; 1v1 arena radius in metres\r\n", self.duel_arena_m));
         out.push_str(&format!("shared_people = {} ; when hosting: players near each other see the same people\r\n", self.npc_sync));
+        out.push_str(&format!("coop = {} ; when hosting: co-op server (story world stays on, Jason and Lucia one player each)\r\n", self.coop));
         out.push_str(&format!("duel_weapons = {} ; own = each fights with what they carry, set = both get the server's duel weapons\r\n", if self.duel_own_weapons { "own" } else { "set" }));
         out.push_str(&format!("password = {} ; empty = anyone can join\r\n", self.server_password));
         out.push_str("\r\n[sync]\r\n");
@@ -1044,6 +1053,7 @@ mod tests {
             duel_own_weapons: false,
             invite_sound: 3,
             npc_sync: true,
+            coop: false,
             server_password: "hunter2".into(),
             join_password: "abc".into(),
             friend_key: 0x1234_5678_9abc_def0,

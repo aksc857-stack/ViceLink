@@ -297,6 +297,19 @@ pub fn copy_in_seat(gt: &GameThread, ctx: &PedContext<'_>, ped: u64, veh: u64, s
     copy_seat_check(gt, ctx, ped, veh, seat) == Some(true)
 }
 
+/// Co-op: the story's own Jason or Lucia (same model as the copy `ped`) sits in `seat` of `veh`:
+/// a mission seated it there (0.17.0 test: the copy and the mission's Jason took turns in the
+/// passenger seat, the door opening every 1.5 s). Returns that ped.
+pub fn story_stand_in(gt: &GameThread, ctx: &PedContext<'_>, ped: u64, veh: u64, seat: u8) -> Option<u64> {
+    if !crate::coop::active() {
+        return None;
+    }
+    let seats = read_vehicle_seats(gt, ctx.base, ctx.rvas, ctx.veh_slab, ctx.ped_slab, veh);
+    let other = (*seats.occupants.get(usize::from(seat))?).filter(|&p| p != ped)?;
+    let model = vicelink_game::ped::read_ped_model_hash64(ctx, other);
+    (crate::profile::is_story_lead(model) && model == vicelink_game::ped::read_ped_model_hash64(ctx, ped)).then_some(other)
+}
+
 /// Whether the game has `ped` in any seat of `veh`.
 pub fn copy_in_any_seat(gt: &GameThread, ctx: &PedContext<'_>, ped: u64, veh: u64) -> bool {
     let seats = read_vehicle_seats(gt, ctx.base, ctx.rvas, ctx.veh_slab, ctx.ped_slab, veh);

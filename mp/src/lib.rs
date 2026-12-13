@@ -18,6 +18,7 @@ pub mod characters;
 pub mod account;
 pub mod chat;
 pub mod config;
+pub mod coop;
 pub mod driver;
 pub mod friends;
 pub mod game_icons;

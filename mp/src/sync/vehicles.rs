@@ -3448,9 +3448,10 @@ impl VehiclesModule {
                         log.info(format!("[sync_vehicles] copy net_id={net_id:#x} is damage-proof here: only its owner's game damages it"));
                     }
                 }
-                // A real wreck on the owner's side (not only a dead engine): ours goes up too.
+                // A real wreck on the owner's side: wrecked AND a dead engine. `IS_VEHICLE_WRECKED`
+                // alone was true for a sound jet ski (0.17.0 co-op test, `antiquechase`), and ours blew up.
                 if rv.wrecked_entity != entity
-                    && rv.buffer.latest().is_some_and(|l| (l.state.flags & vflag::WRECKED) != 0)
+                    && rv.buffer.latest().is_some_and(|l| l.state.flags & (vflag::WRECKED | vflag::DESTROYED) == vflag::WRECKED | vflag::DESTROYED)
                     && let Some(h) = get_script_handle(gt, base, rvas, entity)
                 {
                     use vicelink_game::natives::{self, Arg, rva};

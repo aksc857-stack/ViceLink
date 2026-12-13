@@ -187,6 +187,46 @@ unsafe extern "system" fn mp_main_tick_trampoline(user_data: usize) {
     }));
 }
 
+/// Trampoline for the game's pause-safe tick (`0xb0c990`, every frame, paused or not; the main
+/// tick runs inside it only when the game is not paused).
+unsafe extern "system" fn mp_pause_tick_trampoline(user_data: usize) {
+    if user_data == 0 {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: same context as `mp_main_tick_trampoline`, dropped after its token.
+        let ctx = unsafe { &*(user_data as *const GameTickContext) };
+        ctx.on_pause_safe_tick();
+    }));
+}
+
+impl GameTickContext {
+    /// Every frame, also while paused: the paused state for the others, and the end of a co-op
+    /// cutscene hold (`MISC::SET_GAME_PAUSED(false)`, handler `0x3E906E0`).
+    pub fn on_pause_safe_tick(&self) {
+        if crate::coop::on_pause_safe_tick() {
+            // SAFETY: the pause-safe callsite runs on the game's main thread (it calls the main tick).
+            let game = unsafe { GameThread::assert_current_thread() };
+            let f = self.rvas.get("native.set_game_paused").unwrap_or(0x03E9_06E0);
+            let _ = vicelink_game::natives::call(&game, self.title_base, f, &[vicelink_game::natives::Arg::Bool(false)]);
+        }
+    }
+}
+
+/// Registers the pause-safe tick (co-op holds, paused state). `None` when `rvas.json` lacks it.
+pub fn register_pause_tick(hub: &HookHub, ctx: &GameTickContext) -> Option<Result<TickToken, vicelink_hookhub::HubError>> {
+    if ctx.rvas.pause_safe_tick_callsite == 0 || ctx.rvas.pause_safe_tick_orig_target == 0 {
+        return None;
+    }
+    let spec = CallsiteSpec {
+        kind: CallsiteKind::PauseSafeTick,
+        callsite_addr: (ctx.title_base as usize).wrapping_add(ctx.rvas.pause_safe_tick_callsite as usize),
+        expected_orig_target: (ctx.title_base as usize).wrapping_add(ctx.rvas.pause_safe_tick_orig_target as usize),
+        allow_foreign_e8_chain: true,
+    };
+    Some(hub.register_callsite(spec, PRIORITY_MP, mp_pause_tick_trampoline, ctx as *const GameTickContext as usize))
+}
+
 /// Registers `MainTick` with `HookHub` at `PRIORITY_MP` (strictly after `PRIORITY_TRAINER`).
 pub fn register_main_tick(
     hub: &HookHub,

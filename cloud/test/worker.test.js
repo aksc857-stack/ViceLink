@@ -48,6 +48,11 @@ test("heartbeat, list, rate limit, secret, delete: same contract as master/", as
   j = await r.json();
   assert.deepEqual(j.servers.map((s) => s.name), ["alpha", "Vice Nights"]);
   assert.equal(j.servers[0].address, "https://swift-apple.trycloudflare.com");
+  assert.equal(j.servers[0].coop, false);
+  await handle(req("POST", "/v1/heartbeat", hb({ server_id: "c".repeat(32), name: "story", coop: true, proto_version: 4 })), env, { now: t + 12_000 });
+  r = await handle(req("GET", "/v1/servers?proto=4"), env, { now: t + 12_000 });
+  assert.equal((await r.json()).servers.find((s) => s.name === "story").coop, true);
+  await handle(req("DELETE", "/v1/heartbeat/" + "c".repeat(32), undefined, { "x-server-secret": hb().secret }), env, { now: t + 12_000 });
   assert.ok(!("secret" in j.servers[0]));
   r = await handle(req("GET", "/v1/servers?proto=3"), env, { now: t + 12_000 });
   assert.equal((await r.json()).count, 1);

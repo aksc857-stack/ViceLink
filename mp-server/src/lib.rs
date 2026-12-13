@@ -131,7 +131,8 @@ pub struct ServerHandle {
 ///
 /// UDP socket binding happens synchronously before returning so port-in-use errors are surfaced
 /// immediately to the caller.
-pub fn start(cfg: Config) -> io::Result<ServerHandle> {
+pub fn start(mut cfg: Config) -> io::Result<ServerHandle> {
+    cfg.cap_coop_players();
     let (socks, port) = Sockets::bind(cfg.port)?;
     let (v4, v6) = (socks.v4.is_some(), socks.v6.is_some());
     let (ctrl_tx, ctrl_rx) = mpsc::channel::<Control>();
@@ -158,6 +159,7 @@ pub fn start(cfg: Config) -> io::Result<ServerHandle> {
         proto_version: vicelink_mp_proto::PROTO_VERSION,
         public: cfg.public,
         uses_tunnel: cfg.tunnel,
+        coop: cfg.coop,
         port,
         ws_port: None,
         tunnel_url: None,

@@ -65,6 +65,9 @@ pub fn format_browser_row(entry: &MasterServerEntry) -> BrowserRow {
     } else {
         format!("{name}   {}/{}   {host_name}", entry.players, entry.max_players)
     };
+    if entry.coop {
+        label.push_str("   Co-op");
+    }
     if is_full {
         label.push_str(" (full)");
     }
@@ -304,7 +307,7 @@ impl MpMenuController {
         ctrl
     }
 
-    /// Returns the formatted version badge (`"Vice Link 0.16.0"`).
+    /// Returns the formatted version badge (`"Vice Link 0.17.0"`).
     pub fn version_badge() -> String {
         format!("Vice Link {MP_VERSION}{MP_PRERELEASE}")
     }
@@ -1080,6 +1083,11 @@ impl MpMenuController {
                 });
                 self.sync_character_pages();
             }
+            UiAction::Triggered(id) if id == "prof_story" => {
+                let _ = crate::profile::play_story();
+                self.pick_trying = None;
+                self.sync_character_pages();
+            }
             UiAction::Triggered(id) if id == "prof_delete" => {
                 self.ui.with_menu_mut(|m| {
                     m.show_confirm(
@@ -1377,6 +1385,10 @@ impl MpMenuController {
                     fx.empty_world_changed = Some(value);
                 }
                 "host_freeze_time" => crate::sync::world_env::request_freeze_time(value),
+                "host_coop" => {
+                    self.config.coop = value;
+                    fx.save_config = true;
+                }
                 "settings_pvp" => {
                     self.config.pvp = value;
                     crate::sync::combat::set_host_pvp_setting(value);
@@ -1949,7 +1961,7 @@ impl MpMenuController {
             if let Some(page) = m.page_mut("host") {
                 for item in &mut page.items {
                     match item.id.as_str() {
-                        "host_start" => item.enabled = !active,
+                        "host_start" | "host_coop" => item.enabled = !active,
                         "host_copy_link" => item.enabled = can_copy,
                         "host_stop" => item.enabled = active,
                         "host_status" => {
@@ -2029,7 +2041,8 @@ impl MpMenuController {
 
     /// Connected without a character: open the menu on the picker (Jason/Lucia aren't allowed).
     fn force_picker_if_needed(&mut self) {
-        if !self.session.is_connected() || !crate::profile::is_loaded() || crate::profile::has_character() {
+        // Co-op: Jason and Lucia may be played (the server gives each to one player).
+        if !self.session.is_connected() || !crate::profile::is_loaded() || crate::profile::has_character() || crate::coop::active() {
             return;
         }
         self.ui.with_menu_mut(|m| {
@@ -2098,6 +2111,9 @@ impl MpMenuController {
         for (i, c) in prof.saved.iter().enumerate() {
             let now = prof.character.as_ref() == Some(c);
             items.push(MenuItem::action(format!("prof_slot_{i}"), format!("Saved: {}{}", c.name, if now { "  (current)" } else { "" })).with_enabled(!now));
+        }
+        if crate::coop::active() && prof.character.is_some() {
+            items.push(MenuItem::action("prof_story", "Play My Story Character (Jason or Lucia)"));
         }
         items.push(MenuItem::action("prof_delete", "Delete My Profile"));
 
@@ -2338,6 +2354,7 @@ fn build_mp_menu(
 
     let mut host_items = vec![
         MenuItem::action("host_start", "Start Hosting").with_enabled(!host_status.active),
+        MenuItem::toggle("host_coop", "Co-op (story world, Jason and Lucia)", config.coop).with_enabled(!host_status.active),
         MenuItem::action("host_copy_link", "Copy Link")
             .with_enabled(host_status.active && host_status.share_link.is_some()),
         MenuItem::action("host_stop", "Stop Hosting").with_enabled(host_status.active),
@@ -2878,11 +2895,11 @@ mod tests {
         assert!(!ctrl.ui.is_visible());
         assert!(ctrl.ui.hud.is_empty());
 
-        // Open menu -> bottom-right shows "Vice Link 0.16.0", top-left stays empty.
+        // Open menu -> bottom-right shows "Vice Link 0.17.0", top-left stays empty.
         ctrl.handle_event(InputEvent::ToggleOpen);
         assert!(ctrl.ui.menu.is_open());
         assert_eq!(ctrl.ui.hud.top_left, "");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.16.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.17.0");
 
         // Navigate to Settings -> Preview HUD -> turn On.
         ctrl.handle_event(InputEvent::Right); // Host
@@ -2897,7 +2914,7 @@ mod tests {
         ctrl.handle_event(InputEvent::Select);
         assert!(ctrl.preview_hud);
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.16.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.17.0");
 
         // Close menu -> Preview HUD stays visible with both corners.
         let fx = ctrl.handle_event(InputEvent::ToggleOpen);
@@ -2905,7 +2922,7 @@ mod tests {
         assert!(!ctrl.ui.menu.is_open());
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.16.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.17.0");
 
         // Verify layout renders the em-dash and middle dot without falling back to '?'; with the
         // menu closed the only shapes are the status pill's shadow, fill and outline (0.15.0).
@@ -3008,7 +3025,7 @@ mod tests {
         // Live HUD is always shown while connected, even when menu is closed.
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "46 ms · 3/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.16.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.17.0");
 
         // With presence notice active.
         ctrl.sync_session(&connected_snap, &host_snap, Some("Alex joined"));
@@ -3187,7 +3204,7 @@ mod tests {
                 .find(|i| i.id == id)
                 .and_then(MenuItem::right_text)
         };
-        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.16.0"));
+        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.17.0"));
         // Technical rows (load path, hook owner, position) are not shown to players any more.
         for gone in ["about_load_path", "about_menu_detected", "about_hub_owner", "about_player_pos"] {
             assert!(val(gone).is_none(), "{gone} still on the About page");
@@ -3576,6 +3593,17 @@ mod tests {
     }
 
     #[test]
+    fn coop_servers_say_so_in_the_list() {
+        let mut e: MasterServerEntry = serde_json::from_str(
+            r#"{"server_id":"a","name":"Story","host_name":"H","players":1,"max_players":4,"mp_version":"x","proto_version":3,"address":"1.2.3.4:1","uses_tunnel":false}"#,
+        )
+        .unwrap();
+        assert!(!format_browser_row(&e).label.contains("Co-op"));
+        e.coop = true;
+        assert!(format_browser_row(&e).label.contains("Co-op"));
+    }
+
+    #[test]
     fn browser_rows_format_sanitise_full_version_mismatch_cap_and_join() {
         let mut ctrl = test_controller();
         ctrl.handle_event(InputEvent::ToggleOpen);
@@ -3618,6 +3646,7 @@ mod tests {
                 proto_version: 3,
                 address: addr.into(),
                 uses_tunnel: addr.starts_with("https://"),
+                coop: false,
                 region: None,
                 last_seen: 1_700_000_000,
             }
@@ -3874,6 +3903,7 @@ mod tests {
                 proto_version: 3,
                 address: "https://vice-rp.trycloudflare.com".into(),
                 uses_tunnel: true,
+                coop: false,
                 region: Some("NA".into()),
                 last_seen: 1_700_000_000,
             },
@@ -3887,6 +3917,7 @@ mod tests {
                 proto_version: 3,
                 address: "203.0.113.9:27460".into(),
                 uses_tunnel: false,
+                coop: true,
                 region: Some("EU".into()),
                 last_seen: 1_700_000_000,
             },

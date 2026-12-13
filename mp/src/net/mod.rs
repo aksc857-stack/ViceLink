@@ -1174,6 +1174,8 @@ fn run_net_thread(
                                         }
                                     }
                                     other => {
+                                        // Co-op release/skip must work while our game (and its main tick) is paused.
+                                        crate::coop::on_net_event(&other);
                                         let _ = queues.inbound_events.try_push(NetEvent::ServerNotice(other));
                                     }
                                 }

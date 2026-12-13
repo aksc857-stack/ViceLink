@@ -139,6 +139,7 @@ export function validateHeartbeat(r, clientIp) {
     throw new Error(`max_players must be between 1 and ${LIMITS.maxPlayersLimit}`);
   if (!u16(r.players) || r.players > r.max_players) throw new Error("players must be <= max_players");
   if (typeof r.uses_tunnel !== "boolean") throw new Error("uses_tunnel must be true or false");
+  if (r.coop != null && typeof r.coop !== "boolean") throw new Error("coop must be true or false");
   let address;
   if (r.uses_tunnel) {
     if (r.address == null) throw new Error("address is required when uses_tunnel is true");
@@ -157,7 +158,7 @@ export function validateHeartbeat(r, clientIp) {
   }
   return {
     server_id: id.toLowerCase(), secret, name, host_name, players: r.players, max_players: r.max_players,
-    mp_version: v, proto_version: r.proto_version, address, uses_tunnel: r.uses_tunnel, region,
+    mp_version: v, proto_version: r.proto_version, address, uses_tunnel: r.uses_tunnel, coop: r.coop === true, region,
   };
 }
 
@@ -197,14 +198,14 @@ async function postHeartbeat(req, env, now) {
   }
   await env.DB.prepare(
     `INSERT INTO servers (server_id, secret, name, host_name, players, max_players, mp_version, proto_version,
-       address, uses_tunnel, region, owner_ip, last_seen_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+       address, uses_tunnel, coop, region, owner_ip, last_seen_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(server_id) DO UPDATE SET name=excluded.name, host_name=excluded.host_name, players=excluded.players,
        max_players=excluded.max_players, mp_version=excluded.mp_version, proto_version=excluded.proto_version,
-       address=excluded.address, uses_tunnel=excluded.uses_tunnel, region=excluded.region,
+       address=excluded.address, uses_tunnel=excluded.uses_tunnel, coop=excluded.coop, region=excluded.region,
        owner_ip=excluded.owner_ip, last_seen_ms=excluded.last_seen_ms`,
   )
     .bind(hb.server_id, hb.secret, hb.name, hb.host_name, hb.players, hb.max_players, hb.mp_version, hb.proto_version,
-      hb.address, hb.uses_tunnel ? 1 : 0, hb.region, ip, now)
+      hb.address, hb.uses_tunnel ? 1 : 0, hb.coop ? 1 : 0, hb.region, ip, now)
     .run();
   return json(200, {
     server_id: hb.server_id, address: hb.address, last_seen: Math.floor(now / 1000),
@@ -240,7 +241,7 @@ async function getServers(url, env, now) {
     proto = +p;
   }
   const { results } = await env.DB.prepare(
-    `SELECT server_id, name, host_name, players, max_players, mp_version, proto_version, address, uses_tunnel, region, last_seen_ms
+    `SELECT server_id, name, host_name, players, max_players, mp_version, proto_version, address, uses_tunnel, coop, region, last_seen_ms
      FROM servers WHERE last_seen_ms >= ?1 AND (?2 IS NULL OR proto_version = ?2)
      ORDER BY players DESC, lower(name) ASC, name ASC, server_id ASC LIMIT 2000`,
   ).bind(now - LIMITS.ttlMs, proto).all();
@@ -248,6 +249,7 @@ async function getServers(url, env, now) {
     const e = {
       server_id: r.server_id, name: r.name, host_name: r.host_name, players: r.players, max_players: r.max_players,
       mp_version: r.mp_version, proto_version: r.proto_version, address: r.address, uses_tunnel: !!r.uses_tunnel,
+      coop: !!r.coop,
     };
     if (r.region) e.region = r.region;
     e.last_seen = Math.floor(r.last_seen_ms / 1000);

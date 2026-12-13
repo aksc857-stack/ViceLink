@@ -50,6 +50,8 @@ pub struct ServerInfo {
     pub proto_version: u8,
     pub public: bool,
     pub uses_tunnel: bool,
+    /// Co-op server (0.17.0): shown as "Co-op" in the server list.
+    pub coop: bool,
     pub port: u16,
     pub ws_port: Option<u16>,
     pub tunnel_url: Option<String>,
@@ -87,6 +89,19 @@ pub struct Client {
     pub friend_id: Option<u64>,
     /// Since when this player's states show a story character (Jason/Lucia); `None` = an MP one.
     pub story_since: Option<Instant>,
+    /// Co-op: the story character (Jason/Lucia model) this player holds.
+    pub story_claim: Option<u64>,
+    /// Co-op: since when this player plays a story character someone else holds.
+    pub story_taken_since: Option<Instant>,
+    /// Co-op: what this player's game last said: (on a story mission, in a cutscene, mission hash).
+    pub coop_story: (bool, bool, u32),
+    /// Co-op: the last cutscene (its number in the mission) this player reached, the last one
+    /// the server let play for them, and whether they voted to skip the current one.
+    pub coop_scene: u32,
+    pub coop_released: u32,
+    pub coop_skip: bool,
+    /// Co-op: this player's vote for a lock-on option (control hash) and its order.
+    pub coop_choice: Option<(u32, u64)>,
     /// `/login` succeeded this session (0.5.0).
     pub is_admin: bool,
     /// Wrong `/login` passwords so far.
@@ -116,6 +131,8 @@ pub struct Server {
     pub cfg: Config,
     pub clients: Vec<Client>,
     pub registry: EntityRegistry,
+    /// Co-op: order of lock-on option votes (a tie goes to the first).
+    pub coop_choice_seq: u64,
     pub started: Instant,
     next_player_id: u16,
     next_ping_nonce: u32,
@@ -171,7 +188,8 @@ pub fn voice_gain(dist: f32, range: f32) -> Option<u8> {
 
 impl Server {
     /// Creates a new protocol v3 server instance using `cfg` and start clock `now`.
-    pub fn new(cfg: Config, now: Instant) -> Self {
+    pub fn new(mut cfg: Config, now: Instant) -> Self {
+        cfg.cap_coop_players();
         let next_roster_at = now + cfg.roster_interval;
         let bans = Bans::load(cfg.bans_file.clone());
         if !bans.is_empty() {
@@ -192,6 +210,7 @@ impl Server {
             cfg,
             clients: Vec::new(),
             registry: EntityRegistry::new(),
+            coop_choice_seq: 0,
             started: now,
             next_player_id: 0,
             next_ping_nonce: 1,
@@ -276,6 +295,7 @@ impl Server {
             proto_version: PROTO_VERSION,
             public: self.cfg.public,
             uses_tunnel: self.uses_tunnel(),
+            coop: self.cfg.coop,
             port: self.cfg.port,
             ws_port: self.ws_port,
             tunnel_url: self.tunnel_url.clone(),
@@ -560,7 +580,7 @@ impl Server {
         let id = self.alloc_player_id();
         let session_token = self.alloc_session_token();
         let name = self.unique_name(&hello.player_name);
-        let npc_mask = if self.cfg.npc_sync { u32::MAX } else { !caps::NPC_SYNC };
+        let npc_mask = (if self.cfg.npc_sync || self.cfg.coop { u32::MAX } else { !caps::NPC_SYNC }) & if self.cfg.coop { u32::MAX } else { !caps::COOP };
         let negotiated_caps = hello.caps & self.cfg.server_caps & npc_mask;
 
         let mut reliable = ReliableChannel::new();
@@ -603,6 +623,13 @@ impl Server {
             last_looks: None,
             friend_id: None,
             story_since: None,
+            story_claim: None,
+            story_taken_since: None,
+            coop_story: (false, false, 0),
+            coop_scene: 0,
+            coop_released: 0,
+            coop_skip: false,
+            coop_choice: None,
             is_admin: false,
             login_failures: 0,
             account: None,
@@ -871,7 +898,14 @@ impl Server {
             }
             c.id
         };
+        let mut out = if self.cfg.coop { self.coop_story_claim(idx, msg.state.model_hash, now) } else { Vec::new() };
+        if self.cfg.coop && self.clients[idx].story_taken_since.is_some_and(|t| now.saturating_duration_since(t) >= STORY_CHARACTER_GRACE) {
+            self.cfg.logger.warn(format!("Kicking player {sender_id}: still a story character someone else plays after {STORY_CHARACTER_GRACE:?}"));
+            out.extend(self.kick(sender_id, Some("That story character is taken on this co-op server: choose another one (Profile)"), now));
+            return out;
+        }
         if self.cfg.require_character
+            && !self.cfg.coop
             && self.clients[idx].story_since.is_some_and(|t| now.saturating_duration_since(t) >= STORY_CHARACTER_GRACE)
         {
             self.cfg.logger.warn(format!("Kicking player {sender_id}: still a story character (Jason/Lucia) after {STORY_CHARACTER_GRACE:?}"));
@@ -890,10 +924,57 @@ impl Server {
             payload: Payload::PlayerState(msg),
         };
         let Ok(base_bytes) = relay_pkt.encode() else {
-            return Vec::new();
+            return out;
         };
 
-        self.relay_state_bytes(sender_id, msg.state.pos, &base_bytes, u64::from(sender_id), urgent, now)
+        out.extend(self.relay_state_bytes(sender_id, msg.state.pos, &base_bytes, u64::from(sender_id), urgent, now));
+        out
+    }
+
+    /// Co-op: Jason and Lucia go to one player each, the first one seen playing them. A second
+    /// one is told once and gets [`STORY_CHARACTER_GRACE`]; leaving or changing body frees it.
+    fn coop_story_claim(&mut self, idx: usize, model: u64, now: Instant) -> Vec<Datagram> {
+        if model == 0 {
+            return Vec::new();
+        }
+        let id = self.clients[idx].id;
+        if !STORY_MODELS.contains(&model) {
+            if let Some(old) = self.clients[idx].story_claim.take() {
+                self.cfg.logger.info(format!("[coop] {} let go of story character {old:#x}", self.clients[idx].name));
+            }
+            self.clients[idx].story_taken_since = None;
+            return Vec::new();
+        }
+        if self.clients[idx].story_claim == Some(model) {
+            return Vec::new();
+        }
+        if self.clients[idx].coop_story.0 {
+            // On a story mission: a mission that needs only Jason or only Lucia may switch this
+            // player to the other one. That is the story's doing, so it is not a conflict.
+            self.clients[idx].story_taken_since = None;
+            return Vec::new();
+        }
+        let holder = self.clients.iter().find(|c| c.id != id && c.story_claim == Some(model)).map(|c| c.name.clone());
+        let who = if model == STORY_MODELS[0] { "Lucia" } else { "Jason" };
+        match holder {
+            None => {
+                let c = &mut self.clients[idx];
+                c.story_claim = Some(model);
+                c.story_taken_since = None;
+                self.cfg.logger.info(format!("[coop] {} plays {who}", c.name));
+                Vec::new()
+            }
+            Some(holder) => {
+                self.clients[idx].story_claim = None;
+                if self.clients[idx].story_taken_since.is_some() {
+                    return Vec::new();
+                }
+                self.clients[idx].story_taken_since = Some(now);
+                let name = self.clients[idx].name.clone();
+                self.cfg.logger.info(format!("[coop] {name} is {who} too, but {holder} plays {who}: told to pick another character"));
+                self.tell(id, &format!("{holder} plays {who} on this co-op server. Pick another character (Profile) within 2 minutes."), now)
+            }
+        }
     }
 
     /// Relays one voice frame to every `VOICE` peer within `voice_range_m`, with the volume set
@@ -2093,6 +2174,91 @@ mod tests {
         let _ = srv.on_datagram(addr(2), &state(2, 0x1234), t0 + Duration::from_secs(100));
         let _ = srv.on_datagram(addr(2), &state(3, STORY_MODELS[0]), t0 + Duration::from_secs(130));
         assert_eq!(srv.clients.len(), 1);
+    }
+
+    #[test]
+    fn coop_gives_each_story_character_to_one_player() {
+        let state = |seq: u16, model: u64| {
+            Packet::new(seq, 0, 0, 20, Payload::PlayerState(PlayerStateMsg {
+                player_id: 0,
+                state: PlayerState { model_hash: model, ..PlayerState::default() },
+            }))
+            .encode()
+            .unwrap()
+        };
+        let (lucia, jason) = (STORY_MODELS[0], STORY_MODELS[1]);
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config { coop: true, require_character: true, ..Config::default() }, t0);
+        for n in 1..=4 {
+            let _ = srv.on_datagram(addr(n), &hello_bytes(u32::from(n), &format!("P{n}")), t0);
+        }
+        assert!(srv.clients.iter().all(|c| c.caps & caps::COOP != 0 && c.caps & caps::NPC_SYNC != 0));
+        let _ = srv.on_datagram(addr(1), &state(1, jason), t0);
+        let _ = srv.on_datagram(addr(2), &state(1, lucia), t0);
+        let _ = srv.on_datagram(addr(3), &state(1, jason), t0);
+        let _ = srv.on_datagram(addr(4), &state(1, 0x1234), t0);
+        assert_eq!(srv.clients[0].story_claim, Some(jason));
+        assert_eq!(srv.clients[1].story_claim, Some(lucia));
+        assert!(srv.clients[2].story_claim.is_none() && srv.clients[2].story_taken_since.is_some());
+        // Story characters stay past the old 2-minute rule; only the second Jason goes.
+        let late = t0 + STORY_CHARACTER_GRACE + Duration::from_secs(1);
+        for n in 1..=3 {
+            let _ = srv.on_datagram(addr(n), &state(2, if n == 2 { lucia } else { jason }), late);
+        }
+        assert_eq!(srv.clients.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["P1", "P2", "P4"]);
+        // Jason's player picks someone else: Jason is free for the next one.
+        let _ = srv.on_datagram(addr(1), &state(3, 0x5678), late);
+        let _ = srv.on_datagram(addr(4), &state(2, jason), late);
+        assert_eq!(srv.clients[2].story_claim, Some(jason));
+        // P2 (Lucia) starts a mission that switches them to Jason: no warning, no kick.
+        let _ = srv.run_command(srv.clients[1].id, "/coopstory 1 0 abc", late);
+        assert_eq!(srv.clients[1].coop_story, (true, false, 0xabc));
+        let much_later = late + STORY_CHARACTER_GRACE * 2;
+        let _ = srv.on_datagram(addr(2), &state(2, jason), late);
+        let _ = srv.on_datagram(addr(2), &state(3, jason), much_later);
+        assert_eq!(srv.clients.len(), 3);
+        assert!(srv.clients[1].story_taken_since.is_none());
+        // Without coop nothing changes: no claims, no COOP cap.
+        let mut plain = Server::new(Config::default(), t0);
+        let _ = plain.on_datagram(addr(1), &hello_bytes(1, "A"), t0);
+        let _ = plain.on_datagram(addr(1), &state(1, jason), t0);
+        assert!(plain.clients[0].story_claim.is_none() && plain.clients[0].caps & caps::COOP == 0);
+    }
+
+    #[test]
+    fn coop_cutscene_waits_for_everyone_and_skips_by_vote() {
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config { coop: true, ..Config::default() }, t0);
+        for n in 1..=3 {
+            let _ = srv.on_datagram(addr(n), &hello_bytes(u32::from(n), &format!("P{n}")), t0);
+        }
+        let (a, b) = (srv.clients[0].id, srv.clients[1].id);
+        let has = |out: &[Datagram], n: u8, ev: SessionEvent| events_for(out, addr(n)).iter().filter_map(decode_session_event).any(|e| e == ev);
+        let _ = srv.run_command(a, "/coopstory 1 0 1", t0);
+        let _ = srv.run_command(b, "/coopstory 1 0 2", t0);
+        // A reaches scene 1 first: nobody released until B gets there too.
+        let out = srv.run_command(a, "/coopscene 1", t0);
+        assert!(!has(&out, 1, SessionEvent::CoopRelease { scene: 1 }));
+        let out = srv.run_command(b, "/coopscene 1", t0);
+        assert!(has(&out, 1, SessionEvent::CoopRelease { scene: 1 }) && has(&out, 2, SessionEvent::CoopRelease { scene: 1 }));
+        // Both watch it; P3 (not on the mission) is told to wait.
+        let out = srv.run_command(a, "/coopstory 1 1 1", t0);
+        assert!(events_for(&out, addr(3)).iter().filter_map(decode_session_event).any(|e| matches!(e, SessionEvent::Info { ref text } if text.contains("wait"))));
+        let _ = srv.run_command(b, "/coopstory 1 1 2", t0);
+        // One vote is not enough; the second makes everyone skip.
+        let out = srv.run_command(a, "/coopskip", t0);
+        assert!(!has(&out, 1, SessionEvent::CoopSkip { scene: 1 }));
+        let out = srv.run_command(b, "/coopskip", t0);
+        assert!(has(&out, 1, SessionEvent::CoopSkip { scene: 1 }) && has(&out, 2, SessionEvent::CoopSkip { scene: 1 }));
+        // Lock-on choices: A votes, B is asked; B votes differently: the first vote wins (tie).
+        let out = srv.run_command(a, "/coopchoice 26a18f47", t0);
+        assert!(!has(&out, 1, SessionEvent::CoopChoice { control: 0x26a1_8f47 }));
+        let out = srv.run_command(b, "/coopchoice f63a17f9", t0);
+        assert!(has(&out, 1, SessionEvent::CoopChoice { control: 0x26a1_8f47 }) && has(&out, 2, SessionEvent::CoopChoice { control: 0x26a1_8f47 }));
+        // B leaves the mission while A waits at scene 2: A goes on.
+        let _ = srv.run_command(a, "/coopscene 2", t0);
+        let out = srv.run_command(b, "/coopstory 0 0 0", t0);
+        assert!(has(&out, 1, SessionEvent::CoopRelease { scene: 2 }));
     }
 
     #[test]

@@ -63,9 +63,16 @@ impl Zones {
 /// Ascending id order: a player keeps its previous owner while within [`ZONE_EXIT_M`], else
 /// follows the nearest owner within [`ZONE_ENTER_M`], else owns a zone. Owners are never
 /// followers, so there are no chains; no position → own zone.
+#[cfg(test)]
 pub fn assign_zones(players: &[(u16, Option<[f32; 3]>)], prev: &HashMap<u16, u16>) -> HashMap<u16, u16> {
+    assign_zones_first(players, prev, &[])
+}
+
+/// [`assign_zones`], but players in `first` are placed before everyone (co-op: a player on a
+/// story mission owns the zone, so the mission's enemies are the ones shared).
+pub fn assign_zones_first(players: &[(u16, Option<[f32; 3]>)], prev: &HashMap<u16, u16>, first: &[u16]) -> HashMap<u16, u16> {
     let mut sorted = players.to_vec();
-    sorted.sort_unstable_by_key(|&(id, _)| id);
+    sorted.sort_unstable_by_key(|&(id, _)| (!first.contains(&id), id));
     let mut owners: Vec<(u16, [f32; 3])> = Vec::new();
     let mut out = HashMap::with_capacity(sorted.len());
     for (id, pos) in sorted {
@@ -170,7 +177,12 @@ impl Server {
             .filter(|&i| self.npc_client(i))
             .map(|i| (self.clients[i].id, self.clients[i].pos()))
             .collect();
-        let next = assign_zones(&players, &self.zones.owner_of);
+        let on_mission: Vec<u16> = if self.cfg.coop {
+            self.clients.iter().filter(|c| c.coop_story.0).map(|c| c.id).collect()
+        } else {
+            Vec::new()
+        };
+        let next = assign_zones_first(&players, &self.zones.owner_of, &on_mission);
         let mut out = Vec::new();
         // Owners that stopped owning lose their people before anyone is told the new zones.
         let lost: Vec<u16> = self
@@ -476,6 +488,10 @@ mod tests {
         assert_eq!((z[&1], z[&2], z[&3]), (1, 2, 2));
         // #3 between them but nearer #1: follows #1, and #2 never follows a follower.
         let z = assign_zones(&[(1, at(0.0)), (2, at(500.0)), (3, at(200.0))], &HashMap::new());
+        // Co-op: player 2 runs a mission, so it owns the zone and player 1 (owner before) follows.
+        let prev: HashMap<u16, u16> = [(1, 1), (2, 1)].into_iter().collect();
+        let m = assign_zones_first(&[(1, at(0.0)), (2, at(100.0))], &prev, &[2]);
+        assert_eq!((m[&1], m[&2]), (2, 2));
         assert_eq!((z[&2], z[&3]), (2, 1));
     }
 }

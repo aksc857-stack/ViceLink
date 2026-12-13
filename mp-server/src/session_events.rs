@@ -49,6 +49,15 @@ pub enum SessionEvent {
     Nearby { from: u16, text: String },
     /// A line from the server itself (command replies, admin notices).
     Info { text: String },
+    /// Co-op (0.17.0): `player` is on a story mission (`mission`, its `hash`) and/or in a cutscene.
+    CoopStory { player: u16, mission: bool, cutscene: bool, hash: u32 },
+    /// Co-op: everyone on the mission reached cutscene `scene`: let it play (players held at its
+    /// first frame unpause now).
+    CoopRelease { scene: u32 },
+    /// Co-op: everyone in the cutscene voted to skip it: press skip now.
+    CoopSkip { scene: u32 },
+    /// Co-op: the players on the mission chose this lock-on option (a control hash): press it.
+    CoopChoice { control: u32 },
     /// Where players come back after a death (position, heading in degrees).
     SpawnPoints(Vec<([f32; 3], f32)>),
     /// Teleport granted: go next to player `to`, who was at `pos` (0.5.0).
@@ -136,6 +145,22 @@ pub fn encode_drop_spawn(id: u32, owner: u16, weapon: u32, pos: [f32; 3], keys: 
     EventPayload::Chat {
         text: format!("{PREFIX}EDS:{id}:{owner}:{weapon:x}:{:.2},{:.2},{:.2}:{}", pos[0], pos[1], pos[2], line_keys(keys)),
     }
+}
+
+pub fn encode_coop_story(player: u16, mission: bool, cutscene: bool, hash: u32) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}CS:{player}:{}:{}:{hash:x}", u8::from(mission), u8::from(cutscene)) }
+}
+
+pub fn encode_coop_release(scene: u32) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}CR:{scene}") }
+}
+
+pub fn encode_coop_choice(control: u32) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}CH:{control:x}") }
+}
+
+pub fn encode_coop_skip(scene: u32) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}CK:{scene}") }
 }
 
 pub fn encode_drop_gone(id: u32, taker: u16) -> EventPayload {
@@ -512,6 +537,17 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
             let (id, taker) = body.split_once(':')?;
             Some(SessionEvent::DropGone { id: id.parse().ok()?, taker: taker.parse().ok()? })
         }
+        "CR" => Some(SessionEvent::CoopRelease { scene: body.parse().ok()? }),
+        "CK" => Some(SessionEvent::CoopSkip { scene: body.parse().ok()? }),
+        "CH" => Some(SessionEvent::CoopChoice { control: u32::from_str_radix(body, 16).ok()? }),
+        "CS" => {
+            let mut f = body.split(':');
+            let player = f.next()?.parse().ok()?;
+            let mission = f.next()? == "1";
+            let cutscene = f.next()? == "1";
+            let hash = u32::from_str_radix(f.next()?, 16).ok()?;
+            f.next().is_none().then_some(SessionEvent::CoopStory { player, mission, cutscene, hash })
+        }
         "U" => {
             let (secs, reason) = body.split_once(':')?;
             Some(SessionEvent::UpdateNotice { secs: secs.parse().ok()?, reason: unescape_field(reason)? })
@@ -593,6 +629,13 @@ mod tests {
         assert_eq!(d(encode_give_weapon(7, &[])), Some(SessionEvent::GiveWeapon { weapon: 7, keys: vec![] }));
         assert_eq!(d(encode_take_weapon(0)), Some(SessionEvent::TakeWeapon { weapon: 0 }));
         assert_eq!(d(encode_drop_gone(9, 0)), Some(SessionEvent::DropGone { id: 9, taker: 0 }));
+        assert_eq!(d(encode_coop_release(3)), Some(SessionEvent::CoopRelease { scene: 3 }));
+        assert_eq!(d(encode_coop_skip(2)), Some(SessionEvent::CoopSkip { scene: 2 }));
+        assert_eq!(d(encode_coop_choice(0x26a1_8f47)), Some(SessionEvent::CoopChoice { control: 0x26a1_8f47 }));
+        assert_eq!(
+            d(encode_coop_story(4, true, false, 0xabc)),
+            Some(SessionEvent::CoopStory { player: 4, mission: true, cutscene: false, hash: 0xabc })
+        );
         assert_eq!(d(encode_update_notice(60, "New version: a:b")), Some(SessionEvent::UpdateNotice { secs: 60, reason: "New version: a:b".into() }));
         assert_eq!(d(encode_update_notice(0, "")), Some(SessionEvent::UpdateNotice { secs: 0, reason: String::new() }));
         let many: Vec<u32> = (0..40).map(|i| 0xf000_0000 + i).collect();

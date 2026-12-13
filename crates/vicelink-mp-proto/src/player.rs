@@ -31,6 +31,9 @@ pub mod pflag {
     pub const IN_AIR: u16 = 1 << 9;
     /// Player is submerged underwater.
     pub const UNDER_WATER: u16 = 1 << 10;
+    /// The player's game is paused (ESC or a co-op cutscene hold): the state is repeated, keep
+    /// the copy where it is (0.17.0).
+    pub const PAUSED: u16 = 1 << 11;
     /// Wire-only flag indicating an optional `aim_target` 3D world position follows.
     pub(crate) const HAS_AIM_TARGET: u16 = 1 << 15;
 }

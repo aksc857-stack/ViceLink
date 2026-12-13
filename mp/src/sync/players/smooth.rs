@@ -25,6 +25,8 @@ pub struct SmoothStats {
     /// Updates while the sender was idle / moving on foot / in a vehicle.
     modes: [u32; 3],
     window_start: Option<Instant>,
+    /// Copy shots this window: played, most in one frame, not played, lost during a get-out.
+    shots: [u32; 4],
 }
 
 impl SmoothStats {
@@ -52,6 +54,14 @@ impl SmoothStats {
         }
     }
 
+    /// Shots of this player's copy in one frame (`skipped`: lost while it gets out of a car).
+    pub fn on_shots(&mut self, played: u16, dropped: u16, skipped: u16) {
+        self.shots[0] += u32::from(played);
+        self.shots[1] = self.shots[1].max(u32::from(played));
+        self.shots[2] += u32::from(dropped);
+        self.shots[3] += u32::from(skipped);
+    }
+
     pub fn on_teleport(&mut self) {
         self.teleports += 1;
     }
@@ -65,8 +75,13 @@ impl SmoothStats {
         }
         let avg_err = if self.err_n > 0 { self.err_sum / self.err_n as f32 } else { 0.0 };
         let pct = |n: u32| n * 100 / self.states.max(1);
+        let shots = if self.shots == [0; 4] {
+            String::new()
+        } else {
+            format!(", shots played {} (most in one frame {}), not played {}, lost while getting out {}", self.shots[0], self.shots[1], self.shots[2], self.shots[3])
+        };
         let line = format!(
-            "[smooth] {}: {:.1} updates/s, longest gap {} ms, stutters(>250ms) {}, copy error avg {avg_err:.2} m max {:.2} m, teleports {}, buffer delay {:.0} ms, interval {:.0} ms, late {:.0} ms, clock offset {:.0} ms, sender idle {}% moving {}% vehicle {}%",
+            "[smooth] {}: {:.1} updates/s, longest gap {} ms, stutters(>250ms) {}, copy error avg {avg_err:.2} m max {:.2} m, teleports {}, buffer delay {:.0} ms, interval {:.0} ms, late {:.0} ms, clock offset {:.0} ms, sender idle {}% moving {}% vehicle {}%{shots}",
             who(),
             self.states as f32 / secs.max(0.001),
             self.max_gap.as_millis(),

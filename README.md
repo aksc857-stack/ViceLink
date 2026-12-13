@@ -3,17 +3,17 @@
 <h1 align="center">Vice Link</h1>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.16.0-ff78aa">
+  <img alt="version" src="https://img.shields.io/badge/version-0.17.0-ff78aa">
   <img alt="loaders" src="https://img.shields.io/badge/runs%20on-LarpCity%20%7C%20VODKA-8a5cff">
   <img alt="status" src="https://img.shields.io/badge/status-beta%20(testing)-ffd26e">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0--or--later-lightgrey">
 </p>
 
 **Vice Link is an open-source multiplayer mod that runs on LarpCity and VODKA.**
-Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, on your own server or through a private link.
+Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, and now the story in **Co-op** (experimental), on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** beta. Features new in 0.5.0 to 0.16.0 are **still being tested**; see [Status](#status). **Want to help?** See [TESTING.md](TESTING.md) .
+> **Status:** beta. Features new in 0.5.0 to 0.17.0 are **still being tested**, and **Co-op is experimental**; see [Status](#status). **Want to help?** See [TESTING.md](TESTING.md) .
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -29,6 +29,7 @@ Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, 
 | [Install](#install) | First install and updates |
 | [Controls](#controls) | Keys and controller |
 | [Features](#features) | What the mod does |
+| [Co-op (Experimental)](#-co-op-story-mode-experimental) | Play the story together |
 | [Status](#status) | What works, what is in testing, known issues |
 | [Roadmap](#roadmap) | Where Vice Link is going, on the way to 1.0 |
 | [Hosting](#hosting) | In game, dedicated server, server list |
@@ -44,10 +45,10 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 
 | File | For |
 |---|---|
-| `ViceLink-v0.16.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
-| `ViceLink-v0.16.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
+| `ViceLink-v0.17.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
+| `ViceLink-v0.17.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
 | `SHA256SUMS.txt` | Checksums to confirm your download is the original, unmodified file. |
-| `ViceLink-v0.16.0-source.zip` | The source code of this release. |
+| `ViceLink-v0.17.0-source.zip` | The source code of this release. |
 
 ### First install (game closed)
 
@@ -69,7 +70,7 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 ### Check your download
 
 ```powershell
-Get-FileHash .\ViceLink-v0.16.0-FULL.zip   # compare with SHA256SUMS.txt
+Get-FileHash .\ViceLink-v0.17.0-FULL.zip   # compare with SHA256SUMS.txt
 ```
 
 ---
@@ -119,6 +120,16 @@ Chat, private messages, and **voice chat in stereo**: you hear your friends from
 - Server updates are announced: a banner with the reason counts down for everyone, and you rejoin by yourself after the restart.
 - Real game icons for weapons, the menu and the kill feed, built by the mod from your own game files the first time it starts.
 
+### 🤝 Co-op story mode (Experimental)
+Play the GTA VI story together: one player is **Jason**, one is **Lucia**, and up to 4 friends join them (6 players at most). Tick **Co-op** on the Host page; the server list shows **Co-op** next to the server.
+- The story world stays: police, random events, trains and traffic work like in the story.
+- Missions are shared: the people of a mission are shown to the players near it.
+- **Together, not one after the other:** cutscenes and mission buttons (doors, windows, knocking) wait on their first frame until the other story player gets there too, then play for both.
+- **Votes:** skip a cutscene when everyone presses skip; dialogue choices (talk, insult, accept, decline...) go to the most chosen option.
+- Players who are not Jason or Lucia wait during story cutscenes and are brought to the story players afterwards.
+
+**This mode is experimental**: it was built from two test sessions and keeps changing. Read what works, what you need and what can go wrong: **[docs/COOP.md](docs/COOP.md)** · [العربية](docs/COOP.ar.md).
+
 ### ✅ Sign in with Fluxer (optional)
 Get a **verified** name on servers and keep your **character, look and stats** (kills, deaths, duel wins) online: sign in on any PC and they come back. Your password stays with Fluxer, and everything works without an account too.
 
@@ -153,6 +164,11 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Smoother players and cars (lower delay, newest-only sending, distance tiers, driver swaps) | 🧪 New in 0.15.0, not yet played |
 | Always-on server: update countdown banner, automatic rejoin, logs, console, Linux deploy | 🧪 New in 0.15.0, not yet run on a live server |
 | New look for every menu and overlay | 🧪 New in 0.15.0, seen in game, in testing |
+| **Co-op story mode**: Jason and Lucia one player each, shared missions, Co-op in the server list, 6 players at most | ⚗️ **Experimental**, new in 0.17.0, two test sessions played |
+| Co-op: cutscenes start together, skip vote, waiting players brought over | ⚗️ **Experimental**, cutscene waiting seen working in game (0.17.0) |
+| Co-op: mission buttons together, dialogue choice vote, story character in a player's seat | ⚗️ **Experimental**, new in 0.17.0, not yet played |
+| Paused players (ESC) stay visible with "(paused)" | 🧪 New in 0.17.0, in testing |
+| Weapon drop fixes (refused drops, weapon left on the ground, removed weapons), car entry, wrecked car copies | 🧪 Fixed from the 0.16.0 test session in 0.17.0, not yet played |
 
 **Known limits**
 - Only the game version that LarpCity and VODKA run (the game addresses are version-specific).
@@ -164,22 +180,23 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 - A dropped weapon is a real object only for the one who dropped it; the others see its name on the ground. The weapon's own ammo is not carried over (the game keeps ammo per type, not per weapon).
 - Weapon attachments are not shared with other players and not put back on returned weapons: the only call that reads them makes the game drop the weapon.
 - After a server update that changes the Vice Link version, players must update the mod before they can rejoin.
+- **Co-op is experimental.** Each player's game runs its own copy of the story; Vice Link keeps them in step but can't share everything yet (street cars, phone calls, every mission). Full list: [docs/COOP.md](docs/COOP.md).
 
 ---
 
 ## Roadmap
 
-**Where we are:** `0.16.0`. Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list. Every `0.x` release is a test build that fixes what the last test session showed.
+**Where we are:** `0.17.0`. Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list, and an experimental story Co-op. Every `0.x` release is a test build that fixes what the last test session showed.
 
 **Version 1.0** comes when every step below works in real sessions, not only in tests.
 
 | Step | What it brings | State |
 |---|---|---|
-| **0. A calm, stable world** | Nothing vanishes in front of you, trains run normally, no slow motion, no story calls or companions in the way | 🧪 In `0.16.0`, in testing |
-| **1. Your account** | Sign in once (Fluxer) and keep your character, look and stats on every server and every PC | 🧪 In `0.16.0`, in testing |
+| **0. A calm, stable world** | Nothing vanishes in front of you, trains run normally, no slow motion, no story calls or companions in the way | 🧪 In `0.17.0`, in testing |
+| **1. Your account** | Sign in once (Fluxer) and keep your character, look and stats on every server and every PC | 🧪 In `0.17.0`, in testing |
 | **2. One shared world** | The server splits the map into areas. Everyone near you sees the same people, loaded bit by bit with safe limits, so nothing freezes or crashes | 🧪 Distance tiers for players and cars in `0.15.0`; shared people by area 📐 designed |
 | **3. Shared traffic and police** | The same cars, drivers and police for everyone, with their real looks | 📐 Designed |
-| **4. Your things, saved online** | Money, weapons and your own cars in a garage, kept on the server so they can't be faked | 🧪 Money and weapons in `0.16.0`, in testing; cars and items 📐 designed |
+| **4. Your things, saved online** | Money, weapons and your own cars in a garage, kept on the server so they can't be faked | 🧪 Money and weapons in `0.17.0`, in testing; cars and items 📐 designed |
 | **5. Homes** | Buy a house or an apartment, see it on the map, store what you own, and come back to it every session | 📐 Designed |
 | **6. Shared trains** | The same trains for everyone, on time and in the same place | 📐 Designed |
 
@@ -190,6 +207,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 ## Hosting
 
 - **In game:** **Host** in the menu. With Cloudflare Tunnel on (the default) you get a link to send to friends.
+- **Co-op (Experimental):** tick **Co-op** on the Host page, or `coop = true` in `server.ini`. A Co-op server holds 6 players at most. See [docs/COOP.md](docs/COOP.md).
 - **Dedicated server:** run `server\vicelink-server.exe`. The first start writes `server.ini` next to it (PvP, teleport mode, spawn points, duels, admin password, voice range, log days). Type `help` in its window for the console commands.
 - **Always-on server (Linux):** Docker or systemd, with a deploy script that announces the update in game, backs up, switches and rolls back on failure. Full guide: [docs/HOSTING.md](docs/HOSTING.md) · [العربية](docs/HOSTING.ar.md).
 - **Your own server list:** `vicelink-master` (`master/`) or the Cloudflare Worker in [`cloud/`](cloud/README.md).

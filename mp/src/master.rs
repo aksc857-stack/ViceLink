@@ -58,6 +58,9 @@ pub struct ServerEntry {
     pub proto_version: u32,
     pub address: String,
     pub uses_tunnel: bool,
+    /// Co-op server (0.17.0; older lists leave it out).
+    #[serde(default)]
+    pub coop: bool,
     #[serde(default)]
     pub region: Option<String>,
     #[serde(default)]

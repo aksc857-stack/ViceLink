@@ -18,6 +18,9 @@ use crate::logging::Logger;
 pub const DEFAULT_PORT: u16 = 27460;
 /// Default maximum simultaneous players.
 pub const DEFAULT_MAX_PLAYERS: u8 = 8;
+/// Most players in a co-op session.
+pub const COOP_MAX_PLAYERS: u8 = 6;
+
 /// Hard upper bound for `max_players` in configuration.
 pub const MAX_PLAYERS_LIMIT: u8 = 64;
 /// Default client inactivity timeout (seconds).
@@ -248,6 +251,8 @@ pub struct Config {
     pub voice_range_m: f32,
     /// Shared NPCs and zones (0.8.0): grants `caps::NPC_SYNC`. Default off until proven in game.
     pub npc_sync: bool,
+    /// Co-op server (0.17.0): grants `caps::COOP` (and shared people); Jason and Lucia one each.
+    pub coop: bool,
     /// 1v1 duels (`/duel`, 0.7.0).
     pub duel: bool,
     /// Kills that win a duel (1..=50).
@@ -332,6 +337,7 @@ impl Default for Config {
             teleport: TeleportMode::Ask,
             voice_range_m: 60.0,
             npc_sync: false,
+            coop: false,
             duel: true,
             duel_first_to: 10,
             duel_arena_m: 60.0,
@@ -400,6 +406,11 @@ voice_range_m = 60
 ; Shared NPCs (test feature): players near each other see the same people in the street, the
 ; ones around the nearest player who got there first. Off by default; true turns it on.
 shared_npcs = false
+
+; Co-op: the world stays exactly like story mode (traffic, people, police, random events,
+; missions), people are shared between nearby players, and Jason and Lucia may be played:
+; one player each (a second one gets 2 minutes to pick someone else). true or false.
+coop = false
 
 ; 1v1 duels: a player challenges another (/duel or the Players menu). Only the two can hurt each
 ; other until one has duel_first_to kills. They stay within duel_arena_m metres of where it began.
@@ -557,6 +568,9 @@ impl Config {
             "shared_npcs" => {
                 self.npc_sync = parse_bool(v).ok_or_else(|| format!("shared_npcs: expected true/false, got {v}"))?;
             }
+            "coop" => {
+                self.coop = parse_bool(v).ok_or_else(|| format!("coop: expected true/false, got {v}"))?;
+            }
             "duel" => {
                 self.duel = parse_bool(v).ok_or_else(|| format!("duel: expected true/false, got {v}"))?;
             }
@@ -662,6 +676,13 @@ impl Config {
     }
 
     /// Reads `path`, or writes [`DEFAULT_INI`] if missing.
+    /// Co-op sessions hold [`COOP_MAX_PLAYERS`] at most (the story world is shared with each of them).
+    pub fn cap_coop_players(&mut self) {
+        if self.coop {
+            self.max_players = self.max_players.min(COOP_MAX_PLAYERS);
+        }
+    }
+
     pub fn load_or_create(path: &Path) -> (Self, Vec<String>) {
         let mut cfg = Self { bans_file: Some(path.with_file_name("bans.txt")), economy_file: Some(path.with_file_name("economy.txt")), ..Self::default() };
         if let Ok(text) = std::fs::read_to_string(path) {
@@ -717,6 +738,9 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(cfg.port, DEFAULT_PORT);
         assert_eq!(cfg.max_players, DEFAULT_MAX_PLAYERS);
+        let mut coop = Config { coop: true, max_players: 16, ..Config::default() };
+        coop.cap_coop_players();
+        assert_eq!(coop.max_players, COOP_MAX_PLAYERS);
         assert!(!cfg.tunnel);
         assert!(!cfg.upnp);
         assert!(!cfg.public);

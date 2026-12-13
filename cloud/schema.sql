@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS servers (
   proto_version INTEGER NOT NULL,
   address       TEXT NOT NULL,
   uses_tunnel   INTEGER NOT NULL,
+  coop          INTEGER NOT NULL DEFAULT 0,   -- 0.17.0; existing databases: migrate-0.17.0-coop.sql
   region        TEXT,
   owner_ip      TEXT NOT NULL,
   last_seen_ms  INTEGER NOT NULL

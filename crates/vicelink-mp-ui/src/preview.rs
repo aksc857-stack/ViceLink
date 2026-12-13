@@ -326,11 +326,11 @@ mod tests {
         .with_max_visible_rows(14);
         let mut m = Menu::new(vec![root, browser, host, join, settings]);
         m.set_servers(vec![
-            ServerEntry::new("Sunset Drive Free Roam", "https://sunset.trycloudflare.com", 12, 32, 38).with_host_name("Nova").with_region("EU-West").with_uses_tunnel(true).with_mp_version("0.16.0"),
-            ServerEntry::new("Ocean Beach Racing", "203.0.113.5:27460", 6, 8, 92).with_host_name("Kai").with_mp_version("0.16.0"),
-            ServerEntry::new("Night Market Roleplay", "198.51.100.2:27460", 16, 16, 140).with_host_name("Remy").with_region("US-East").with_is_full(true).with_mp_version("0.16.0"),
+            ServerEntry::new("Sunset Drive Free Roam", "https://sunset.trycloudflare.com", 12, 32, 38).with_host_name("Nova").with_region("EU-West").with_uses_tunnel(true).with_mp_version("0.17.0"),
+            ServerEntry::new("Ocean Beach Racing", "203.0.113.5:27460", 6, 8, 92).with_host_name("Kai").with_mp_version("0.17.0"),
+            ServerEntry::new("Night Market Roleplay", "198.51.100.2:27460", 16, 16, 140).with_host_name("Remy").with_region("US-East").with_is_full(true).with_mp_version("0.17.0"),
             ServerEntry::new("Harbor Duels 1v1", "https://harbor.trycloudflare.com", 3, 10, 0).with_host_name("Ivo").with_uses_tunnel(true).with_mp_version("0.14.0").with_version_mismatch(true),
-            ServerEntry::new("Palm Grove Cruise", "192.0.2.44:27460", 1, 8, 230).with_host_name("Lumi").with_region("ASIA").with_mp_version("0.16.0"),
+            ServerEntry::new("Palm Grove Cruise", "192.0.2.44:27460", 1, 8, 230).with_host_name("Lumi").with_region("ASIA").with_mp_version("0.17.0"),
         ]);
         m.open_menu();
         m
@@ -346,7 +346,7 @@ mod tests {
             p.selected = sel;
             p.sync_scroll();
         }
-        st.set_hud(Hud::new("", "Vice Link 0.16.0"));
+        st.set_hud(Hud::new("", "Vice Link 0.17.0"));
         st
     }
 
@@ -355,7 +355,7 @@ mod tests {
     }
 
     fn hud_base() -> Hud {
-        Hud::new("", "Vice Link 0.16.0").with_ping(Some(38)).with_status(live_pill())
+        Hud::new("", "Vice Link 0.17.0").with_ping(Some(38)).with_status(live_pill())
     }
 
     fn screens() -> Vec<(&'static str, UiState, Vec<NameplateEntry>)> {
@@ -420,7 +420,7 @@ mod tests {
         v.push(("09-death-card", death, vec![]));
 
         let mut duel = UiState::new();
-        duel.set_hud(Hud::new("", "Vice Link 0.16.0").with_duel(
+        duel.set_hud(Hud::new("", "Vice Link 0.17.0").with_duel(
             Some(DuelHud {
                 invite: Some(DuelInviteCard { from: "Kai".into(), first_to: 10, minutes: 15, teleport: false, accept_key: "Y".into(), decline_key: "N".into(), left_permille: 620, seconds_left: 12 }),
                 score: Some(DuelScoreBar { me: "Nova".into(), them: "Remy".into(), my_kills: 6, their_kills: 4, first_to: 10, secs_left: Some(312) }),
@@ -433,7 +433,7 @@ mod tests {
         v.push(("10-duel-invite-and-score", duel, vec![]));
 
         let mut win = UiState::new();
-        win.set_hud(Hud::new("", "Vice Link 0.16.0").with_duel(
+        win.set_hud(Hud::new("", "Vice Link 0.17.0").with_duel(
             Some(DuelHud { invite: None, score: None, big: Some(DuelBig { text: "VICTORY".into(), sub: "Nova  10 - 7  Remy".into(), tone: DuelTone::Good, phase_permille: 400 }), reason: "first to 10".into(), warning: None }),
             None,
         ));
@@ -450,7 +450,7 @@ mod tests {
         for (name, state) in [("14-pill-connecting", PillState::Connecting), ("15-pill-ended", PillState::Ended)] {
             let mut st = UiState::new();
             let title = if state == PillState::Connecting { "Connecting to sunset-drive\u{2026}" } else { "Disconnected: the host closed the server" };
-            st.set_hud(Hud::new("", "Vice Link 0.16.0").with_status(StatusPill { state, title: title.into(), ..StatusPill::default() }));
+            st.set_hud(Hud::new("", "Vice Link 0.17.0").with_status(StatusPill { state, title: title.into(), ..StatusPill::default() }));
             v.push((name, st, vec![]));
         }
 

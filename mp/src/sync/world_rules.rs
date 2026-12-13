@@ -149,7 +149,7 @@ impl WorldRulesModule {
     }
 
     fn tick_police(&mut self, ctx: &TickCtx<'_>) {
-        let police_on = POLICE_LIVE.load(Ordering::Acquire);
+        let police_on = POLICE_LIVE.load(Ordering::Acquire) || crate::coop::active();
         if police_on {
             if self.police_applied {
                 self.log(ctx.logger, "[world] police enabled again: max wanted level 5, random cops on".into());
@@ -191,7 +191,7 @@ impl WorldRulesModule {
     }
 
     fn tick_trains(&mut self, ctx: &TickCtx<'_>) {
-        let want_off = !TRAINS_LIVE.load(Ordering::Acquire);
+        let want_off = !TRAINS_LIVE.load(Ordering::Acquire) && !crate::coop::active();
         if want_off == self.trains_off {
             return;
         }
@@ -200,7 +200,7 @@ impl WorldRulesModule {
     }
 
     fn tick_events(&mut self, ctx: &TickCtx<'_>) {
-        if RANDOM_EVENTS_LIVE.load(Ordering::Acquire) {
+        if RANDOM_EVENTS_LIVE.load(Ordering::Acquire) || crate::coop::active() {
             return;
         }
         let Some(exit) = Self::rva(ctx, "terminate_script_thread", RVA_REQUEST_THREAD_EXIT) else { return };

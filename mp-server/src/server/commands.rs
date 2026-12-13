@@ -329,6 +329,198 @@ impl Server {
         self.send_event(id, 0, encode_info(text), now)
     }
 
+    /// Co-op: a player's game reports its story state (`/coopstory <mission 0|1> <cutscene 0|1>
+    /// <hash hex>`, sent by the mod on change). Kept for zones and story rules, relayed to the
+    /// other co-op players. Answers nobody (it is not typed by people).
+    fn coop_story_state(&mut self, sender: u16, rest: &str, now: Instant) -> Vec<Datagram> {
+        let mut w = rest.split_whitespace();
+        let (Some(m), Some(c), Some(h)) = (w.next(), w.next(), w.next().and_then(|h| u32::from_str_radix(h, 16).ok())) else {
+            return Vec::new();
+        };
+        let story = (m == "1", c == "1", h);
+        let Some(idx) = self.clients.iter().position(|c| c.id == sender) else { return Vec::new() };
+        if !self.cfg.coop || self.clients[idx].coop_story == story {
+            return Vec::new();
+        }
+        let was = std::mem::replace(&mut self.clients[idx].coop_story, story);
+        if story.0 && !was.0 {
+            // A new mission: its cutscenes count from 1 again.
+            let c = &mut self.clients[idx];
+            (c.coop_scene, c.coop_released, c.coop_skip) = (0, 0, false);
+        }
+        let name = self.name_of(sender);
+        self.cfg.logger.info(format!(
+            "[coop] {name}: on a mission {} (mission {h:#x}), cutscene {}{}",
+            story.0,
+            story.1,
+            if story.0 && !was.0 { "; story character rules wait until the mission ends, and this player owns the people around it" } else { "" }
+        ));
+        let ids: Vec<u16> = self.clients.iter().filter(|c| c.id != sender && c.caps & caps::COOP != 0).map(|c| c.id).collect();
+        let mut out = Vec::new();
+        for id in ids {
+            out.extend(self.send_event(id, 0, crate::session_events::encode_coop_story(sender, story.0, story.1, h), now));
+        }
+        // Someone left the mission: whoever waits for them at a cutscene goes on.
+        out.extend(self.coop_release_ready(now));
+        if was.1 && !story.1 {
+            out.extend(self.coop_bring_waiting_players(now));
+        } else if story.1 && !was.1 {
+            out.extend(self.coop_tell_waiting_players(sender, now));
+        }
+        out
+    }
+
+    /// Co-op players on a story mission (they play its cutscenes); the others wait for them.
+    fn coop_on_mission(&self) -> Vec<usize> {
+        (0..self.clients.len()).filter(|&i| self.clients[i].caps & caps::COOP != 0 && self.clients[i].coop_story.0).collect()
+    }
+
+    /// `/coopscene <n>`: this player's game reached cutscene `n` of its mission (and holds at its
+    /// first frame if others are on the mission too).
+    fn coop_scene(&mut self, sender: u16, rest: &str, now: Instant) -> Vec<Datagram> {
+        let Some(n) = rest.split_whitespace().next().and_then(|w| w.parse::<u32>().ok()) else { return Vec::new() };
+        let Some(idx) = self.clients.iter().position(|c| c.id == sender) else { return Vec::new() };
+        if !self.cfg.coop {
+            return Vec::new();
+        }
+        let c = &mut self.clients[idx];
+        (c.coop_scene, c.coop_skip) = (c.coop_scene.max(n), false);
+        let name = c.name.clone();
+        self.cfg.logger.info(format!("[coop] {name} reached step {n} of the mission (cutscene or mission scene)"));
+        let mut out = self.coop_release_ready(now);
+        // Still held: the others on the mission are told where to go.
+        if self.clients[idx].coop_released < n {
+            let late: Vec<u16> =
+                self.coop_on_mission().into_iter().filter(|&i| self.clients[i].coop_scene < n).map(|i| self.clients[i].id).collect();
+            for id in late {
+                let line = format!("{name} waits for you at the next mission step: go to them and press the same button (up to 60 s)");
+                out.extend(self.tell(id, &line, now));
+            }
+        }
+        out
+    }
+
+    /// Lets every held cutscene play once all players on the mission reached it.
+    fn coop_release_ready(&mut self, now: Instant) -> Vec<Datagram> {
+        let on = self.coop_on_mission();
+        let Some(all_reached) = on.iter().map(|&i| self.clients[i].coop_scene).min() else { return Vec::new() };
+        let mut out = Vec::new();
+        for i in on {
+            let c = &mut self.clients[i];
+            if c.coop_scene > c.coop_released && c.coop_scene <= all_reached {
+                c.coop_released = c.coop_scene;
+                let (id, scene, name) = (c.id, c.coop_scene, c.name.clone());
+                self.cfg.logger.info(format!("[coop] cutscene {scene}: everyone is there, {name} lets it play"));
+                out.extend(self.send_event(id, 0, crate::session_events::encode_coop_release(scene), now));
+            }
+        }
+        out
+    }
+
+    /// `/coopskip`: a vote to skip the cutscene playing now. Everyone in it must vote.
+    fn coop_skip_vote(&mut self, sender: u16, now: Instant) -> Vec<Datagram> {
+        let Some(idx) = self.clients.iter().position(|c| c.id == sender) else { return Vec::new() };
+        if !self.cfg.coop || self.clients[idx].coop_skip {
+            return Vec::new();
+        }
+        self.clients[idx].coop_skip = true;
+        let watching: Vec<usize> = self.coop_on_mission().into_iter().filter(|&i| self.clients[i].coop_story.1).collect();
+        let votes = watching.iter().filter(|&&i| self.clients[i].coop_skip).count();
+        let name = self.name_of(sender);
+        self.cfg.logger.info(format!("[coop] {name} votes to skip the cutscene ({votes}/{})", watching.len()));
+        let mut out = Vec::new();
+        if votes >= watching.len() {
+            for i in watching {
+                self.clients[i].coop_skip = false;
+                let (id, scene) = (self.clients[i].id, self.clients[i].coop_scene);
+                out.extend(self.send_event(id, 0, crate::session_events::encode_coop_skip(scene), now));
+            }
+        } else {
+            let line = format!("{name} wants to skip the cutscene ({votes}/{}): press skip to agree", watching.len());
+            for id in watching.iter().map(|&i| self.clients[i].id).collect::<Vec<_>>() {
+                out.extend(self.tell(id, &line, now));
+            }
+        }
+        out
+    }
+
+    /// `/coopchoice <control hex>`: a vote for a lock-on option (talk, insult, accept...). When
+    /// everyone on the mission voted, the most voted wins (a tie: the first vote) and every one
+    /// of them presses it.
+    fn coop_choice_vote(&mut self, sender: u16, rest: &str, now: Instant) -> Vec<Datagram> {
+        let Some(control) = rest.split_whitespace().next().and_then(|w| u32::from_str_radix(w, 16).ok()) else { return Vec::new() };
+        let Some(idx) = self.clients.iter().position(|c| c.id == sender) else { return Vec::new() };
+        if !self.cfg.coop {
+            return Vec::new();
+        }
+        self.coop_choice_seq += 1;
+        self.clients[idx].coop_choice = Some((control, self.coop_choice_seq));
+        let on = self.coop_on_mission();
+        let votes: Vec<(u32, u64)> = on.iter().filter_map(|&i| self.clients[i].coop_choice).collect();
+        let name = self.name_of(sender);
+        self.cfg.logger.info(format!("[coop] {name} chose option {control:#010x} ({}/{})", votes.len(), on.len()));
+        let mut out = Vec::new();
+        if votes.len() < on.len() {
+            let line = format!("{name} chose an option ({}/{}): lock on to the same person and choose yours, it counts as a vote", votes.len(), on.len());
+            for id in on.iter().filter(|&&i| self.clients[i].coop_choice.is_none()).map(|&i| self.clients[i].id).collect::<Vec<_>>() {
+                out.extend(self.tell(id, &line, now));
+            }
+            return out;
+        }
+        let winner = coop_choice_winner(&votes);
+        let agree = votes.iter().filter(|v| v.0 == winner).count();
+        self.cfg.logger.info(format!("[coop] option {winner:#010x} chosen by {agree} of {}", votes.len()));
+        let line = if agree == votes.len() {
+            "Everyone chose the same option".to_string()
+        } else {
+            format!("Different options: {agree} of {} chose the one played (a tie goes to the first choice)", votes.len())
+        };
+        for i in on {
+            self.clients[i].coop_choice = None;
+            let id = self.clients[i].id;
+            out.extend(self.send_event(id, 0, crate::session_events::encode_coop_choice(winner), now));
+            out.extend(self.tell(id, &line, now));
+        }
+        out
+    }
+
+    /// A cutscene started for `lead`: the players who are not on the mission wait.
+    fn coop_tell_waiting_players(&mut self, lead: u16, now: Instant) -> Vec<Datagram> {
+        let name = self.name_of(lead);
+        let waiting: Vec<u16> = self.clients.iter().filter(|c| c.caps & caps::COOP != 0 && !c.coop_story.0).map(|c| c.id).collect();
+        let mut out = Vec::new();
+        for id in waiting {
+            out.extend(self.tell(id, &format!("{name} is in a story cutscene: wait, you will be brought to them after it"), now));
+        }
+        out
+    }
+
+    /// After a cutscene (nobody on the mission in one any more): players not on the mission who
+    /// are far from it are brought next to the nearest player on it.
+    fn coop_bring_waiting_players(&mut self, now: Instant) -> Vec<Datagram> {
+        let on = self.coop_on_mission();
+        if on.iter().any(|&i| self.clients[i].coop_story.1) {
+            return Vec::new();
+        }
+        let leads: Vec<(u16, [f32; 3])> = on.iter().filter_map(|&i| Some((self.clients[i].id, self.clients[i].pos()?))).collect();
+        let mut moves = Vec::new();
+        for c in self.clients.iter().filter(|c| c.caps & caps::COOP != 0 && !c.coop_story.0) {
+            let Some(p) = c.pos() else { continue };
+            let near = leads.iter().map(|&(id, lp)| (id, lp, coop_dist(p, lp))).min_by(|a, b| a.2.total_cmp(&b.2));
+            if let Some((to, lp, d)) = near
+                && d > COOP_BRING_FROM_M
+            {
+                moves.push((c.id, to, lp));
+            }
+        }
+        let mut out = Vec::new();
+        for (id, to, pos) in moves {
+            self.cfg.logger.info(format!("[coop] bringing {} next to {} after the cutscene", self.name_of(id), self.name_of(to)));
+            out.extend(self.send_event(id, 0, crate::session_events::encode_teleport(to, pos), now));
+        }
+        out
+    }
+
     fn extras(&self, id: u16) -> bool {
         self.clients.iter().any(|c| c.id == id && c.caps & caps::SERVER_EXTRAS != 0)
     }
@@ -344,6 +536,18 @@ impl Server {
         let me = self.name_of(sender);
         if let Some(out) = self.econ_command(sender, &cmd, &rest, admin, now) {
             return out;
+        }
+        if cmd == "/coopstory" {
+            return self.coop_story_state(sender, &rest, now);
+        }
+        if cmd == "/coopscene" {
+            return self.coop_scene(sender, &rest, now);
+        }
+        if cmd == "/coopskip" {
+            return self.coop_skip_vote(sender, now);
+        }
+        if cmd == "/coopchoice" {
+            return self.coop_choice_vote(sender, &rest, now);
         }
         let mut out = Vec::new();
         match cmd.as_str() {
@@ -814,5 +1018,35 @@ mod tests {
         let _ = srv.tick(t0 + std::time::Duration::from_secs(2));
         assert!(srv.take_shutdown_request());
         assert!(!srv.take_shutdown_request(), "only once");
+    }
+}
+
+/// Players waiting for a cutscene are brought over only from farther than this.
+const COOP_BRING_FROM_M: f32 = 5.0;
+
+fn coop_dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// Most voted option; a tie goes to the one voted first.
+fn coop_choice_winner(votes: &[(u32, u64)]) -> u32 {
+    let mut best = (0usize, u64::MAX, 0u32);
+    for &(c, _) in votes {
+        let n = votes.iter().filter(|v| v.0 == c).count();
+        let first = votes.iter().filter(|v| v.0 == c).map(|v| v.1).min().unwrap_or(u64::MAX);
+        if n > best.0 || (n == best.0 && first < best.1) {
+            best = (n, first, c);
+        }
+    }
+    best.2
+}
+
+#[cfg(test)]
+mod coop_choice_tests {
+    #[test]
+    fn majority_then_first_vote() {
+        assert_eq!(super::coop_choice_winner(&[(1, 2), (2, 1)]), 2);
+        assert_eq!(super::coop_choice_winner(&[(1, 1), (2, 2), (2, 3)]), 2);
+        assert_eq!(super::coop_choice_winner(&[(5, 9)]), 5);
     }
 }

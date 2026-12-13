@@ -205,6 +205,17 @@ enum Phase {
     Active { body: Box<CopyHandle>, handle: ScriptHandle, outfit: u32, wish: u32, dead_since: Option<Instant> },
 }
 
+/// Co-op: how a story companion that another player plays is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CoopShow {
+    /// Free roam: hidden, frozen, no collision.
+    Hidden,
+    /// On a story mission: invisible only.
+    Invisible,
+    /// In a story cutscene: shown (the players' copies are hidden instead).
+    Shown,
+}
+
 pub struct CharacterModule {
     logger: Option<LogHandle>,
     in_session: bool,
@@ -227,6 +238,10 @@ pub struct CharacterModule {
     /// deleted, shown again once the session ends.
     companions: Vec<(u64, ScriptHandle)>,
     last_companion_scan: Option<Instant>,
+    /// Co-op: how the played companions are shown now (see [`CoopShow`]).
+    coop_show: CoopShow,
+    /// Co-op: companions shown because they stand in for a player (a mission seated them).
+    stand_in_shown: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -257,6 +272,8 @@ impl CharacterModule {
             duel: DuelBody::default(),
             companions: Vec::new(),
             last_companion_scan: None,
+            coop_show: CoopShow::Hidden,
+            stand_in_shown: Vec::new(),
         }
     }
 
@@ -312,6 +329,16 @@ impl CharacterModule {
         let _ = Self::n(ctx, gt, "native.set_entity_collision", rva::SET_ENTITY_COLLISION, &[Arg::Handle(h), Arg::Bool(!hidden), Arg::Bool(!hidden), Arg::Bool(false)]);
         let _ = Self::n(ctx, gt, "native.freeze_entity_position", rva::FREEZE_ENTITY_POSITION, &[Arg::Handle(h), Arg::Bool(hidden)]);
         let _ = Self::n(ctx, gt, "native.set_entity_invincible", rva::SET_ENTITY_INVINCIBLE, &[Arg::Handle(h), Arg::Bool(hidden)]);
+    }
+
+    /// Co-op: a story companion another player plays, per [`CoopShow`].
+    fn coop_apply(ctx: &TickCtx<'_>, gt: &GameThread, h: ScriptHandle, show: CoopShow) {
+        Self::hide(ctx, gt, h, show == CoopShow::Hidden);
+        if show == CoopShow::Invisible {
+            // Not frozen and with collision (the mission walks or drives it); kept alive.
+            let _ = Self::n(ctx, gt, "native.set_entity_visible", rva::SET_ENTITY_VISIBLE, &[Arg::Handle(h), Arg::Bool(false), Arg::Bool(false)]);
+            let _ = Self::n(ctx, gt, "native.set_entity_invincible", rva::SET_ENTITY_INVINCIBLE, &[Arg::Handle(h), Arg::Bool(true)]);
+        }
     }
 
     fn place(ctx: &TickCtx<'_>, gt: &GameThread, h: ScriptHandle, pos: [f32; 3], heading: f32) {
@@ -544,7 +571,16 @@ impl CharacterModule {
             Self::hide(ctx, gt, h, false);
             self.log(ctx, format!("[character] the player now controls hidden companion {local:#x}: shown again"));
         }
-        if self.last_companion_scan.is_some_and(|t| ctx.now.saturating_duration_since(t) < Duration::from_secs(1)) {
+        let coop = crate::coop::active();
+        let mission = crate::coop::sharing_mission();
+        let show = match (crate::coop::in_cutscene(), mission) {
+            (true, _) => CoopShow::Shown,
+            (false, true) => CoopShow::Invisible,
+            (false, false) => CoopShow::Hidden,
+        };
+        // A cutscene starting or ending is handled at once, not at the next 1 s scan.
+        let changed = coop && show != self.coop_show;
+        if !changed && self.last_companion_scan.is_some_and(|t| ctx.now.saturating_duration_since(t) < Duration::from_secs(1)) {
             return;
         }
         self.last_companion_scan = Some(ctx.now);
@@ -553,6 +589,60 @@ impl CharacterModule {
         let ours: Vec<u64> = crate::sync::world::with_world(|w| {
             w.player_copies.values().map(|c| c.entity).chain(w.local_character_peds.iter().copied()).collect()
         });
+        // Co-op: the story's own Jason or Lucia stays unless another player plays that one. Then
+        // (0.17.0 co-op test: two Lucias in cutscenes and missions) the player is the one seen:
+        // - free roam: the companion is hidden as before (frozen, no collision);
+        // - story mission: only invisible, so the mission still moves it and finds it;
+        // - story cutscene: the companion plays its part and the players' copies are hidden.
+        let copies: Vec<u64> =
+            crate::sync::world::with_world(|w| w.player_copies.values().map(|c| c.entity).filter(|&e| e != 0).collect());
+        if coop && (changed || show == CoopShow::Shown) {
+            for &e in &copies {
+                if let Some(h) = get_script_handle(gt, ctx.title_base, ctx.rvas, e) {
+                    let _ = Self::n(ctx, gt, "native.set_entity_visible", rva::SET_ENTITY_VISIBLE, &[Arg::Handle(h), Arg::Bool(show != CoopShow::Shown), Arg::Bool(false)]);
+                }
+            }
+        }
+        // Stand-ins (the mission seated the story's own character where that player sits) are shown.
+        let stand_ins = if coop { crate::coop::stand_ins() } else { Vec::new() };
+        for &(ent, h) in &self.companions {
+            let want = stand_ins.contains(&ent);
+            if want != self.stand_in_shown.contains(&ent) && Self::exists(ctx, gt, h) {
+                Self::coop_apply(ctx, gt, h, if want { CoopShow::Shown } else { show });
+                if want {
+                    self.stand_in_shown.push(ent);
+                } else {
+                    self.stand_in_shown.retain(|&e| e != ent);
+                }
+                self.log(ctx, format!("[coop] story companion {ent:#x} {}", if want { "stands in for a player: shown" } else { "no longer stands in" }));
+            }
+        }
+        if changed {
+            self.log(ctx, format!("[coop] story companions now {show:?} ({} player copies {})", copies.len(), if show == CoopShow::Shown { "hidden for the cutscene" } else { "shown" }));
+            for &(ent, h) in &self.companions {
+                if Self::exists(ctx, gt, h) && !self.stand_in_shown.contains(&ent) {
+                    Self::coop_apply(ctx, gt, h, show);
+                }
+            }
+            self.coop_show = show;
+        }
+        let played: Vec<u64> = if coop {
+            copies.iter().map(|&e| read_ped_model_hash64(ped_ctx, e)).collect()
+        } else {
+            Vec::new()
+        };
+        if coop {
+            let mut kept = Vec::new();
+            for (ent, h) in std::mem::take(&mut self.companions) {
+                if played.contains(&read_ped_model_hash64(ped_ctx, ent)) {
+                    kept.push((ent, h));
+                } else if Self::exists(ctx, gt, h) {
+                    Self::hide(ctx, gt, h, false);
+                    self.log(ctx, format!("[coop] story companion {ent:#x} shown again: no player plays that character"));
+                }
+            }
+            self.companions = kept;
+        }
         for slot in 0..slab.max_count {
             let Some(fl) = slab.read_slot_flags(slot) else { continue };
             if !slab.is_flags_live(fl) {
@@ -562,11 +652,19 @@ impl CharacterModule {
             if ent == local || Some(ent) == story || ours.contains(&ent) || self.companions.iter().any(|c| c.0 == ent) {
                 continue;
             }
-            if !profile::is_story_lead(read_ped_model_hash64(ped_ctx, ent)) {
+            let model = read_ped_model_hash64(ped_ctx, ent);
+            if !profile::is_story_lead(model) || (coop && !played.contains(&model)) {
                 continue;
             }
             let Some(h) = get_script_handle(gt, ctx.title_base, ctx.rvas, ent) else { continue };
-            Self::hide(ctx, gt, h, true);
+            if coop {
+                Self::coop_apply(ctx, gt, h, if stand_ins.contains(&ent) { CoopShow::Shown } else { self.coop_show });
+                if stand_ins.contains(&ent) {
+                    self.stand_in_shown.push(ent);
+                }
+            } else {
+                Self::hide(ctx, gt, h, true);
+            }
             self.companions.push((ent, h));
             self.log(ctx, format!("[character] story companion {ent:#x} near the player hidden for the session (not deleted)"));
         }

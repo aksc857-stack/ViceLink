@@ -9,6 +9,7 @@
 
 pub mod character;
 pub mod combat;
+pub mod coop_scene;
 pub mod story_watch;
 pub mod world_rules;
 pub mod empty_world;
@@ -152,6 +153,7 @@ pub fn modules() -> Vec<Box<dyn SyncModule>> {
         // After Empty World: a follower's ped density write must come after its own.
         Box::new(npcs::NpcModule::new(None)),
         Box::new(story_watch::StoryWatchModule::new(None)),
+        Box::new(coop_scene::CoopSceneModule::new(None)),
         Box::new(world_rules::WorldRulesModule::new(None)),
         Box::new(character::CharacterModule::new(None)),
     ]

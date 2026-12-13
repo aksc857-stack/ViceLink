@@ -224,7 +224,7 @@ pub fn heartbeat_body(
     Some(format!(
         "{{\"server_id\":{},\"secret\":{},\"name\":{},\"host_name\":{},\"players\":{},\
          \"max_players\":{},\"mp_version\":{},\"proto_version\":{},\"address\":{},\
-         \"uses_tunnel\":{}}}",
+         \"uses_tunnel\":{},\"coop\":{}}}",
         json_string(server_id),
         json_string(secret),
         json_string(&name),
@@ -235,6 +235,7 @@ pub fn heartbeat_body(
         info.proto_version,
         json_string(&address),
         uses_tunnel,
+        info.coop,
     ))
 }
 
@@ -486,6 +487,7 @@ mod tests {
             proto_version: 3,
             public: true,
             uses_tunnel: false,
+            coop: false,
             port: 27460,
             ws_port: None,
             tunnel_url: None,

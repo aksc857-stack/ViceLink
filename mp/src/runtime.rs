@@ -66,6 +66,8 @@ fn session_bridge() -> &'static SharedSessionBridge {
 struct RuntimeHandles {
     logger: Option<LogHandle>,
     tick_token: Option<TickToken>,
+    /// Pause-safe tick (co-op holds, paused state); dropped with `tick_token`.
+    pause_token: Option<TickToken>,
     tick_ctx: Option<Box<GameTickContext>>,
     pose_debug: Option<PoseDebugRuntime>,
     present_token: Option<PresentToken>,
@@ -80,6 +82,7 @@ impl RuntimeHandles {
         Self {
             logger: None,
             tick_token: None,
+            pause_token: None,
             tick_ctx: None,
             pose_debug: None,
             present_token: None,
@@ -467,7 +470,19 @@ fn run_base_scan_and_hook(
             let reg_res = register_main_tick(hub, &ctx);
             match reg_res {
                 Ok(tok) => {
+                    let pause = match crate::game_bridge::register_pause_tick(hub, &ctx) {
+                        Some(Ok(t)) => {
+                            logger.important("Registered HookHub PauseSafeTick callback (co-op holds, paused state)");
+                            Some(t)
+                        }
+                        Some(Err(e)) => {
+                            logger.warn(format!("PauseSafeTick not registered: {e:?} (paused players vanish after 8 s, no co-op cutscene holds)"));
+                            None
+                        }
+                        None => None,
+                    };
                     if let Ok(mut g) = handles().lock() {
+                        g.pause_token = pause;
                         g.tick_ctx = Some(ctx);
                         g.tick_token = Some(tok);
                         g.pose_debug = pose_rt;
@@ -1218,6 +1233,7 @@ fn shutdown_inner(join_threads: bool) {
         g.pose_debug = None;
         crate::pose::shutdown_shared_pose_hooks();
         vicelink_game::traffic_gate::uninstall();
+        g.pause_token = None;
         g.tick_token = None;
         g.present_token = None;
         g.input_token = None;

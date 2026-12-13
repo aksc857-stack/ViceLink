@@ -542,7 +542,14 @@ impl Server {
             || self.account_of(sender).weapons.iter().any(|(w, _)| *w == weapon);
         let mine = self.economy.drops.values().filter(|d| d.owner == sender).count();
         if !carried {
-            self.cfg.logger.warn(format!("[economy] drop of {} from {} refused: not one of their weapons", weapon_names::name(weapon), self.name_of(sender)));
+            let names = |ws: &mut dyn Iterator<Item = u32>| ws.map(weapon_names::name).collect::<Vec<_>>().join(", ");
+            self.cfg.logger.warn(format!(
+                "[economy] drop of {} from {} refused: not one of their weapons (last carried list: {}; left lately: {})",
+                weapon_names::name(weapon),
+                self.name_of(sender),
+                names(&mut c.econ.loadout.iter().copied()),
+                names(&mut c.econ.left.iter().map(|(w, _)| *w)),
+            ));
             return Vec::new();
         }
         if !near || mine >= MAX_DROPS_PER_PLAYER || self.economy.drops.len() >= MAX_DROPS {

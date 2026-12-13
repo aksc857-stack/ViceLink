@@ -752,7 +752,7 @@ use vicelink_game::ped::{
 use vicelink_game::pools::WorldPools;
 use vicelink_game::population::{
     AmbientCandidate, AmbientClearer, ClearConfig, is_ped_a_player, local_player_ped_pos, ped_in_any_vehicle,
-    scan_ambient_candidates, set_ped_density,
+    set_ped_density,
 };
 
 /// [`NpcBackend`] over the game crate: the ped pool, `spawn_player_copy` & co.
@@ -824,7 +824,9 @@ impl NpcBackend for LiveNpcBackend {
         let Some((local, center)) = local_player_ped_pos(g.base, g.rvas, Some(&slab)) else { return Vec::new() };
         let mut cursor = 0usize;
         let mut cands = std::mem::take(&mut self.cands);
-        scan_ambient_candidates(
+        // Co-op: on a story mission its enemies and crew are shared too (read only, never removed).
+        let mission = crate::coop::sharing_mission();
+        vicelink_game::population::scan_candidates_of(
             &slab,
             &mut cursor,
             slab.max_count,
@@ -833,6 +835,7 @@ impl NpcBackend for LiveNpcBackend {
             radius_m,
             g.rvas,
             |_, e| e == local || exclude.contains(&e),
+            |pop| vicelink_game::population::is_ambient_pop_type(pop) || (mission && pop == vicelink_game::population::POPTYPE_MISSION),
             &mut cands,
         );
         let mut out: Vec<SeenPed> = cands

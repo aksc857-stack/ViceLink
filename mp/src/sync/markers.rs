@@ -280,14 +280,19 @@ pub fn build_visible_nameplates(
     viewport_h: u32,
     peers: &[(u16, &str, [f32; 3])],
 ) -> Vec<NameplateEntry> {
-    if peers.is_empty() || viewport_w == 0 || viewport_h == 0 {
+    // Co-op: a story cutscene shows the story's people only, without our labels.
+    if peers.is_empty() || viewport_w == 0 || viewport_h == 0 || crate::coop::in_cutscene() {
         return Vec::new();
     }
     let aspect = (viewport_w as f32 / viewport_h as f32).max(0.1);
     let mut out = Vec::with_capacity(peers.len().min(MAX_NAMEPLATES));
 
     for &(_player_id, raw_name, head_world) in peers {
-        let label = truncate_nameplate_label(raw_name);
+        let label = if crate::coop::player_paused(_player_id) {
+            truncate_nameplate_label(&format!("{raw_name} (paused)"))
+        } else {
+            truncate_nameplate_label(raw_name)
+        };
         if label.is_empty() {
             continue;
         }

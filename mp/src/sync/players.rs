@@ -302,6 +302,11 @@ struct RemotePlayer {
     last_seat_target: Option<(u64, u8)>,
     /// Updates/gaps/error/teleports for the `[smooth]` log line.
     smooth: smooth::SmoothStats,
+    /// Bones driven by the player's pose while they fall or ragdoll (logged once per fall:
+    /// a suspect for twisted bodies seen in the 0.16.0 test).
+    pose_in_ragdoll: bool,
+    /// Co-op log: when this player's snapshot was last written there.
+    coop_at: Option<Instant>,
     /// Last boarding decision written to the log (one line per change, not per frame).
     last_seat_decision: Option<std::mem::Discriminant<SeatDecision>>,
     /// Last respawn because the copy died on our side (rate-limits a respawn loop).
@@ -349,6 +354,8 @@ impl RemotePlayer {
             last_car: 0,
             last_seat_target: None,
             smooth: smooth::SmoothStats::default(),
+            pose_in_ragdoll: false,
+            coop_at: None,
             last_seat_decision: None,
             died_respawn_at: None,
             last_logged_state: None,
@@ -425,6 +432,8 @@ pub struct PlayerSyncModule {
     friend_id_sent: bool,
     /// Last logged description of our own outgoing state (`[local]` lines on change).
     last_logged_local_state: Option<String>,
+    /// Co-op log: when our own state was last written there.
+    coop_local_at: Option<Instant>,
     /// Our state is held while stepping between bodies (see `character::between_bodies`).
     holding_between_bodies: bool,
     /// Cached `PedLooks` received before a peer's first `PlayerState` creates its `RemotePlayer`.
@@ -485,6 +494,7 @@ impl PlayerSyncModule {
             combat: crate::sync::combat::CombatState::default(),
             friend_id_sent: false,
             last_logged_local_state: None,
+            coop_local_at: None,
             holding_between_bodies: false,
             pending_looks: HashMap::new(),
             pending_poses: HashMap::new(),
@@ -1174,6 +1184,7 @@ impl SyncModule for PlayerSyncModule {
             PushOutcome::Added | PushOutcome::Jumped => {
                 self.diag.states_in = self.diag.states_in.saturating_add(1);
                 remote.smooth.on_state(rx_at, remote.track.sender_mode());
+                crate::coop::set_player_paused(player_id, msg.state.flags & pflag::PAUSED != 0);
                 let desc = describe_player_state(&msg.state);
                 if remote.last_logged_state.as_deref() != Some(desc.as_str()) {
                     let line = format!("[remote] '{}' (#{player_id}): {desc}", remote.name);
@@ -1356,6 +1367,17 @@ impl SyncModule for PlayerSyncModule {
                 let clip = vicelink_game::ped::read_ped_clip_ammo(gt, &ped_ctx, local.entity_id);
                 out_state.shots = self.local_shots.step(&out_state, clip, local_now_ms);
                 let desc = describe_player_state(&out_state);
+                if crate::coop::active()
+                    && self.coop_local_at.is_none_or(|t| ctx.now.saturating_duration_since(t) >= COOP_SNAPSHOT_EVERY)
+                    && let Some(l) = log
+                {
+                    self.coop_local_at = Some(ctx.now);
+                    l.coop(format!(
+                        "[coop] me: {desc} at ({:.2}, {:.2}, {:.2}) heading {:.0} speed {:.1} model {:#018x} health {:.0}/{:.0} shots {}",
+                        out_state.pos[0], out_state.pos[1], out_state.pos[2], out_state.heading_deg,
+                        vicelink_mp_proto::vec3_len(out_state.vel), out_state.model_hash, local.health, local.max_health, out_state.shots
+                    ));
+                }
                 if self.last_logged_local_state.as_deref() != Some(desc.as_str()) {
                     log_line(log, format!("[local] {desc} health={:.0}/{:.0}", local.health, local.max_health));
                     self.last_logged_local_state = Some(desc);
@@ -1369,6 +1391,8 @@ impl SyncModule for PlayerSyncModule {
                         "[local] in the new body: sending our state again"
                     });
                 }
+                // Kept for the pause tick: repeated (flagged PAUSED) while our game is paused.
+                crate::coop::note_main_tick(Some(out_state));
                 if !stepping && self.send_cadence.should_send(ctx.now, &out_state) {
                     let _ = ctx.outbound.send_player_state(out_state);
                     self.send_cadence.mark_sent(ctx.now, out_state);
@@ -2244,6 +2268,9 @@ impl SyncModule for PlayerSyncModule {
                         log.info(line);
                     }
                 }
+                if !matches!(seat_decision, SeatDecision::WarpIntoSeat { .. }) && crate::coop::set_stand_in(player_id, None) {
+                    seat_log = Some(format!("[coop] '{}' (#{player_id}): no story stand-in any more, the copy is shown", remote.name));
+                }
                 match seat_decision {
                     SeatDecision::OnFoot => {
                         remote.exit_task = None;
@@ -2392,7 +2419,28 @@ impl SyncModule for PlayerSyncModule {
                         veh_entity,
                         seat,
                         unhide_first,
-                    } => {
+                    } => 'warp: {
+                        // The mission seated the story's own Jason/Lucia where this player sits: it
+                        // plays them there (shown), the copy stays hidden instead of fighting for the seat.
+                        if let Some(stand_in) = seat::story_stand_in(gt, &ped_ctx, copy.entity, veh_entity, seat) {
+                            if !remote.hidden_for_vehicle {
+                                hide_ped_copy(gt, &ped_ctx, copy.entity);
+                                remote.hidden_for_vehicle = true;
+                            }
+                            copy.walk_hold = WalkHold::InVehicle;
+                            copy.walker.forget();
+                            if crate::coop::set_stand_in(player_id, Some(stand_in)) {
+                                use vicelink_game::natives::{self, Arg, rva};
+                                if let Some(h) = vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, stand_in) {
+                                    let _ = natives::call(gt, ctx.title_base, ctx.rvas.get("native.set_entity_visible").unwrap_or(rva::SET_ENTITY_VISIBLE), &[Arg::Handle(h), Arg::Bool(true), Arg::Bool(false)]);
+                                }
+                                seat_log = Some(format!(
+                                    "[coop] '{}' (#{player_id}): the story's own character {stand_in:#x} sits in seat {seat} of veh {veh_entity:#x}: it plays them there, the copy is hidden",
+                                    remote.name
+                                ));
+                            }
+                            break 'warp;
+                        }
                         // Vehicles are Phase 4 scope: fall back to TaskOnly & unregister before warp.
                         remote.pose.unregister_and_invalidate(
                             self.pose_engine.as_deref(),
@@ -2430,8 +2478,11 @@ impl SyncModule for PlayerSyncModule {
                                 log.info(format!("[seat] '{}' (#{player_id}): moves to seat {seat} in the same car", remote.name));
                             }
                         }
+                        // Only while the player is still getting in: one already seated (the copy
+                        // fell out of its seat, 0.16.0 test) is warped back, not walked in for 6 s.
                         let start_task = task_age.is_none()
                             && !moving_seats
+                            && target.state_id == PedDiscreteState::EnteringVehicle
                             && seat::enter_anim_enabled()
                             && copy.active_vehicle_ptr == 0
                             && !unhide_first
@@ -2891,6 +2942,17 @@ impl SyncModule for PlayerSyncModule {
                     remote.pose.release_slot_only(self.pose_engine.as_deref());
                 }
 
+                let ragdoll = sampled.state.has_flag(pflag::RAGDOLL) || sampled.state.state_id == PlayerDiscreteState::Ragdoll;
+                let in_ragdoll = ragdoll && pose_step.mode != PoseMode::TaskOnly;
+                if in_ragdoll && !remote.pose_in_ragdoll {
+                    if let Some(log) = ctx.logger.or(self.logger.as_ref()) {
+                        log.info(format!(
+                            "[players] pose of '{}' (#{player_id}) drives the copy while they ragdoll (state {:?}, mode {:?}, w={:.2})",
+                            remote.name, sampled.state.state_id, pose_step.mode, pose_step.blend_weight
+                        ));
+                    }
+                }
+                remote.pose_in_ragdoll = in_ragdoll;
                 if pose_step.mode != remote.pose.last_mode_logged {
                     let prev_logged = remote.pose.last_mode_logged;
                     remote.pose.last_mode_logged = pose_step.mode;
@@ -2940,6 +3002,10 @@ impl SyncModule for PlayerSyncModule {
                 };
                 if disc_out.bullets_fired > 0 {
                     self.combat.counters.bullets_mirrored += u32::from(disc_out.bullets_fired);
+                }
+                let skipped = if remote.exit_task.is_some() { target.shot_count.wrapping_sub(prev.shot_count) } else { 0 };
+                if (disc_out.bullets_fired, disc_out.bullets_dropped, skipped) != (0, 0, 0) {
+                    remote.smooth.on_shots(disc_out.bullets_fired, disc_out.bullets_dropped, skipped);
                 }
                 if let Some(on) = disc_out.drive_by_aim {
                     drive_by_log = Some(format!(
@@ -3053,6 +3119,18 @@ impl SyncModule for PlayerSyncModule {
                             ctx.dt_secs,
                         );
                         remote.smooth.on_error(mv.err_m);
+                        if crate::coop::active()
+                            && remote.coop_at.is_none_or(|t| ctx.now.saturating_duration_since(t) >= COOP_SNAPSHOT_EVERY)
+                            && let Some(l) = ctx.logger.or(self.logger.as_ref())
+                        {
+                            remote.coop_at = Some(ctx.now);
+                            let st = &sampled.state;
+                            l.coop(format!(
+                                "[coop] '{}' (#{player_id}): {} at ({:.2}, {:.2}, {:.2}) heading {:.0} speed {:.1} model {:#018x}; copy {:#x} is {:.2} m off",
+                                remote.name, describe_player_state(st), st.pos[0], st.pos[1], st.pos[2], st.heading_deg,
+                                vicelink_mp_proto::vec3_len(st.vel), st.model_hash, copy.entity, mv.err_m
+                            ));
+                        }
                         if let Some(reason) = mv.snapped {
                             remote.smooth.on_teleport();
                             self.diag.teleports = self.diag.teleports.saturating_add(1);
@@ -3590,7 +3668,7 @@ fn entering_vehicle_target(
 
 /// One-line description of a wire state for the `[local]` / `[remote]` change logs.
 fn describe_player_state(st: &vicelink_mp_proto::PlayerState) -> String {
-    const NAMES: [(u16, &str); 10] = [
+    const NAMES: [(u16, &str); 11] = [
         (pflag::ON_FOOT, "on_foot"),
         (pflag::IN_VEHICLE, "in_vehicle"),
         (pflag::AIMING, "aiming"),
@@ -3601,6 +3679,7 @@ fn describe_player_state(st: &vicelink_mp_proto::PlayerState) -> String {
         (pflag::CROUCHING, "crouching"),
         (pflag::SHOOTING, "shooting"),
         (pflag::IN_AIR, "in_air"),
+        (pflag::PAUSED, "paused"),
     ];
     let flags: Vec<&str> = NAMES.iter().filter(|(b, _)| st.flags & b != 0).map(|(_, n)| *n).collect();
     let mut s = format!("state {:?} [{}] weapon {:#x}", st.state_id, flags.join(" "), st.weapon_hash);
@@ -3822,12 +3901,24 @@ impl DropScan {
             }
         }
         self.recent.retain(|(k, t)| now.saturating_duration_since(*t) < Duration::from_secs(8) && pool.is_key_live(*k));
+        let n = |key: &str, fallback: u64, args: &[Arg]| natives::call(gt, ped_ctx.base, ped_ctx.rvas.get(key).unwrap_or(fallback), args);
+        for id in crate::economy::take_hidden_objects() {
+            let h = pool.get_by_key(object_key(id)).and_then(|e| vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, e.ptr as u64));
+            let Some(h) = h else {
+                log_line(log, format!("[economy] our taken drop's object {id:#x} is already gone"));
+                continue;
+            };
+            n("native.set_entity_visible", rva::SET_ENTITY_VISIBLE, &[Arg::Handle(h), Arg::Bool(false), Arg::Bool(false)]);
+            n("native.set_entity_collision", rva::SET_ENTITY_COLLISION, &[Arg::Handle(h), Arg::Bool(false), Arg::Bool(false), Arg::Bool(false)]);
+            n("native.prevent_collection_of_portable_pickup", rva::PREVENT_COLLECTION_OF_PORTABLE_PICKUP, &[Arg::Handle(h), Arg::Bool(true), Arg::Bool(false)]);
+            let visible = n("native.is_entity_visible", rva::IS_ENTITY_VISIBLE, &[Arg::Handle(h)]).is_some_and(natives::ret_bool);
+            log_line(log, format!("[economy] hid our taken drop's object {id:#x}: still visible {visible}"));
+        }
         self.logged.retain(|id, _| self.recent.iter().any(|(k, _)| object_id(*k) == *id));
         if !crate::economy::wants_ground_at(now) || self.checked_at.is_some_and(|t| now.saturating_duration_since(t) < DROP_CHECK_EVERY) {
             return;
         }
         self.checked_at = Some(now);
-        let n = |key: &str, fallback: u64, args: &[Arg]| natives::call(gt, ped_ctx.base, ped_ctx.rvas.get(key).unwrap_or(fallback), args);
         for &(key, _) in &self.recent {
             let id = object_id(key);
             if crate::economy::object_known(id) {
@@ -3931,6 +4022,9 @@ fn tick_local_economy(
     hold
 }
 
+/// Co-op log: how often each player's snapshot is written there.
+const COOP_SNAPSHOT_EVERY: Duration = Duration::from_secs(1);
+
 /// How often our own carried weapons are checked (about 200 game calls each time).
 const LOADOUT_POLL: Duration = Duration::from_secs(3);
 
@@ -3943,6 +4037,8 @@ struct LocalLoadout {
     held: u32,
     /// Read again at this time (a weapon just left our hand).
     due: Option<Instant>,
+    /// How many weapons the last read found (logged once when over the limit).
+    over: usize,
 }
 
 impl LocalLoadout {
@@ -3962,6 +4058,11 @@ impl LocalLoadout {
                     .is_some_and(natives::ret_bool)
             })
             .collect();
+        if now_carried.len() > vicelink_mp_proto::MAX_LOADOUT_WEAPONS && now_carried.len() != self.over {
+            // Weapons past the limit never reach the server, so their drops are refused there.
+            crate::economy::note(format!("carrying {} weapons, only the first {} are sent", now_carried.len(), vicelink_mp_proto::MAX_LOADOUT_WEAPONS));
+        }
+        self.over = now_carried.len();
         now_carried.truncate(vicelink_mp_proto::MAX_LOADOUT_WEAPONS);
         if now_carried == self.sent && self.sent_at.is_some() {
             return None;

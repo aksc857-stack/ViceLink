@@ -95,7 +95,7 @@ pub const LEGACY_V2_MAGIC: [u8; 4] = *b"MYCP";
 /// older builds must not read it as the old layout).
 pub const PROTO_VERSION: u8 = 4;
 /// Human-readable MP release version string.
-pub const MP_VERSION: &str = "0.16.0";
+pub const MP_VERSION: &str = "0.17.0";
 /// Fixed header length in bytes (`magic[4] + ver[1] + type[1] + seq[2] + ack[2] + ack_bits[4] + ts[4]`).
 pub const HEADER_SIZE: usize = 18;
 /// Maximum UDP datagram size produced or accepted (MTU-safe).
@@ -170,6 +170,10 @@ pub mod caps {
     /// Weapons with more than 15 attachments (0.15.0): the extra keys travel in `$VLMP:EK`
     /// lines before `GiveWeapon` / `DropSpawn`, and in `/dropkeys` commands before `/drop`.
     pub const ECONOMY_KEYS: u32 = 1 << 17;
+    /// Co-op server (0.17.0): the whole story world stays on (traffic, people, police, events,
+    /// missions), Jason and Lucia may be played (one player each). Granted only when the host
+    /// turned `coop` on.
+    pub const COOP: u32 = 1 << 18;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY
@@ -188,7 +192,8 @@ pub mod caps {
         | DUEL
         | NPC_SYNC
         | ECONOMY
-        | ECONOMY_KEYS;
+        | ECONOMY_KEYS
+        | COOP;
 }
 
 /// Returns `true` if wrapping 16-bit sequence `a` is strictly newer than `b`.

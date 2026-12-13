@@ -359,6 +359,8 @@ pub struct DiscreteApplyOutcome {
     pub climb_triggered: bool,
     pub ragdoll_triggered: bool,
     pub bullets_fired: u16,
+    /// Shots not played: too old, too many at once, or unarmed (`ShotBatch::dropped`).
+    pub bullets_dropped: u16,
     pub aim_issued: bool,
     pub aim_cleared: bool,
     /// Drive-by aim pose given (`Some(true)`, first time) or taken off (`Some(false)`) this tick.
@@ -2469,6 +2471,7 @@ pub fn apply_discrete_state(
             && let Some(h) = handle
         {
             let batch = plan_peer_shots(prev.shot_count, next.shot_count, next.state_age_s, true);
+            out.bullets_dropped += batch.dropped;
             if batch.spawn > 0 {
                 let tf = match ctx.ped_slab {
                     Some(slab) => read_matrix_in_slab(slab, ped as usize, ctx.rvas).or_else(|| read_matrix_veh(ped as usize, ctx.rvas)),
@@ -2686,6 +2689,7 @@ pub fn apply_discrete_state(
     let mut fired_now = false;
     if opts.sync_fire {
         let batch = plan_peer_shots(prev.shot_count, next.shot_count, next.state_age_s, armed && !fell_now);
+        out.bullets_dropped += batch.dropped;
         if batch.spawn > 0
             && let Some(h) = handle
         {

@@ -180,6 +180,8 @@ pub struct SessionDriver {
     queues: Option<Arc<NetQueues>>,
     outbound: Option<OutboundSender>,
     ev_scratch: Vec<NetEvent>,
+    /// Co-op log: players in the last roster.
+    coop_roster_count: usize,
     state_scratch: Vec<InboundMsg>,
     last_tick_at: Option<Instant>,
     last_published: UiSessionSnapshot,
@@ -199,6 +201,7 @@ impl SessionDriver {
             outbound: None,
             idle_outbound: Arc::new(NetQueues::new()).outbound_sender(),
             ev_scratch: Vec::with_capacity(MAX_EVENTS_PER_TICK),
+            coop_roster_count: 0,
             state_scratch: Vec::with_capacity(MAX_STATES_PER_TICK),
             last_tick_at: None,
             last_published: UiSessionSnapshot::default(),
@@ -359,6 +362,19 @@ impl SessionDriver {
                             welcome.negotiated_caps & vicelink_mp_proto::caps::SERVER_EXTRAS != 0,
                         );
                         crate::sync::character::set_spawn_points(Vec::new());
+                        let coop = welcome.negotiated_caps & vicelink_mp_proto::caps::COOP != 0;
+                        crate::coop::set_active(coop);
+                        crate::coop::link(self.outbound.clone().map(|o| (o, self.logger.clone())));
+                        if coop && let Some(l) = self.logger.as_ref() {
+                            l.coop_log(true);
+                            l.important(format!(
+                                "[coop] co-op session: player id {}, {}, caps {:#x}, version {}; every line from now also goes to ViceLink-coop-*.log",
+                                welcome.player_id,
+                                if self.session.is_hosting { "hosting" } else { "joined" },
+                                welcome.negotiated_caps,
+                                vicelink_mp_proto::MP_VERSION
+                            ));
+                        }
                         crate::economy::on_connected(
                             welcome.player_id,
                             welcome.negotiated_caps & vicelink_mp_proto::caps::ECONOMY_KEYS != 0,
@@ -389,8 +405,15 @@ impl SessionDriver {
                         crate::sync::character::set_spawn_points(Vec::new());
                         crate::duel::reset();
                         crate::economy::reset();
+                        let was_coop = crate::coop::active();
+                        crate::coop::link(None);
+                        crate::coop::set_active(false);
                         crate::toasts::on_local_alive();
                         self.registry.on_session_end(&reason);
+                        if was_coop && let Some(l) = self.logger.as_ref() {
+                            l.important(format!("[coop] co-op session over: {reason}"));
+                            l.coop_log(false);
+                        }
                         if !reason.is_empty() {
                             self.disconnect_notice =
                                 Some((reason, now + DISCONNECT_NOTICE_DURATION));
@@ -438,6 +461,13 @@ impl SessionDriver {
                     }
                 }
                 NetEvent::RosterUpdated(entries) => {
+                    let count = entries.len();
+                    // Only a join or a leave (pings change the roster every second).
+                    if crate::coop::active() && std::mem::replace(&mut self.coop_roster_count, count) != count
+                        && let Some(l) = self.logger.as_ref()
+                    {
+                        l.coop(format!("[coop] roster now {count} players"));
+                    }
                     if let Some(change) = self.session.on_roster(entries) {
                         self.registry.on_roster_change(&change, &self.session.roster);
                         if let Some(prof) = profiler {
@@ -459,6 +489,14 @@ impl SessionDriver {
                             .map_or_else(|| format!("Player {id}"), |p| p.name.clone())
                     };
                     use vicelink_mp_server::SessionEvent as Sev;
+                    if crate::coop::active() && let Some(l) = self.logger.as_ref() {
+                        // Chat text is private: only its kind goes to a log players send us.
+                        let what = match &notice {
+                            Sev::Whisper { .. } | Sev::Emote { .. } | Sev::Nearby { .. } => "a chat line (text not logged)".to_owned(),
+                            other => format!("{other:?}"),
+                        };
+                        l.coop(format!("[coop] server event: {what}"));
+                    }
                     if crate::economy::on_notice(&notice) {
                         if let (Sev::DropGone { taker, .. }, Some(l)) = (&notice, self.logger.as_ref())
                             && *taker != 0
@@ -483,6 +521,18 @@ impl SessionDriver {
                             crate::chat::push_line(&format!("{} (nearby)", name(from)), &text, now);
                         }
                         Sev::Info { text } => crate::chat::push_line("Server", &text, now),
+                        Sev::CoopStory { player, mission, cutscene, hash } => {
+                            let who = name(player);
+                            if let Some(l) = self.logger.as_ref() {
+                                l.info(format!("[coop] {who}: on a mission {mission} ({hash:#x}), cutscene {cutscene}"));
+                            }
+                            let line = match (mission, cutscene) {
+                                (_, true) => format!("{who} is watching a cutscene"),
+                                (true, false) => format!("{who} is on a story mission: stay close to see its enemies"),
+                                (false, false) => format!("{who} is back in free roam"),
+                            };
+                            crate::toasts::push(crate::toasts::ToastKind::Info, line, now);
+                        }
                         Sev::UpdateNotice { secs, reason } => {
                             if let Some(l) = self.logger.as_ref() {
                                 if secs == 0 {

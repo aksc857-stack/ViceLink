@@ -207,6 +207,15 @@ pub fn choose(c: Character) -> std::io::Result<()> {
     store(p)
 }
 
+/// Co-op: back to the story character (Jason or Lucia); saved characters are kept.
+pub fn play_story() -> std::io::Result<()> {
+    let mut p = current();
+    p.character = None;
+    PREVIEWING.store(false, Ordering::Release);
+    set_desired(None);
+    store(p)
+}
+
 /// Wears `c` for a moment (picker "Try"); not saved.
 pub fn preview(c: &Character) {
     if c.is_valid() {

@@ -79,6 +79,9 @@ struct State {
     more_keys: Vec<u32>,
     /// Weapons of ours someone else picked up: if they turn up in our hands, they go.
     lost: Vec<u32>,
+    /// Objects of our drops someone else took: hidden on our side (the game lets only their
+    /// owner script delete them).
+    hide: Vec<u64>,
     /// Weapons the server just gave (gain) or took (loss): not ours to report.
     expected: Vec<(u32, Instant)>,
     /// Weapons that left our carried list while alive, waiting for their object on the ground.
@@ -151,6 +154,11 @@ pub fn balance() -> Option<(i64, i64)> {
     with(|s| s.on.then_some(s.balance))
 }
 
+/// A line for the economy log from outside this module.
+pub fn note(line: String) {
+    with(|s| s.notes.push(line));
+}
+
 /// What the economy did since the last call, for the log.
 pub fn take_notes() -> Vec<String> {
     with(|s| std::mem::take(&mut s.notes))
@@ -196,9 +204,14 @@ pub fn on_notice(ev: &SessionEvent) -> bool {
                 if let Some(d) = s.drops.remove(id)
                     && d.owner == s.me
                     && *taker != s.me
+                    // 0: the server let it expire; nobody took it.
+                    && *taker != 0
                 {
                     s.lost.push(d.weapon);
-                    let left = if own.is_some() { "; its object may still lie here (the game lets only its owner script delete it), taking it brings nothing" } else { "" };
+                    if let Some(o) = &own {
+                        s.hide.push(o.object);
+                    }
+                    let left = if own.is_some() { "; hiding its object here (the game lets only its owner script delete it)" } else { "" };
                     s.notes.push(format!("our {} (drop {id}) was picked up by player {taker}: it goes if we carry it{left}", name(d.weapon)));
                 }
             }
@@ -272,6 +285,11 @@ pub fn next_take(now: Instant) -> Option<u32> {
     })
 }
 
+/// Objects to hide now: our drops someone else picked up.
+pub fn take_hidden_objects() -> Vec<u64> {
+    with(|s| std::mem::take(&mut s.hide))
+}
+
 /// Our weapons someone else picked up that we carry now: they go at once (and their loss is
 /// not a drop).
 pub fn lost_carried(carried: &[u32], now: Instant) -> Vec<u32> {
@@ -332,7 +350,7 @@ pub fn own_objects() -> Vec<u64> {
 /// Whether weapon objects near us should be looked at now: a weapon left and waits for one, or
 /// one just left our hand (its object may come before the carried list shows it gone).
 pub fn wants_ground_at(now: Instant) -> bool {
-    with(|s| !s.missing.is_empty() || s.last_held.is_some_and(|(_, t)| now.saturating_duration_since(t) < MISSING_FOR))
+    with(|s| s.missing.iter().any(|m| now.saturating_duration_since(m.1) < MISSING_FOR) || s.last_held.is_some_and(|(_, t)| now.saturating_duration_since(t) < MISSING_FOR))
 }
 
 #[cfg(test)]
@@ -419,6 +437,13 @@ pub fn on_local_loadout(before: &[u32], after: &[u32], pos: [f32; 3], alive: boo
 /// Pairs weapons that left us with weapon objects that appeared next to us.
 fn match_drops(s: &mut State, now: Instant) -> Vec<String> {
     let mut cmds = Vec::new();
+    // Expire old waits first: a weapon that left minutes ago must not take the next object
+    // (0.16.0 test: Duke 1922 waited 6 min and was paired with another player's drop).
+    let gone: Vec<u32> = s.missing.iter().filter(|m| now.saturating_duration_since(m.1) >= MISSING_FOR).map(|m| m.0).collect();
+    for w in gone {
+        s.notes.push(format!("{} left our weapons with nothing new on the ground: not a drop (slot swap, mission or game)", name(w)));
+    }
+    s.missing.retain(|m| now.saturating_duration_since(m.1) < MISSING_FOR);
     s.ground.retain(|g| now.saturating_duration_since(g.2) < GROUND_FOR);
     while !s.missing.is_empty() && !s.ground.is_empty() {
         let (object, pos, _) = s.ground.remove(0);
@@ -437,11 +462,6 @@ fn match_drops(s: &mut State, now: Instant) -> Vec<String> {
             b.retain(|&x| x != w);
         }
     }
-    let gone: Vec<u32> = s.missing.iter().filter(|m| now.saturating_duration_since(m.1) >= MISSING_FOR).map(|m| m.0).collect();
-    for w in gone {
-        s.notes.push(format!("{} left our weapons with nothing new on the ground: not a drop (slot swap, mission or game)", name(w)));
-    }
-    s.missing.retain(|m| now.saturating_duration_since(m.1) < MISSING_FOR);
     if s.used_objects.len() > 64 {
         s.used_objects.drain(..32);
     }
@@ -596,6 +616,18 @@ mod tests {
     }
 
     #[test]
+    fn an_old_wait_never_takes_a_later_object() {
+        let t = Instant::now();
+        start(t);
+        // Duke left, nothing appeared, and the carried list did not change for minutes.
+        assert!(on_local_loadout(&[5, PISTOL], &[5], [0.0; 3], true, t, LIVE).0.is_empty());
+        let later = t + Duration::from_secs(360);
+        assert!(!wants_ground_at(later), "a stale wait does not keep the ground scan on");
+        assert!(on_ground_weapon(90, [0.0; 3], later).is_empty(), "someone else's weapon is not our drop");
+        assert!(take_notes().iter().any(|n| n.contains("not a drop")));
+    }
+
+    #[test]
     fn two_weapons_gone_one_object_sends_the_one_in_hand() {
         let t = Instant::now();
         start(t);
@@ -659,11 +691,20 @@ mod tests {
         on_notice(&SessionEvent::DropSpawn { id: 9, owner: 1, weapon: PISTOL, pos: [1.0, 0.0, 0.0], keys: vec![] });
         on_notice(&SessionEvent::DropGone { id: 9, taker: 2 });
         assert!(take_notes().iter().any(|n| n.contains("picked up by player 2")));
+        assert_eq!(take_hidden_objects(), vec![42], "our object on the ground gets hidden");
+        assert!(take_hidden_objects().is_empty());
         assert!(lost_carried(&[5], t).is_empty(), "not with us: nothing to take");
         assert_eq!(lost_carried(&[5, PISTOL], t), vec![PISTOL]);
         // Its loss now is the take, not a drop.
         assert!(on_local_loadout(&[5, PISTOL], &[5], [0.0; 3], true, t, LIVE).0.is_empty());
         assert!(!wants_ground());
+        // Expired on the server (taker 0): nobody took it, so nothing is hidden or taken off.
+        let _ = on_local_loadout(&[5, BAT], &[5], [0.0; 3], true, t, LIVE);
+        let _ = on_ground_weapon(43, [0.0; 3], t);
+        on_notice(&SessionEvent::DropSpawn { id: 11, owner: 1, weapon: BAT, pos: [0.0; 3], keys: vec![] });
+        on_notice(&SessionEvent::DropGone { id: 11, taker: 0 });
+        assert!(take_hidden_objects().is_empty());
+        assert!(lost_carried(&[5, BAT], t).is_empty());
         // Taken from the ground in our game before the news came: it goes when it shows up.
         on_notice(&SessionEvent::DropSpawn { id: 10, owner: 1, weapon: BAT, pos: [0.0; 3], keys: vec![] });
         on_notice(&SessionEvent::DropGone { id: 10, taker: 2 });

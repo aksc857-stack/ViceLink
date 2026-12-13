@@ -4,6 +4,38 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.17.0 (Vice Link, test build) — 2026-12-14
+
+### New: Co-op story mode (Experimental)
+Play the GTA VI story together: one player is Jason, one is Lucia, and up to 4 friends join them. **This mode is experimental:** read [docs/COOP.md](docs/COOP.md) · [العربية](docs/COOP.ar.md) before you play.
+- **Host it:** tick **Co-op** on the Host page (or `coop = true` in `server.ini`). The server list now shows **Co-op** next to the server's name. A Co-op server holds **6 players** at most.
+- **The story world stays:** police, random events, trains and traffic work as in the story; no empty world, no mission lock.
+- **Jason and Lucia, one player each:** the first player on each character keeps it. A second one is warned, then removed after two minutes.
+- **Shared missions:** the player on a mission owns the area, and its people (enemies included) are shared with the players near them.
+- **Cutscenes start together:** the first player who reaches a cutscene waits on its first frame until the other reaches it, then it plays for both (60 s at most).
+- **Mission buttons together:** a door, a window, knocking or hitting starts a short scene. The first player waits there until the other does the same, then it plays for both.
+- **Skip by vote:** pressing the game's skip button is a vote. The cutscene is skipped when everyone in it presses skip.
+- **Dialogue choices by vote:** when you lock on to someone and choose (talk, insult, accept, decline...), your choice is a vote. The most chosen option is played for everyone; a tie goes to the first choice.
+- **Players who are not Jason or Lucia** are told to wait during a story cutscene, then brought next to the story players if they are more than 5 m away.
+- **No double Jason or Lucia:** in a mission, the player is the one you see; in a cutscene, the story's own character plays its part and the players are hidden. When a mission seats the story's own character in a player's seat, it is shown there instead of fighting the player for the seat.
+- Each Co-op session writes its own log, `mods\ViceLink\ViceLink-coop-<date>_<time>.log` (chat text is never written).
+
+### Everyone, Co-op or not
+- **Fixed:** a player who opens the pause menu (ESC) no longer disappears for the others after 8 seconds. They stay where they are with **(paused)** next to their name.
+- **Fixed:** a dropped weapon could be refused by the server minutes later (it was matched with another player's weapon).
+- **Fixed:** a weapon someone else picked up stayed on the ground on its owner's screen.
+- **Fixed:** a weapon the server removed after 10 minutes was treated as taken, and could be taken out of your hand.
+- **Fixed:** a player's copy walked to the car for 6 seconds while its owner was already sitting in it.
+- **Fixed:** a car copy blew up when its owner's game only said "wrecked" (a sound jet ski blew up for the other player). Now it blows up only when the owner's car is really destroyed.
+- **Fixed:** a car door opening again and again when a player's copy kept being put back in its seat.
+- New log lines for the next round of fixes: shots per player every 30 s, the server's reason when it refuses a dropped weapon, and more.
+
+### Under the hood
+- Everyone in a session needs 0.17.0.
+- The server list service stores the Co-op flag (already live).
+
+---
+
 ## 0.16.0 (Vice Link, test build) — 2026-12-13
 
 ### Weapons stay in your hand

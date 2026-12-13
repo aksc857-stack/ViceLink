@@ -740,7 +740,14 @@ pub struct MissionLockModule {
     /// Effective `refuse_mid_mission` value for the current session attempt. OFF by default until
     /// the new signal is verified in game; refusal is gated strictly on `MissionCheckReport::new_signal`.
     refuse_mid_mission_active: bool,
+    /// Co-op: story state last logged (mission flags, cutscene, character switch) and when read.
+    coop_state: Option<(Instant, String)>,
+    /// Co-op: (on mission, cutscene, mission hash) last sent to the server.
+    coop_sent: Option<(bool, bool, u32)>,
 }
+
+/// How often a co-op session reads the story state (mission flags, cutscene, switch).
+const COOP_STORY_READ: Duration = Duration::from_millis(500);
 
 impl MissionLockModule {
     /// Creates a production [`MissionLockModule`] backed by [`LiveLockEngine`].
@@ -763,6 +770,55 @@ impl MissionLockModule {
             ini_path_override: None,
             dump_blips_on_enter: false,
             blip_slab_logged: false,
+            coop_state: None,
+            coop_sent: None,
+        }
+    }
+
+    /// Co-op: reads the story state every [`COOP_STORY_READ`]; a change goes to the main log,
+    /// and every reading to the co-op log, so players' logs line up mission and cutscene times.
+    fn coop_story_watch(&mut self, ctx: &TickCtx<'_>) {
+        if !crate::coop::active() {
+            self.coop_state = None;
+            self.coop_sent = None;
+            crate::coop::set_on_mission(false);
+            return;
+        }
+        if self.coop_state.as_ref().is_some_and(|(t, _)| ctx.now.saturating_duration_since(*t) < COOP_STORY_READ) {
+            return;
+        }
+        let Some(gt) = ctx.game else { return };
+        let r = self.engine.detect_mission(Some(gt), ctx.title_base, ctx.rvas);
+        let flag = |key: &str, rva: u64| {
+            vicelink_game::natives::call(gt, ctx.title_base, ctx.rvas.get(key).unwrap_or(rva), &[]).map(vicelink_game::natives::ret_bool)
+        };
+        // ANIMSCENE::_IS_CUTSCENE_PLAYING() and STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS(), no arguments.
+        let cutscene = flag("native.is_cutscene_playing", 0x04BF_56C0);
+        let switching = flag("native.is_player_switch_in_progress", 0x0445_FE00);
+        let state = format!(
+            "on mission {} (g_bOnMission {:?}, flow {:?}, active mission {:#010x}), cutscene {:?}, character switch {:?}, activity bits {:?}, player activity {:?}",
+            r.new_signal, r.on_mission_flag, r.mission_flow_flag, r.active_mission_hash, cutscene, switching, r.activity_bits, r.player_activity_flags
+        );
+        let changed = self.coop_state.as_ref().is_none_or(|(_, last)| *last != state);
+        if let Some(log) = self.logger.as_ref().or(ctx.logger) {
+            if changed {
+                log.important(format!("[coop] story state now: {state}"));
+            } else {
+                log.coop(format!("[coop] story state: {state}"));
+            }
+        }
+        self.coop_state = Some((ctx.now, state));
+        let story = (r.new_signal, cutscene == Some(true), if r.new_signal { r.active_mission_hash } else { 0 });
+        if self.coop_sent != Some(story) {
+            crate::coop::set_on_mission(story.0);
+            let cmd = format!("/coopstory {} {} {:x}", u8::from(story.0), u8::from(story.1), story.2);
+            let sent = ctx.outbound.send_reliable_event(vicelink_mp_proto::EventPayload::Chat { text: cmd.clone() });
+            if let Some(log) = self.logger.as_ref().or(ctx.logger) {
+                log.important(format!("[coop] told the server: {cmd}{}", if sent { "" } else { " (not sent: not connected)" }));
+            }
+            if sent {
+                self.coop_sent = Some(story);
+            }
         }
     }
 
@@ -1018,6 +1074,14 @@ impl SyncModule for MissionLockModule {
         self.blip_slab_logged = false;
         self.dump_blips_on_enter = self.resolve_dump_blips_setting();
         self.refuse_mid_mission_active = self.resolve_refuse_mid_mission_setting();
+        // Co-op keeps story mode as it is: missions, blips, activities and autosave stay on.
+        if crate::coop::active() {
+            self.refuse_mid_mission_active = false;
+            if matches!(self.phase, LockPhase::EnterPending | LockPhase::RefusedMidMission) {
+                self.phase = LockPhase::Idle;
+            }
+            return;
+        }
         self.phase = match self.phase {
             LockPhase::Active => LockPhase::Active,
             LockPhase::LeavePending { .. } => LockPhase::LeavePending {
@@ -1091,6 +1155,7 @@ impl SyncModule for MissionLockModule {
 
         self.game_thread_id = Some(std::thread::current().id());
         crate::profiler::publish_title_base(ctx.title_base);
+        self.coop_story_watch(ctx);
 
         if let LockPhase::LeavePending {
             reenter_after_leave,
@@ -1940,7 +2005,7 @@ mod tests {
             vehicle_tick_hz: 30,
             traffic_tick_hz: 20,
             server_time_ms: 1000,
-            negotiated_caps: vicelink_mp_proto::caps::ALL_V3,
+            negotiated_caps: vicelink_mp_proto::caps::ALL_V3 & !vicelink_mp_proto::caps::COOP,
         }));
 
         let rvas = RvaTable::default();

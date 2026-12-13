@@ -663,14 +663,14 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vicelink-game"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "vicelink-hookhub"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "tracing",
  "windows",
@@ -679,11 +679,11 @@ dependencies = [
 
 [[package]]
 name = "vicelink-icons"
-version = "0.16.0"
+version = "0.17.0"
 
 [[package]]
 name = "vicelink-master"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "axum",
  "serde",
@@ -696,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "vicelink-mp"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "axum",
  "serde",
@@ -716,11 +716,11 @@ dependencies = [
 
 [[package]]
 name = "vicelink-mp-proto"
-version = "0.16.0"
+version = "0.17.0"
 
 [[package]]
 name = "vicelink-mp-server"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "log",
  "vicelink-mp-proto",
@@ -729,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "vicelink-mp-ui"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "windows",
 ]
