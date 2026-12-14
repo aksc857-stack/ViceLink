@@ -6,7 +6,8 @@
 //! round-trip ping, end-to-end relay latency, packet drops/reordering, and distance-tiered
 //! `PlayerPose` relay rates.
 //!
-//! Safety: refuses non-loopback targets so it can never accidentally hit a public server.
+//! Safety: refuses non-loopback targets unless `--remote` is given, so it never hits a public
+//! server by accident. `--remote` is only for your own server (see docs/LOADTEST.md).
 //!
 //! Bots move in `--clusters` groups 2 km apart (default: one group per 50 bots). Each group has a
 //! tight crowd (20 within 25 m), rings at 40 m and 90 m, and the rest spread to 480 m.
@@ -65,7 +66,9 @@ Usage:
   loadtest [OPTIONS]
 
 Options:
-  --addr <IP:PORT>      Local server UDP address (must be loopback, default: 127.0.0.1:27460)
+  --addr <IP:PORT>      Server UDP address (loopback unless --remote, default: 127.0.0.1:27460)
+  --remote              Allow a server on another machine: ONLY your own server, started with
+                        VICELINK_LOADTEST_IP=<this PC's public IP> (docs/LOADTEST.md)
   --bots <N>            Number of simulated bots to spawn (default: 100)
   --secs <S>            Total run duration in seconds (default: 120)
   --threads <T>         Worker threads multiplexing all bots (default: 6)
@@ -104,6 +107,7 @@ fn parse_args() -> Args {
     let mut enable_pose = true;
     let mut clusters: Option<usize> = None;
     let mut server_exe: Option<PathBuf> = None;
+    let mut remote = false;
 
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -172,6 +176,7 @@ fn parse_args() -> Args {
             }
             "--server-exe" => server_exe = Some(PathBuf::from(val("a path"))),
             "--no-pose" => enable_pose = false,
+            "--remote" => remote = true,
             "--help" | "-h" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -183,9 +188,9 @@ fn parse_args() -> Args {
         }
     }
 
-    if !addr.ip().is_loopback() {
+    if !addr.ip().is_loopback() && !remote {
         eprintln!(
-            "Refusing non-loopback target {addr}: loadtest must ONLY target a local server (127.0.0.1 / ::1)."
+            "Refusing non-loopback target {addr}: use --remote, and only for your own server (127.0.0.1 / ::1 otherwise)."
         );
         std::process::exit(2);
     }
@@ -755,7 +760,8 @@ fn tier_idx(tier: PoseRelayTier) -> usize {
 
 impl Bot {
     fn new(idx: usize, server: SocketAddr, start_at: Instant) -> Self {
-        let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind bot UDP socket");
+        let local = if server.ip().is_loopback() { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
+        let sock = UdpSocket::bind((local, 0)).expect("bind bot UDP socket");
         sock.set_nonblocking(true).expect("set bot UDP nonblocking");
 
         let kf_bones: Vec<BoneRotation> = (0..136u16)

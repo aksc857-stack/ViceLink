@@ -556,6 +556,8 @@ pub struct ServerEndpoint {
     buckets: HashMap<SocketAddr, (f32, Instant)>,
     second: (u64, u32),
     refused: HashMap<IpAddr, Instant>,
+    /// Load tests from one PC: this IP gets per-address limits like loopback (owner-set only).
+    test_ip: Option<IpAddr>,
 }
 
 /// Rate limits apply per IP, except on loopback, where each address is its own peer (the
@@ -584,7 +586,18 @@ impl ServerEndpoint {
             buckets: HashMap::new(),
             second: (0, 0),
             refused: HashMap::new(),
+            test_ip: None,
         })
+    }
+
+    /// Lifts the per-address limits for one IP (each of its ports counts on its own, as on
+    /// loopback), for a load test run from one PC. The server-wide limits stay.
+    pub fn set_load_test_ip(&mut self, ip: Option<IpAddr>) {
+        self.test_ip = ip;
+    }
+
+    fn rate_key(&self, addr: SocketAddr) -> SocketAddr {
+        if Some(addr.ip()) == self.test_ip { addr } else { rate_key(addr) }
     }
 
     pub fn public_key(&self) -> [u8; 32] {
@@ -704,8 +717,8 @@ impl ServerEndpoint {
         if self.live.len() + self.pending.len() >= MAX_SESSIONS {
             return Err("The server has too many open connections. Try again later.");
         }
-        let rk = rate_key(src);
-        let same = self.live.keys().chain(self.pending.keys()).filter(|a| rate_key(**a) == rk).count();
+        let rk = self.rate_key(src);
+        let same = self.live.keys().chain(self.pending.keys()).filter(|a| self.rate_key(**a) == rk).count();
         if same >= MAX_SESSIONS_PER_IP {
             return Err("Too many connections from your address. Close other games on this server and try again.");
         }

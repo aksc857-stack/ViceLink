@@ -325,6 +325,28 @@ fn a_replayed_init_never_replaces_a_live_session() {
 }
 
 #[test]
+fn the_load_test_ip_is_limited_port_by_port_and_others_are_not_affected() {
+    let now = Instant::now();
+    let mut srv = ServerEndpoint::new(ServerKey::generate().unwrap(), now).unwrap();
+    srv.set_load_test_ip(Some("203.0.113.50".parse().unwrap()));
+    // 40 bots from the test PC: past the 32-per-address cap and the 8-handshake burst.
+    for port in 3000..3040u16 {
+        connect(&mut srv, format!("203.0.113.50:{port}").parse().unwrap(), now);
+    }
+    // Another address still has its own limits.
+    let mut refused = false;
+    for port in 4000..4020u16 {
+        let src: SocketAddr = format!("203.0.113.51:{port}").parse().unwrap();
+        let mut cli = ClientHandshake::new().unwrap();
+        let ServerInbound::Reply { bytes: retry, .. } = srv.on_datagram(src, &cli.init_packet(), now) else { panic!() };
+        cli.on_datagram(&retry);
+        let ServerInbound::Reply { bytes, .. } = srv.on_datagram(src, &cli.init_packet(), now) else { panic!() };
+        refused |= matches!(cli.on_datagram(&bytes), ClientStep::Refused(_));
+    }
+    assert!(refused);
+}
+
+#[test]
 fn per_address_handshake_rate_limit_refuses_clearly_and_sessions_expire() {
     let now = Instant::now();
     let mut srv = ServerEndpoint::new(ServerKey::generate().unwrap(), now).unwrap();

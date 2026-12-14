@@ -28,6 +28,17 @@ On Windows add `.exe`. On a VPS run it there, with the server stopped (it uses i
 
 A running server also prints its own numbers with the console command `perf` (since the last `perf`).
 
+## From your PC to your own VPS (`--remote`)
+
+On a small VPS the bots and the server fight for the same few cores, so the numbers say little. Run the bots on your PC and only the server on the VPS:
+
+1. Start your **own** test server (not a public one) with `VICELINK_LOADTEST_IP=<your PC's public IP>` in its environment, and `max_players` high enough. Since 0.20.0 a server allows 32 connections and 8 quick handshakes per address; this lifts that **for that one IP only** (each bot port counts on its own) and logs a warning. Never leave it on.
+2. `loadtest --remote --addr <vps-ip>:<port> --bots 20 --secs 60 --stagger-ms 100`, then more bots step by step.
+3. Type `perf` in the server console (or `console.cmd`) right after the run for the server's own numbers.
+4. Remove `VICELINK_LOADTEST_IP` and restart the server.
+
+All the bots' traffic goes through **your home internet**: a group of 50 bots close together downloads about 60 Mbit/s. Spread them (`--clusters`) and grow slowly; if your line is full, the numbers measure your line, not the server.
+
 ## Reading the report
 
 `--- 0. Server` (only with `--server-exe`) is measured inside the server:

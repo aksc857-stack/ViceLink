@@ -468,6 +468,11 @@ fn serve(
 ) -> io::Result<()> {
     let logger = cfg.logger.clone();
     let mut secure = ServerEndpoint::new(key, Instant::now()).map_err(io::Error::other)?;
+    // Owner-only switch for a load test from one PC (docs/LOADTEST.md); never set by default.
+    if let Some(ip) = std::env::var("VICELINK_LOADTEST_IP").ok().and_then(|s| s.trim().parse::<std::net::IpAddr>().ok()) {
+        secure.set_load_test_ip(Some(ip));
+        logger.warn("LOAD TEST: per-address connection limits are off for one IP (VICELINK_LOADTEST_IP). Remove it after the test.".to_owned());
+    }
     logger.info(format!(
         "Vice Link v{} server \"{}\" listening on UDP port {port} (max {} players).",
         vicelink_mp_proto::PROTO_VERSION,
