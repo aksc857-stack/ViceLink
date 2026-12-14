@@ -142,6 +142,11 @@ pub fn request_teleport(pos: [f32; 3], to: String) {
     *TELEPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Teleport::Wanted { pos, to });
 }
 
+/// A teleport is waiting or holding us still (the sky stays up meanwhile, 0.19.0).
+pub fn teleport_busy() -> bool {
+    TELEPORT.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
 /// Where we land: beside them, a little above so we never start inside the ground.
 pub fn teleport_landing(pos: [f32; 3]) -> [f32; 3] {
     [pos[0] + 1.2, pos[1] + 0.8, pos[2] + 0.4]
@@ -250,8 +255,10 @@ struct DuelBody {
     frozen: bool,
     infinite: bool,
     last_check: Option<Instant>,
-    /// Weapons the body carried before the duel set was given (for the after-duel log).
+    /// Weapons the body carried before the duel set was given (taken back after a set duel).
     carried_before: Vec<u32>,
+    /// The duel gave a weapon set (0.19.0: it is taken back at the end).
+    set_given: bool,
 }
 
 impl CharacterModule {
@@ -913,13 +920,16 @@ impl CharacterModule {
                     // In a 1v1: back inside the arena, away from the opponent (0.7.0).
                     let duel_at = crate::duel::opponent().and_then(|opp| {
                         let opp_pos = crate::sync::world::with_world(|w| w.player_positions.get(&opp).map(|p| p.pos));
-                        crate::duel::respawn_point(opp_pos, (now_ms % 1000.0) as f32 / 1000.0)
+                        let p = crate::duel::respawn_point(opp_pos, (now_ms % 1000.0) as f32 / 1000.0)?;
+                        // 0.19.0: come back facing the opponent (game heading: 0 = north, turning left).
+                        let face = opp_pos.map_or(0.0, |o| (-(o[0] - p[0])).atan2(o[1] - p[1]).to_degrees());
+                        Some((p, face))
                     });
-                    if let Some(p) = duel_at {
-                        self.log(ctx, format!("[duel] respawn inside the arena at ({:.1}, {:.1}, {:.1})", p[0], p[1], p[2]));
+                    if let Some((p, face)) = duel_at {
+                        self.log(ctx, format!("[duel] respawn inside the arena at ({:.1}, {:.1}, {:.1}) facing {face:.0} deg", p[0], p[1], p[2]));
                     }
                     let at = duel_at
-                        .map(|p| ([p[0], p[1], p[2] + 0.3], 0.0))
+                        .map(|(p, face)| ([p[0], p[1], p[2] + 0.3], face))
                         .or_else(|| here.and_then(|(p, _)| spawn_point_near(p)))
                         .map(|(p, h_deg)| (p, h_deg.to_radians()))
                         .or_else(|| here.map(|(p, h)| ([p[0], p[1], p[2] + 0.3], h)));
@@ -983,19 +993,26 @@ impl CharacterModule {
                 let _ = Self::n(ctx, gt, "native.set_ped_infinite_ammo_all", rva::SET_PED_INFINITE_AMMO_ALL, &[Arg::Handle(h), Arg::Bool(false)]);
                 // What the duel left behind: the data a future "take the duel set back" needs.
                 let now = Self::carried(ctx, gt, h);
-                let added: Vec<String> = now.iter().filter(|w| !self.duel.carried_before.contains(w)).map(|w| format!("{w:#010x}")).collect();
+                let added: Vec<u32> = now.iter().copied().filter(|w| !self.duel.carried_before.contains(w)).collect();
+                // 0.19.0: the duel set goes back; you leave with what you brought.
+                let taken = if self.duel.set_given {
+                    added.iter().filter(|&&w| vicelink_game::weapon_mods::remove_weapon(gt, ctx.title_base, h, w)).count()
+                } else {
+                    0
+                };
                 self.log(ctx, format!(
-                    "[duel] over: endless ammo off, body free; carries {} weapons (was {}), added by the duel: [{}]",
+                    "[duel] over: endless ammo off, body free; carries {} weapons (was {}), added by the duel: {}, taken back: {taken}",
                     now.len(),
                     self.duel.carried_before.len(),
-                    added.join(", ")
+                    added.len()
                 ));
             }
             self.duel = DuelBody::default();
             return;
         };
         let freeze = crate::duel::frozen(ctx.now);
-        if freeze != self.duel.frozen {
+        // While frozen, every frame: a teleport letting go during the 3-2-1 must not free us.
+        if freeze || freeze != self.duel.frozen {
             self.duel.frozen = freeze;
             let _ = Self::n(ctx, gt, "native.freeze_entity_position", rva::FREEZE_ENTITY_POSITION, &[Arg::Handle(h), Arg::Bool(freeze)]);
         }
@@ -1004,6 +1021,12 @@ impl CharacterModule {
             if self.duel.carried_before.is_empty() {
                 self.duel.carried_before = Self::carried(ctx, gt, h);
             }
+            // Every round starts at full health (start and each respawn).
+            let max = Self::n(ctx, gt, "native.get_entity_max_health", rva::GET_ENTITY_MAX_HEALTH, &[Arg::Handle(h), Arg::Bool(false)]).map(natives::ret_i32);
+            if let Some(max) = max.filter(|&m| m > 0) {
+                let _ = Self::n(ctx, gt, "native.set_entity_health", rva::SET_ENTITY_HEALTH, &[Arg::Handle(h), Arg::I32(max), Arg::NoEntity, Arg::Bool(false), Arg::Bool(false)]);
+            }
+            self.duel.set_given |= !loadout.is_empty();
             let mut given = 0;
             for &w in &loadout {
                 if !matches!(arm_ped_with_weapon(gt, ped_ctx, body.entity, body.entity_id, w), vicelink_game::ped::ArmResult::Failed) {

@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   name            TEXT NOT NULL,
   created_ms      INTEGER NOT NULL,
   last_login_ms   INTEGER NOT NULL,
-  profile         TEXT,               -- validated JSON, at most 4 KB
+  profile         TEXT,               -- validated JSON, at most 20 KB
   profile_updated INTEGER
 );
 

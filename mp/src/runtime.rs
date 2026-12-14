@@ -244,6 +244,7 @@ fn init_main() {
     }
 
     // 2a. Player profile (the MP character).
+    crate::free_tools::init(&paths.data_dir);
     let prof = crate::profile::init(&paths.data_dir);
     match &prof.character {
         Some(c) => logger.info(format!("[profile] character {:#018x} look {:#010x} '{}', {} saved", c.model, c.outfit, c.name, prof.saved.len())),
@@ -892,6 +893,9 @@ fn run_ui_input_loop(
                     Ok(_) => log.info(format!("[stats] online profile updated: {body}")),
                     Err(e) => {
                         crate::stats::upload_failed();
+                        if crate::stats::profile_too_big(&e) {
+                            log.warn(format!("[stats] the server list takes only {} bytes per profile: fewer saved cars go online", crate::stats::OLD_PROFILE_MAX_BYTES));
+                        }
                         log.warn(format!("[stats] profile not updated (retry in a minute): {e}"));
                     }
                 }

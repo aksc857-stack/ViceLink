@@ -89,6 +89,9 @@ use crate::sync::{SessionStartInfo, SyncModule, TickCtx};
 
 /// Timeout without incoming `PlayerState` packets before despawning a remote player's copy.
 pub const REMOTE_PLAYER_TIMEOUT: Duration = Duration::from_secs(8);
+/// Zone (0.19.0): a player farther than this gets no body here yet, only the map blip; the
+/// server sends them rarely too. The body comes as soon as they are inside.
+pub const PLAYER_ZONE_M: f32 = 600.0;
 /// Time to wait for a remote player's exact ped model to stream before allowing fallback model.
 pub const MODEL_FALLBACK_AFTER: Duration = Duration::from_secs(5);
 /// Backoff after a hard spawn failure (`CreateFailed` / `ModelInvalid`) before retrying.
@@ -1062,6 +1065,14 @@ impl SyncModule for PlayerSyncModule {
                         self.combat.on_hit(ev.sender_id, victim_id, damage, weapon_hash, now, pvp);
                         return;
                     }
+                    // A person in our zone owner's game hit us (0.18.0; the server checked we follow them).
+                    EventPayload::NpcHitPlayer { victim_id, damage, weapon_hash } => {
+                        if victim_id == self.local_player_id {
+                            self.combat.on_hit(0, victim_id, damage, weapon_hash, now, true);
+                            log_line(self.logger.as_ref(), format!("[combat] a person in player #{}'s zone hit you for {damage}", ev.sender_id));
+                        }
+                        return;
+                    }
                     EventPayload::Death { killer_id, weapon_hash, .. } => {
                         let names = &self.roster_names;
                         let name = |id: u16| {
@@ -1348,6 +1359,9 @@ impl SyncModule for PlayerSyncModule {
                 let polled = self.loadout.poll(gt, &ped_ctx, local.entity, ctx.now);
                 self.drop_scan.tick(log, gt, &ped_ctx, self.pools.objects.as_mut(), local.pos, ctx, local_now_ms);
                 let hold = tick_local_economy(log, gt, &ped_ctx, &local, (&before, polled.as_deref()), self.pools.objects.as_ref(), ctx);
+                if tick_free_weapons(log, gt, &ped_ctx, &local, polled.as_deref().unwrap_or(&before), ctx) {
+                    self.loadout.due = Some(ctx.now + HELD_CHANGE_POLL);
+                }
                 if let Some(weapons) = polled {
                     log_line(log, format!("[weapons] carrying {} weapons: {}", weapons.len(), weapons.iter().map(|&w| crate::weapons::display_name(w)).collect::<Vec<_>>().join(", ")));
                     if hold {
@@ -1696,7 +1710,12 @@ impl SyncModule for PlayerSyncModule {
                 let log = ctx.logger.or(self.logger.as_ref());
                 let pvp = !remote_is_dead && crate::sync::combat::pvp_with(player_id);
                 let name = self.roster_names.get(&player_id).map_or("?", String::as_str);
-                tick_copy_armour(&mut self.combat, log, gt, &ped_ctx, player_id, name, copy_ped, copy_ent_id, pvp);
+                // Zone owner (0.18.0): our people may shoot this follower's copy; that damage is theirs.
+                let npc_hits = !remote_is_dead && crate::sync::world::with_world(|w| w.zone_sharing) == Some(true);
+                tick_copy_armour(&mut self.combat, log, gt, &ped_ctx, player_id, name, copy_ped, copy_ent_id, pvp, npc_hits);
+                if npc_hits {
+                    tick_copy_npc_hits(&mut self.combat, log, gt, &ped_ctx, player_id, (copy_ped, self.local_entity), pvp, ctx);
+                }
                 if !remote_is_dead {
                     tick_copy_weapon(
                         &mut self.combat,
@@ -2020,7 +2039,7 @@ impl SyncModule for PlayerSyncModule {
             let needs_spawn = matches!(
                 self.remotes.get(&player_id).map(|r| &r.copy),
                 Some(CopySlot::PendingSpawn { .. })
-            );
+            ) && (self.local_pos == [0.0; 3] || dist_3d(self.local_pos, sampled.state.pos) <= PLAYER_ZONE_M);
             if needs_spawn {
                 if spawned_this_frame {
                     continue;
@@ -3790,7 +3809,8 @@ fn tick_copy_combat(
 }
 
 /// Switches a copy's damage proofs with PvP: off -> fully proofed (spawn default), on -> no
-/// proofs at all (bullets, melee, fire, explosions, falls) and friendly fire is allowed.
+/// proofs at all (bullets, melee, fire, explosions, falls) and friendly fire is allowed. A zone
+/// owner (0.18.0, `npc_hits`) leaves bullets through with PvP off, so its people can hit followers.
 #[allow(clippy::too_many_arguments)]
 fn tick_copy_armour(
     combat: &mut crate::sync::combat::CombatState,
@@ -3802,23 +3822,70 @@ fn tick_copy_armour(
     ped: u64,
     ent_id: u32,
     pvp: bool,
+    npc_hits: bool,
 ) {
-    if !combat.armour_change_needed(player_id, ped, pvp) {
+    let mode = if pvp { 2 } else if npc_hits { 1 } else { 0 };
+    if !combat.armour_change_needed(player_id, ped, mode) {
         return;
     }
     use vicelink_game::ped::{InvincibilityMode, apply_invincibility};
-    if pvp {
-        apply_invincibility(gt, ped_ctx, ped, ent_id, InvincibilityMode::None);
-    } else {
-        apply_invincibility(gt, ped_ctx, ped, ent_id, InvincibilityMode::Full);
-    }
+    let (proofs, what) = match mode {
+        2 => (InvincibilityMode::None, "can now be shot (PvP on)"),
+        1 => (InvincibilityMode::AiHazardsOnly, "can be shot by the people of your zone (PvP off)"),
+        _ => (InvincibilityMode::Full, "is bullet-proof (PvP off)"),
+    };
+    apply_invincibility(gt, ped_ctx, ped, ent_id, proofs);
     // 464 = PCF_CanBeAttackedByFriendlyPed (copies share the player's relationship group).
     set_copy_ped_config_flag(gt, ped_ctx.base, ped_ctx.rvas, ent_id, 464, pvp);
-    combat.armour_applied(player_id, ped, pvp);
-    log_line(
-        log,
-        format!("[combat] copy of '{name}' (#{player_id}) {}", if pvp { "can now be shot (PvP on)" } else { "is bullet-proof (PvP off)" }),
-    );
+    combat.armour_applied(player_id, ped, mode);
+    log_line(log, format!("[combat] copy of '{name}' (#{player_id}) {what}"));
+}
+
+/// Zone owner (0.18.0): health the copy of follower `player_id` lost to anything but us (our
+/// people's bullets) is sent to that follower as `NpcHitPlayer`, then healed back. Our own hits
+/// are left to [`tick_copy_combat`] (PvP).
+fn tick_copy_npc_hits(
+    combat: &mut crate::sync::combat::CombatState,
+    log: Option<&LogHandle>,
+    gt: &GameThread,
+    ped_ctx: &PedContext<'_>,
+    player_id: u16,
+    (ped, local_ped): (u64, u64),
+    pvp: bool,
+    ctx: &mut TickCtx<'_>,
+) {
+    let Some((cur, max)) = read_ped_health(ctx.title_base, ctx.rvas, ped) else { return };
+    let drop = max - cur.max(0.0);
+    if drop < 1.0 {
+        return;
+    }
+    let by_us = {
+        use vicelink_game::natives::{self, Arg, rva};
+        let h = |p| vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, p);
+        match (h(ped), (local_ped != 0).then(|| h(local_ped)).flatten()) {
+            (Some(copy_h), Some(me)) => natives::call(
+                gt,
+                ctx.title_base,
+                ctx.rvas.get("native.has_entity_been_damaged_by_entity").unwrap_or(rva::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY),
+                &[Arg::Handle(copy_h), Arg::Handle(me), Arg::Bool(true), Arg::Bool(false)],
+            )
+            .is_some_and(natives::ret_bool),
+            _ => false,
+        }
+    };
+    if by_us && pvp {
+        return; // a PvP hit of ours: tick_copy_combat reports it
+    }
+    if !by_us {
+        let drop_u = drop.round().clamp(1.0, f32::from(vicelink_mp_proto::MAX_HIT_DAMAGE)) as u16;
+        let victim_max = crate::sync::combat::remote_health(player_id).map(|(_, m)| m);
+        let damage = crate::sync::combat::scale_hit_damage(drop_u, max, victim_max);
+        let sent = ctx.outbound.send_reliable_event(EventPayload::NpcHitPlayer { victim_id: player_id, damage, weapon_hash: 0 });
+        log_line(log, format!("[combat] a person of your zone hit player {player_id} for {damage} (copy lost {drop:.0} of {max:.0}, sent={sent})"));
+    }
+    if cur > 0.0 && set_ped_health(gt, ped_ctx, ped, max) {
+        combat.copy_health_reset(player_id, max);
+    }
 }
 
 /// Sends an economy command (`/drop`, `/pickup`, ...) to the server, logged.
@@ -3966,6 +4033,62 @@ const HELD_CHANGE_POLL: Duration = Duration::from_millis(500);
 /// Our side of the server economy, once per tick on the game thread: weapons the server gave or
 /// took, attachments of the weapon in hand, drops and pickups (0.14.0, `crate::economy`).
 /// Returns whether our carried list must not go to the server now (dead or changing bodies).
+/// Free tools (0.19.0): one weapon request per frame. `true` when weapons changed.
+fn tick_free_weapons(
+    log: Option<&LogHandle>,
+    gt: &GameThread,
+    ped_ctx: &PedContext<'_>,
+    local: &vicelink_game::ped::LocalPedState,
+    carried: &[u32],
+    ctx: &TickCtx<'_>,
+) -> bool {
+    use crate::free_tools::{self as ft, WeaponReq as R};
+    use crate::toasts::{ToastKind, push};
+    let Some(req) = ft::take_weapon() else { return false };
+    if (local.flags & ped_flag::DEAD) != 0 || crate::sync::character::between_bodies(ctx.now) {
+        return false;
+    }
+    match req {
+        R::Give(w) => {
+            let r = vicelink_game::ped::give_ped_weapon(gt, ped_ctx, local.entity, local.entity_id, w);
+            log_line(log, format!("[free_tools] gave {}: {r:?}", crate::weapons::display_name(w)));
+            true
+        }
+        R::Class(i) => {
+            let Some(&(class, name)) = crate::weapons::MENU_CLASSES.get(i) else { return false };
+            let list = crate::weapons::of_class(class);
+            push(ToastKind::Info, format!("{name}: {} weapons", list.len()), ctx.now);
+            ft::queue_weapons_first(list);
+            false
+        }
+        R::All => {
+            let list: Vec<u32> = crate::weapons::MENU_CLASSES.iter().flat_map(|&(c, _)| crate::weapons::of_class(c)).collect();
+            push(ToastKind::Info, format!("Every weapon: {}", list.len()), ctx.now);
+            ft::queue_weapons_first(list);
+            false
+        }
+        R::LoadLoadout => {
+            let list = ft::loadout();
+            let line = if list.is_empty() { "No saved loadout yet".to_owned() } else { format!("Saved loadout: {} weapons", list.len()) };
+            push(ToastKind::Info, line, ctx.now);
+            ft::queue_weapons_first(list);
+            false
+        }
+        R::SaveLoadout => {
+            ft::save_loadout(carried.to_vec());
+            push(ToastKind::Info, format!("Loadout saved: {} weapons", carried.len()), ctx.now);
+            log_line(log, format!("[free_tools] loadout saved: {}", carried.iter().map(|&w| crate::weapons::display_name(w)).collect::<Vec<_>>().join(", ")));
+            false
+        }
+        R::RemoveAll => {
+            let Some(h) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, local.entity) else { return false };
+            let gone = carried.iter().filter(|&&w| vicelink_game::weapon_mods::remove_weapon(gt, ped_ctx.base, h, w)).count();
+            push(ToastKind::Info, format!("Removed {gone} weapons"), ctx.now);
+            gone > 0
+        }
+    }
+}
+
 fn tick_local_economy(
     log: Option<&LogHandle>,
     gt: &GameThread,
@@ -4196,7 +4319,7 @@ fn log_line(log: Option<&LogHandle>, msg: impl Into<String>) {
 }
 
 /// Reads `(current, max)` health of `ped` from its `CHealthComponent` (without creating one).
-fn read_ped_health(base: u64, rvas: &RvaTable, ped: u64) -> Option<(f32, f32)> {
+pub(crate) fn read_ped_health(base: u64, rvas: &RvaTable, ped: u64) -> Option<(f32, f32)> {
     let r_hc = ped_rvas::resolve_rva(
         rvas,
         "get_ped_health_comp",

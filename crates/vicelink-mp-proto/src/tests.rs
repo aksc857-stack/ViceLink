@@ -2030,3 +2030,60 @@ fn weapon_mods_event_roundtrips_and_rejects_bad_lists() {
         assert!(bad.encode().is_err());
     }
 }
+
+#[test]
+fn shared_world_events_and_full_npc_state_roundtrip_and_reject_bad_values() {
+    let looks = PedLooksState { version: 1, outfit_hash: 0x0F17, items: Vec::new() };
+    let good = [
+        EventPayload::NpcLooks { net_id: 101, looks },
+        EventPayload::EntityHit { vehicle: false, net_id: 101, damage: 35, weapon_hash: 0x1B06_D571 },
+        EventPayload::EntityHit { vehicle: true, net_id: (2 << 16) | 0x8001, damage: 1, weapon_hash: 0 },
+        EventPayload::NpcHitPlayer { victim_id: 3, damage: 20, weapon_hash: 0 },
+        EventPayload::VehicleRelease { net_id: (2 << 16) | 0x8001 },
+    ];
+    assert_eq!(good[1].wire_size(), 1 + 11);
+    assert_eq!(good[3].wire_size(), 1 + 8);
+    assert_eq!(good[4].wire_size(), 1 + 4);
+    let events: Vec<ReliableEvent> =
+        good.iter().enumerate().map(|(i, p)| ReliableEvent { event_seq: i as u16, sender_id: 2, payload: p.clone() }).collect();
+    let raw = roundtrip(Payload::ReliableEvents(ReliableEventsMsg { events: events.clone() }));
+    let Payload::ReliableEvents(msg) = Packet::decode(&raw).unwrap().payload else { panic!("expected ReliableEvents") };
+    assert_eq!(msg.events, events);
+
+    for bad in [
+        EventPayload::EntityHit { vehicle: false, net_id: 0, damage: 5, weapon_hash: 0 },
+        EventPayload::EntityHit { vehicle: false, net_id: 1, damage: 0, weapon_hash: 0 },
+        EventPayload::EntityHit { vehicle: false, net_id: 1, damage: MAX_HIT_DAMAGE + 1, weapon_hash: 0 },
+        EventPayload::NpcHitPlayer { victim_id: 0, damage: 5, weapon_hash: 0 },
+        EventPayload::VehicleRelease { net_id: 0 },
+    ] {
+        let pkt = Packet::new(1, 0, 0, 0, Payload::ReliableEvents(ReliableEventsMsg {
+            events: vec![ReliableEvent { event_seq: 0, sender_id: 1, payload: bad }],
+        }));
+        assert!(pkt.encode().is_err());
+    }
+
+    // A person's full state: player-style movement, aim and the extra flags.
+    let st = PlayerState {
+        pos: [10.0, -4.0, 30.0],
+        heading_deg: 45.0,
+        model_hash: 0xABCD,
+        weapon_hash: 0x1B06_D571,
+        flags: pflag::AIMING,
+        aim_target: Some([12.0, -2.0, 30.4]),
+        shots: 3,
+        ..PlayerState::default()
+    };
+    let npc = NpcState { state: st, extra: nflag::MISSION | nflag::COMBAT };
+    let req = EntityAdmitRequest { local_token: 9, model: 0xABCD, state: CompactEntityState::Npc(npc) };
+    let raw = roundtrip(Payload::EntityAdmitRequest(req));
+    let Payload::EntityAdmitRequest(back) = Packet::decode(&raw).unwrap().payload else { panic!("admit") };
+    let CompactEntityState::Npc(n) = back.state else { panic!("npc kind") };
+    assert_eq!(n.extra, npc.extra);
+    assert_eq!(n.state.weapon_hash, st.weapon_hash);
+    assert_eq!(n.state.shots, 3);
+    assert!(n.state.aim_target.is_some());
+    assert_eq!(back.state.kind(), EntityKind::Npc);
+    assert!(is_world_car((2 << 16) | WORLD_CAR_BIT | 1) && !is_world_car((2 << 16) | 1));
+    assert_ne!(caps::ALL_V3 & caps::NPC_FULL, 0);
+}

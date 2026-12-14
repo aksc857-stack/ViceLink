@@ -64,6 +64,9 @@ pub fn pull_if_needed(master_url: &str, token: &str, log: crate::logger::LogHand
                     }
                     CharacterChoice::KeepOurs => log.info("[account] online profile read: this PC's character is the newest, it will be sent".to_owned()),
                 }
+                if crate::free_tools::adopt_online(online.get("tools")) {
+                    log.info(format!("[account] saved weapons and cars taken from the online profile: {} weapons, {} cars", crate::free_tools::loadout().len(), crate::free_tools::saved_cars().len()));
+                }
                 *PULLED_FOR.lock().unwrap_or_else(|e| e.into_inner()) = Some(token);
             }
             Err(e) => log.warn(format!("[account] online profile not read yet (retry soon): {e}")),

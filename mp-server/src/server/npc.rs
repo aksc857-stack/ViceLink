@@ -11,13 +11,18 @@
 //! - An owner who leaves or becomes a follower loses its peds: they are despawned, never handed
 //!   to another player (no other game has that ped).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use vicelink_mp_proto::{
     DespawnReason, EntityAdmitRequest, EntityAdmitted, EntityDespawn, EntityKind, EntityStateEntry,
-    EntityStateMsg, EventPayload, Header, Packet, PacketType, Payload, caps, math::vec3_dist,
+    EntityStateMsg, EventPayload, Header, Packet, PacketType, Payload, PedLooksState, caps, math::vec3_dist,
 };
+
+/// A shared person (the compact 0.8.0 kind or the full 0.18.0 kind).
+fn is_person(kind: EntityKind) -> bool {
+    matches!(kind, EntityKind::Ped | EntityKind::Npc)
+}
 
 use super::{Datagram, Server};
 
@@ -41,6 +46,10 @@ pub struct Zones {
     sent: HashMap<u16, (u16, u8)>,
     next_assign: Option<Instant>,
     next_readmit: Option<Instant>,
+    /// Clothes of shared people (0.18.0): net id → (owner, looks).
+    looks: HashMap<u32, (u16, PedLooksState)>,
+    /// `(player, net id)` pairs whose clothes that player already got.
+    looks_sent: HashSet<(u16, u32)>,
 }
 
 impl Zones {
@@ -108,8 +117,62 @@ pub fn assign_zones_first(players: &[(u16, Option<[f32; 3]>)], prev: &HashMap<u1
 }
 
 impl Server {
+    /// Takes part in zones: needs the full shared world (0.18.0) too, so an older mod keeps its
+    /// own people and cars instead of getting entities it can't decode.
     fn npc_client(&self, idx: usize) -> bool {
-        self.clients[idx].caps & caps::NPC_SYNC != 0
+        let both = caps::NPC_SYNC | caps::NPC_FULL;
+        self.clients[idx].caps & both == both
+    }
+
+    /// Whether `follower` is in `owner`'s zone (both taking part, `follower != owner`).
+    pub(super) fn follows(&self, follower: u16, owner: u16) -> bool {
+        follower != owner && self.zones.owner_of(follower) == Some(owner) && self.zones.is_owner(owner)
+    }
+
+    /// Checks a shared-world event from `sender` (0.18.0) and keeps its side effects; `false`
+    /// drops it. Other events pass.
+    pub(super) fn world_event_accept(&mut self, sender: u16, ev: &EventPayload) -> bool {
+        match ev {
+            EventPayload::NpcLooks { net_id, looks } => {
+                let ok = self.registry.get(*net_id).is_some_and(|e| e.owner_id == sender && is_person(e.kind));
+                if ok {
+                    self.zones.looks.insert(*net_id, (sender, looks.clone()));
+                    self.zones.looks_sent.retain(|&(_, id)| id != *net_id);
+                }
+                ok
+            }
+            EventPayload::EntityHit { vehicle: false, net_id, .. } => {
+                self.registry.get(*net_id).is_some_and(|e| is_person(e.kind) && self.follows(sender, e.owner_id))
+            }
+            // A player's car (0.19.0): also outside zones when the host allows PvP.
+            EventPayload::EntityHit { vehicle: true, net_id, .. } => {
+                self.vehicle_owners.get(net_id).is_some_and(|&(o, _)| o != sender && (self.follows(sender, o) || self.pvp_enabled()))
+            }
+            EventPayload::NpcHitPlayer { victim_id, .. } => self.follows(*victim_id, sender),
+            EventPayload::VehicleRelease { net_id } => {
+                let owner = self.vehicle_owners.get(net_id).map(|&(o, _)| o).unwrap_or((*net_id >> 16) as u16);
+                if owner != sender {
+                    return false;
+                }
+                self.vehicle_owners.remove(net_id);
+                self.vehicle_looks.remove(net_id);
+                true
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether shared-world event `ev` from `sender` goes to client `idx`. Other events: `true`.
+    pub(super) fn world_event_to(&self, sender: u16, ev: &EventPayload, idx: usize) -> bool {
+        let id = self.clients[idx].id;
+        match ev {
+            EventPayload::NpcLooks { .. } => self.npc_client(idx) && self.follows(id, sender),
+            EventPayload::EntityHit { vehicle: false, net_id, .. } => self.registry.get(*net_id).is_some_and(|e| e.owner_id == id),
+            EventPayload::EntityHit { vehicle: true, net_id, .. } => self.vehicle_owners.get(net_id).is_some_and(|&(o, _)| o == id),
+            EventPayload::NpcHitPlayer { victim_id, .. } => *victim_id == id,
+            EventPayload::VehicleRelease { .. } => self.clients[idx].caps & caps::NPC_FULL != 0,
+            _ => true,
+        }
     }
 
     /// Sends one entity packet to client `idx` (same header handling as the registry paths).
@@ -136,10 +199,11 @@ impl Server {
             .registry
             .entities_owned_by(owner)
             .into_iter()
-            .filter(|id| self.registry.get(*id).is_some_and(|e| e.kind == EntityKind::Ped))
+            .filter(|id| self.registry.get(*id).is_some_and(|e| is_person(e.kind)))
             .collect();
         let mut out = Vec::new();
         for net_id in &peds {
+            self.zones.looks.remove(net_id);
             let Some(d) = self.registry.despawn(*net_id, reason) else { continue };
             for i in 0..self.clients.len() {
                 if self.npc_client(i)
@@ -227,10 +291,11 @@ impl Server {
         let stale: Vec<(u32, u16)> = self
             .registry
             .iter()
-            .filter(|e| e.kind == EntityKind::Ped && now.saturating_duration_since(e.last_updated) >= STALE_PED)
+            .filter(|e| is_person(e.kind) && now.saturating_duration_since(e.last_updated) >= STALE_PED)
             .map(|e| (e.net_id, e.owner_id))
             .collect();
         for (net_id, owner) in stale {
+            self.zones.looks.remove(&net_id);
             let Some(d) = self.registry.despawn(net_id, DespawnReason::ServerRemoved) else { continue };
             self.cfg.logger.debug(format!("[npc] #{net_id} of player #{owner}: no state for 5 s, removed"));
             for i in self.npc_follower_indices(owner) {
@@ -240,7 +305,7 @@ impl Server {
         let peds: Vec<EntityAdmitted> = self
             .registry
             .iter()
-            .filter(|e| e.kind == EntityKind::Ped)
+            .filter(|e| is_person(e.kind))
             .map(|e| EntityAdmitted {
                 local_token: 0,
                 net_id: e.net_id,
@@ -255,6 +320,18 @@ impl Server {
                 out.extend(self.npc_packet(i, Payload::EntityAdmitted(adm), now_ms));
             }
         }
+        // Clothes each follower has not had yet (a new follower, or new clothes).
+        self.zones.looks.retain(|id, _| self.registry.get(*id).is_some());
+        let looks: Vec<(u32, u16, PedLooksState)> = self.zones.looks.iter().map(|(&id, (o, l))| (id, *o, l.clone())).collect();
+        for (net_id, owner, l) in looks {
+            for i in self.npc_follower_indices(owner) {
+                let to = self.clients[i].id;
+                if self.zones.looks_sent.insert((to, net_id)) {
+                    self.clients[i].reliable.enqueue(owner, EventPayload::NpcLooks { net_id, looks: l.clone() });
+                    out.extend(self.flush_reliable_for(i, now));
+                }
+            }
+        }
         out
     }
 
@@ -265,7 +342,7 @@ impl Server {
         req: EntityAdmitRequest,
         now: Instant,
     ) -> Option<Vec<Datagram>> {
-        if req.kind() != EntityKind::Ped {
+        if !is_person(req.kind()) {
             return None;
         }
         let refuse = if !self.zones.is_owner(sender_id) {
@@ -342,10 +419,11 @@ impl Server {
             c.id
         };
         if !self.npc_client(idx)
-            || self.registry.get(d.net_id).is_none_or(|e| e.owner_id != sender_id || e.kind != EntityKind::Ped)
+            || self.registry.get(d.net_id).is_none_or(|e| e.owner_id != sender_id || !is_person(e.kind))
         {
             return Vec::new();
         }
+        self.zones.looks.remove(&d.net_id);
         let Some(out_d) = self.registry.despawn(d.net_id, d.reason) else { return Vec::new() };
         self.npc_follower_indices(sender_id)
             .into_iter()
@@ -358,6 +436,7 @@ impl Server {
         let out = self.npc_drop_owned(leaving_id, DespawnReason::OwnerLeft, now);
         self.zones.owner_of.remove(&leaving_id);
         self.zones.sent.remove(&leaving_id);
+        self.zones.looks_sent.retain(|&(p, _)| p != leaving_id);
         // Its followers are re-assigned at once (next tick).
         self.zones.next_assign = None;
         out
@@ -455,6 +534,77 @@ mod tests {
         let out = srv.remove_client(ana, vicelink_mp_proto::ByeReason::Leaving, t2);
         assert!(packets_for(&out, 2).iter().any(|p| matches!(p.payload, Payload::EntityDespawn(d) if d.net_id == mine.net_id)));
         assert!(srv.registry.is_empty(), "the owner's people are never handed on");
+    }
+
+    fn events_for(out: &[Datagram], n: u8) -> Vec<EventPayload> {
+        packets_for(out, n)
+            .into_iter()
+            .filter_map(|p| if let Payload::ReliableEvents(ReliableEventsMsg { events }) = p.payload { Some(events) } else { None })
+            .flatten()
+            .map(|e| e.payload)
+            .collect()
+    }
+
+    fn send_event(srv: &mut Server, n: u8, seq: u16, payload: EventPayload, now: Instant) -> Vec<Datagram> {
+        let ev = vicelink_mp_proto::ReliableEvent { event_seq: seq, sender_id: 0, payload };
+        let pkt = Packet::new(seq, 0, 0, 10, Payload::ReliableEvents(ReliableEventsMsg { events: vec![ev] }));
+        srv.on_datagram(addr(n), &pkt.encode().unwrap(), now)
+    }
+
+    #[test]
+    fn shared_world_events_reach_only_the_right_zone_members_and_street_cars_only_followers() {
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config { npc_sync: true, ..Config::default() }, t0);
+        let _ = srv.on_datagram(addr(1), &hello(1, "Ana", caps::ALL_V3), t0);
+        let _ = srv.on_datagram(addr(2), &hello(2, "Ben", caps::ALL_V3), t0);
+        let _ = srv.on_datagram(addr(3), &hello(3, "Far", caps::ALL_V3), t0);
+        let ids: Vec<u16> = srv.clients.iter().map(|c| c.id).collect();
+        let t1 = t0 + Duration::from_millis(10);
+        for (n, x) in [(1u8, 0.0f32), (2, 30.0), (3, 2000.0)] {
+            let _ = at_pos(&mut srv, n, ids[n as usize - 1], x, 2, t1);
+        }
+        let _ = srv.tick(t0 + Duration::from_secs(2));
+        let t2 = t0 + Duration::from_millis(2100);
+        let npc = vicelink_mp_proto::NpcState { state: PlayerState { pos: [5.0, 0.0, 10.0], ..PlayerState::default() }, extra: 0 };
+        let req = EntityAdmitRequest { local_token: 9, model: 0x77, state: CompactEntityState::Npc(npc) };
+        let out = srv.on_datagram(addr(1), &Packet::new(3, 0, 0, 10, Payload::EntityAdmitRequest(req)).encode().unwrap(), t2);
+        let net = packets_for(&out, 1).into_iter().find_map(|p| if let Payload::EntityAdmitted(a) = p.payload { Some(a.net_id) } else { None }).unwrap();
+
+        // Clothes: from the owner to its follower only.
+        let looks = vicelink_mp_proto::PedLooksState { version: 1, outfit_hash: 5, items: Vec::new() };
+        let out = send_event(&mut srv, 1, 0, EventPayload::NpcLooks { net_id: net, looks: looks.clone() }, t2);
+        assert!(events_for(&out, 2).iter().any(|e| matches!(e, EventPayload::NpcLooks { .. })));
+        assert!(events_for(&out, 3).is_empty());
+        // Someone else's clothes for that person are dropped.
+        let out = send_event(&mut srv, 2, 0, EventPayload::NpcLooks { net_id: net, looks }, t2);
+        assert!(events_for(&out, 1).is_empty());
+
+        // Hits on a person: from a follower to the owner; from a stranger, nowhere.
+        let hit = EventPayload::EntityHit { vehicle: false, net_id: net, damage: 30, weapon_hash: 0 };
+        let out = send_event(&mut srv, 2, 1, hit.clone(), t2);
+        assert_eq!(events_for(&out, 1), vec![hit.clone()]);
+        let out = send_event(&mut srv, 3, 0, hit, t2);
+        assert!(events_for(&out, 1).is_empty());
+
+        // A person of the owner hits a player: only a follower of that owner, and only them.
+        let out = send_event(&mut srv, 1, 1, EventPayload::NpcHitPlayer { victim_id: ids[1], damage: 20, weapon_hash: 0 }, t2);
+        assert_eq!(events_for(&out, 2).len(), 1);
+        assert!(events_for(&out, 3).is_empty());
+        let out = send_event(&mut srv, 1, 2, EventPayload::NpcHitPlayer { victim_id: ids[2], damage: 20, weapon_hash: 0 }, t2);
+        assert!(events_for(&out, 3).is_empty(), "Far does not follow Ana");
+
+        // A street car of Ana's: Ben sees it, Far does not.
+        let car = (u32::from(ids[0]) << 16) | vicelink_mp_proto::WORLD_CAR_BIT | 1;
+        let vs = vicelink_mp_proto::VehicleState { net_id: car, model: 0x99, pos: [10.0, 0.0, 10.0], ..Default::default() };
+        let out = srv.on_datagram(addr(1), &Packet::new(5, 0, 0, 10, Payload::VehicleState(vs)).encode().unwrap(), t2);
+        let got = |n| packets_for(&out, n).iter().any(|p| matches!(p.payload, Payload::VehicleState(_)));
+        assert!(got(2) && !got(3));
+        // A release from Ben for Ana's car is dropped; Ana's own reaches Ben.
+        let out = send_event(&mut srv, 2, 2, EventPayload::VehicleRelease { net_id: car }, t2);
+        assert!(events_for(&out, 1).is_empty());
+        let out = send_event(&mut srv, 1, 3, EventPayload::VehicleRelease { net_id: car }, t2);
+        assert_eq!(events_for(&out, 2), vec![EventPayload::VehicleRelease { net_id: car }]);
+        // Everyone new enough gets the release: a player who just left the zone may still show it.
     }
 
     fn at(x: f32) -> Option<[f32; 3]> {

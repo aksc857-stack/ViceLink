@@ -45,6 +45,8 @@ Later in the story, when Lucia is unlocked, a second player can be Lucia: if you
 | Jason and Lucia, one player each | A second Jason or Lucia is told who plays it. If their story can switch to the free one, they have 60 s to switch with the character wheel; otherwise (chapter 1, or both taken) they are put in their own Profile character at once and help | 🧪 New in 0.17.1 |
 | Story world kept | Police, random events, trains, traffic; no empty world, no mission lock | 🧪 Played in tests |
 | Shared missions | The player on a mission owns the area; its people (enemies included) are shown to the players near it | 🧪 Played in tests |
+| Mission people in full, for helpers too | The mission's people are shown with their clothes, weapons, aim, shots and deaths to every player in the area, the helpers who did not start the mission included. Your shots on them count, and theirs hurt you | 🧪 New in 0.18.0 |
+| Shared street cars | The cars around the area owner, driven or parked, with the people inside, are the same for everyone near them | 🧪 New in 0.18.0 |
 | Cutscenes start together | The first player to reach a cutscene waits on its first frame until the other story player reaches it, then it plays for both (60 s at most) | ✅ Seen working in game |
 | Players outside the mission | Told to wait during a story cutscene, then brought next to the story players if they are more than 5 m away | 🧪 New, in testing |
 | Paused players | A player in the pause menu (ESC) stays visible with **(paused)** instead of disappearing | 🧪 New, in testing |
@@ -52,6 +54,8 @@ Later in the story, when Lucia is unlocked, a second player can be Lucia: if you
 | Mission buttons together | A door, a window, knocking or hitting starts a short scene: the first player waits on it until the other does the same, then it plays for both | ⚗️ New, not yet played |
 | Dialogue choices by vote | Lock on to someone and choose (talk, insult, accept, decline...): your choice is a vote, the game pauses for you until the other chooses; the most chosen option is played for everyone (a tie goes to the first choice; after 60 s yours is played) | ⚗️ New, not yet played |
 | No double Jason or Lucia | In a mission you see the player; in a cutscene the story's own character plays its part and the players are hidden; a story character the mission seats in a player's seat is shown there | 🧪 New, in testing |
+| Sky camera at join and leave | The camera rises into the sky when you join or leave a Co-op server, and on a far teleport, so the place is loaded when you land | ⚗️ New in 0.19.0 |
+| Tools page | Waypoint teleport, weapons and cars from the menu, when the host allows **Free Tools** | ⚗️ New in 0.19.0 |
 | Co-op log | `mods\ViceLink\ViceLink-coop-<date>_<time>.log` for every session (chat text is never written) | ✅ Works |
 
 ✅ works · 🧪 in testing · ⚗️ new, not yet played
@@ -88,7 +92,7 @@ Later in the story, when Lucia is unlocked, a second player can be Lucia: if you
 | Skip or a choice doesn't react | The button reading is new and not confirmed in game | Press again; send the logs (`skip pressed` / `lock-on option` lines) |
 | A choice plays twice or differently | Not confirmed yet that the choice is held back before it runs | Send the logs with the time |
 | Phone calls go to the story character | The mission script decides who calls; this can't be changed | Nothing to do |
-| Street cars differ between players | Street traffic is not shared yet | Nothing to do yet |
+| Street cars differ between players | Only the area owner's cars are shared (up to 16 within 150 m) | Stay near the player on the mission |
 | A mission that needs both characters starts only for one player | Each game runs its own story | Start it together; send the logs if it fails |
 | Two missions near each other behave strangely | Two missions fight over the same area | Play one mission at a time |
 

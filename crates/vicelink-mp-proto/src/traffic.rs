@@ -30,6 +30,8 @@ pub enum EntityKind {
     #[default]
     Vehicle = 0,
     Ped = 1,
+    /// A shared person with the full player-style state ([`NpcState`], 0.18.0).
+    Npc = 2,
 }
 
 impl EntityKind {
@@ -37,6 +39,7 @@ impl EntityKind {
         Some(match v {
             0 => Self::Vehicle,
             1 => Self::Ped,
+            2 => Self::Npc,
             _ => return None,
         })
     }
@@ -226,11 +229,49 @@ impl CompactPedState {
     }
 }
 
+/// [`NpcState::extra`] bits.
+pub mod nflag {
+    /// A person of the owner's story mission (a follower on the same mission has its own).
+    pub const MISSION: u8 = 1 << 0;
+    /// The person is fighting (in combat).
+    pub const COMBAT: u8 = 1 << 1;
+}
+
+/// A shared person with everything a player copy shows (0.18.0): movement, weapon, aim, shots,
+/// ragdoll, death, vehicle and seat (`vehicle_net_id` is a shared vehicle's `VehicleState` id).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NpcState {
+    pub state: crate::PlayerState,
+    /// [`nflag`] bits.
+    pub extra: u8,
+}
+
+impl NpcState {
+    pub fn is_valid(&self) -> bool {
+        self.state.is_valid()
+    }
+
+    pub fn wire_size(&self) -> usize {
+        1 + if self.state.aim_target.is_some() { crate::PlayerState::MAX_SIZE } else { crate::PlayerState::BASE_SIZE }
+    }
+
+    fn write(&self, w: &mut Writer) -> Result<(), EncodeError> {
+        w.u8(self.extra);
+        self.state.write(w)
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let extra = r.u8()?;
+        Ok(Self { extra, state: crate::PlayerState::read(r)? })
+    }
+}
+
 /// Tagged union of compact car and pedestrian states.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CompactEntityState {
     Vehicle(CompactCarState),
     Ped(CompactPedState),
+    Npc(NpcState),
 }
 
 impl CompactEntityState {
@@ -239,6 +280,24 @@ impl CompactEntityState {
         match self {
             Self::Vehicle(_) => EntityKind::Vehicle,
             Self::Ped(_) => EntityKind::Ped,
+            Self::Npc(_) => EntityKind::Npc,
+        }
+    }
+
+    /// World position of the entity.
+    pub fn pos(&self) -> [f32; 3] {
+        match self {
+            Self::Vehicle(c) => c.pos,
+            Self::Ped(p) => p.pos,
+            Self::Npc(n) => n.state.pos,
+        }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Vehicle(c) => c.is_valid(),
+            Self::Ped(p) => p.is_valid(),
+            Self::Npc(n) => n.is_valid(),
         }
     }
 
@@ -248,6 +307,7 @@ impl CompactEntityState {
         1 + match self {
             Self::Vehicle(_) => CompactCarState::WIRE_SIZE,
             Self::Ped(_) => CompactPedState::WIRE_SIZE,
+            Self::Npc(n) => n.wire_size(),
         }
     }
 
@@ -255,6 +315,7 @@ impl CompactEntityState {
         match self {
             Self::Vehicle(c) => Self::Vehicle(c.quantized()),
             Self::Ped(p) => Self::Ped(p.quantized()),
+            Self::Npc(n) => Self::Npc(n),
         }
     }
 
@@ -268,6 +329,10 @@ impl CompactEntityState {
                 w.u8(EntityKind::Ped as u8);
                 p.write(w)
             }
+            Self::Npc(n) => {
+                w.u8(EntityKind::Npc as u8);
+                n.write(w)
+            }
         }
     }
 
@@ -278,6 +343,7 @@ impl CompactEntityState {
         match kind {
             EntityKind::Vehicle => Ok(Self::Vehicle(CompactCarState::read(r)?)),
             EntityKind::Ped => Ok(Self::Ped(CompactPedState::read(r)?)),
+            EntityKind::Npc => Ok(Self::Npc(NpcState::read(r)?)),
         }
     }
 }

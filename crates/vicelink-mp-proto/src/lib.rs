@@ -79,7 +79,7 @@ pub use traffic::{
     CompactCarState, CompactEntityState, CompactPedState, DespawnReason, EntityAdmitRequest,
     EntityAdmitted, EntityDespawn, EntityKind, EntityListDigest, EntityOwnerChange,
     EntityStateEntry, EntityStateMsg, MAX_DIGEST_IDS_PER_PACKET, MAX_ENTITY_STATES_PER_PACKET,
-    tflag,
+    NpcState, nflag, tflag,
 };
 pub use vehicle::{
     AircraftControls, DriverInputs, LandingGearState, MAX_SIREN_STATE, RADIO_ENABLED,
@@ -95,7 +95,7 @@ pub const LEGACY_V2_MAGIC: [u8; 4] = *b"MYCP";
 /// older builds must not read it as the old layout).
 pub const PROTO_VERSION: u8 = 4;
 /// Human-readable MP release version string.
-pub const MP_VERSION: &str = "0.17.1";
+pub const MP_VERSION: &str = "0.19.0";
 /// Fixed header length in bytes (`magic[4] + ver[1] + type[1] + seq[2] + ack[2] + ack_bits[4] + ts[4]`).
 pub const HEADER_SIZE: usize = 18;
 /// Maximum UDP datagram size produced or accepted (MTU-safe).
@@ -125,6 +125,17 @@ pub const MAX_SPEED: f32 = 1_000.0;
 pub const MAX_ANG_SPEED: f32 = 100.0;
 
 /// Capability bitmask (`u32`) negotiated during `HELLO` / `WELCOME`.
+/// Bit 15 of a vehicle `net_id` (0.18.0): a street car a zone owner shares with its followers
+/// (`(owner << 16) | WORLD_CAR_BIT | counter`). Player cars keep it clear. The server sends such a
+/// car's state only to the sender's followers unless the sender is driving it.
+pub const WORLD_CAR_BIT: u32 = 0x8000;
+
+/// Whether `net_id` is a zone owner's shared street car.
+#[inline]
+pub const fn is_world_car(net_id: u32) -> bool {
+    net_id & WORLD_CAR_BIT != 0
+}
+
 pub mod caps {
     /// Reliable ordered event channel (`ReliableEvents`).
     pub const RELIABLE_EVENTS: u32 = 1 << 0;
@@ -174,6 +185,11 @@ pub mod caps {
     /// missions), Jason and Lucia may be played (one player each). Granted only when the host
     /// turned `coop` on.
     pub const COOP: u32 = 1 << 18;
+    /// Full shared world (0.18.0): people travel as `EntityKind::Npc` (weapon, aim, shots, seat,
+    /// death), with `NpcLooks`, `EntityHit`, `NpcHitPlayer` and `VehicleRelease` events, and zone
+    /// owners share their cars through `VehicleState`. A server gives zones only to clients with
+    /// both this and [`NPC_SYNC`], so an older mod keeps its own people and cars.
+    pub const NPC_FULL: u32 = 1 << 19;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY
@@ -193,7 +209,8 @@ pub mod caps {
         | NPC_SYNC
         | ECONOMY
         | ECONOMY_KEYS
-        | COOP;
+        | COOP
+        | NPC_FULL;
 }
 
 /// Returns `true` if wrapping 16-bit sequence `a` is strictly newer than `b`.

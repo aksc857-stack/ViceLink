@@ -402,6 +402,7 @@ impl SessionDriver {
                 NetEvent::Disconnected(reason) => {
                     if self.session.on_disconnected(reason.clone()) {
                         crate::chat::set_server_commands(false);
+                        crate::free_tools::set_allowed(false);
                         crate::sync::character::set_spawn_points(Vec::new());
                         crate::duel::reset();
                         crate::economy::reset();
@@ -552,6 +553,12 @@ impl SessionDriver {
                             }
                             crate::toasts::set_update_notice(secs, reason);
                         }
+                        Sev::FreeTools { on } => {
+                            if let Some(l) = self.logger.as_ref() {
+                                l.info(format!("[free_tools] server allows weapons, cars and waypoint teleport: {on}"));
+                            }
+                            crate::free_tools::set_allowed(on);
+                        }
                         Sev::SpawnPoints(points) => {
                             if let Some(l) = self.logger.as_ref() {
                                 l.info(format!("[character] server spawn points: {}", points.len()));
@@ -562,7 +569,8 @@ impl SessionDriver {
                             if let Some(l) = self.logger.as_ref() {
                                 l.info(format!("[teleport] granted: to {} (id={to})", name(to)));
                             }
-                            crate::sync::character::request_teleport(pos, name(to));
+                            // 0.19.0: a far jump goes through the sky so the new place loads.
+                            crate::sync::sky_camera::request_travel(pos, name(to), false);
                         }
                         Sev::TeleportAsk { from } => {
                             let who = name(from);

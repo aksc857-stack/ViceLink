@@ -872,7 +872,7 @@ fn npc_sync_owner_shares_people_follower_shows_and_cleans_them_up() {
     let (owner_world, follower_world) = if bob_follows { (world_a, world_b) } else { (world_b, world_a) };
     {
         let w = follower_world.lock().unwrap();
-        let mut models: Vec<u64> = w.spawned.iter().map(|&(_, m)| m).collect();
+        let mut models: Vec<u64> = w.spawned.iter().map(|&(_, m, _)| m).collect();
         models.sort_unstable();
         assert_eq!(models, vec![0xABCD_0001, 0xABCD_0002, 0xABCD_0003], "follower shows the owner's people");
         assert!(w.held, "follower holds its own people at 0");
@@ -899,7 +899,7 @@ fn npc_sync_owner_shares_people_follower_shows_and_cleans_them_up() {
     {
         let w = follower_world.lock().unwrap();
         assert_eq!(w.despawned.len(), 3, "all copies removed after the owner left");
-        let mut spawned: Vec<u64> = w.spawned.iter().map(|&(e, _)| e).collect();
+        let mut spawned: Vec<u64> = w.spawned.iter().map(|&(e, _, _)| e).collect();
         let mut gone = w.despawned.clone();
         spawned.sort_unstable();
         gone.sort_unstable();

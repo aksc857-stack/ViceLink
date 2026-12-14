@@ -16,7 +16,8 @@ export const LIMITS = {
   loginTtlMs: 10 * 60_000,
   tokenTtlMs: 30 * 24 * 3600_000,
   ticketTtlMs: 120_000,
-  maxProfileBytes: 4 * 1024,
+  // 0.19.0: room for the saved loadout and 12 saved cars with every part (about 16 KB at most).
+  maxProfileBytes: 20 * 1024,
 };
 
 const TEXT_MAX = 32;
@@ -49,9 +50,9 @@ function ctEq(a, b) {
   return d === 0;
 }
 
-async function readJson(req) {
+async function readJson(req, max = LIMITS.maxBody) {
   const text = await req.text();
-  if (text.length > LIMITS.maxBody) throw new Error("request body too large");
+  if (text.length > max) throw new Error("request body too large");
   return JSON.parse(text);
 }
 
@@ -446,7 +447,7 @@ async function profile(req, env, now) {
   if (req.method === "GET") return json(200, { account_id: acc.id, name: acc.name, profile: acc.profile ? JSON.parse(acc.profile) : {} });
   let s;
   try {
-    s = cleanProfile(await readJson(req));
+    s = cleanProfile(await readJson(req, LIMITS.maxProfileBytes + 1024));
   } catch (e) {
     return err(400, e.message);
   }

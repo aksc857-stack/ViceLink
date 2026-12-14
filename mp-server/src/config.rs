@@ -111,11 +111,14 @@ pub struct StateRelayTiers {
     pub mid_m: f32,
     /// ~5 Hz up to this distance (default `400 m`); ~1 Hz beyond.
     pub far_m: f32,
+    /// Outside each other's zone (default `1000 m`, 0.19.0): only the map blip needs them, one
+    /// state every 2.5 s (the mod forgets a player after 8 s of silence).
+    pub zone_m: f32,
 }
 
 impl Default for StateRelayTiers {
     fn default() -> Self {
-        Self { full_m: 60.0, mid_m: 150.0, far_m: 400.0 }
+        Self { full_m: 60.0, mid_m: 150.0, far_m: 400.0, zone_m: 1000.0 }
     }
 }
 
@@ -129,8 +132,10 @@ impl StateRelayTiers {
             90
         } else if distance_m <= self.far_m {
             190
-        } else {
+        } else if distance_m <= self.zone_m {
             990
+        } else {
+            2490
         };
         Duration::from_millis(ms)
     }
@@ -253,6 +258,9 @@ pub struct Config {
     pub npc_sync: bool,
     /// Co-op server (0.17.0): grants `caps::COOP` (and shared people); Jason and Lucia one each.
     pub coop: bool,
+    /// Free tools (0.19.0): players may give themselves weapons, spawn and tune cars and
+    /// teleport to their map waypoint from the Vice Link menu.
+    pub free_tools: bool,
     /// 1v1 duels (`/duel`, 0.7.0).
     pub duel: bool,
     /// Kills that win a duel (1..=50).
@@ -338,6 +346,7 @@ impl Default for Config {
             voice_range_m: 60.0,
             npc_sync: false,
             coop: false,
+            free_tools: true,
             duel: true,
             duel_first_to: 10,
             duel_arena_m: 60.0,
@@ -412,6 +421,10 @@ shared_npcs = false
 ; one player each (a second one gets 2 minutes to pick someone else). true or false.
 coop = false
 
+; Free tools: players may give themselves weapons, spawn, repair and tune cars, and teleport to
+; their map waypoint from the Vice Link menu. true or false.
+free_tools = true
+
 ; 1v1 duels: a player challenges another (/duel or the Players menu). Only the two can hurt each
 ; other until one has duel_first_to kills. They stay within duel_arena_m metres of where it began.
 ; duel_minutes: time limit (0 = none); when it runs out the most kills wins, equal kills is a draw.
@@ -450,10 +463,12 @@ tunnel = false
 ; Optional: automatically ask the router to forward the UDP port via UPnP (ignored when tunnel = true).
 upnp = false
 ; Movement of other players and cars is sent at full rate within relay_full_m metres, about 10 times
-; a second within relay_10hz_m, 5 times within relay_5hz_m, and once a second beyond (never cut).
+; a second within relay_10hz_m, 5 times within relay_5hz_m, once a second within relay_zone_m, and
+; beyond that (outside each other's zone) only every 2.5 seconds for the map (never cut).
 relay_full_m = 60
 relay_10hz_m = 150
 relay_5hz_m = 400
+relay_zone_m = 1000
 ";
 
 pub fn parse_bool(s: &str) -> Option<bool> {
@@ -571,6 +586,9 @@ impl Config {
             "coop" => {
                 self.coop = parse_bool(v).ok_or_else(|| format!("coop: expected true/false, got {v}"))?;
             }
+            "free_tools" => {
+                self.free_tools = parse_bool(v).ok_or_else(|| format!("free_tools: expected true/false, got {v}"))?;
+            }
             "duel" => {
                 self.duel = parse_bool(v).ok_or_else(|| format!("duel: expected true/false, got {v}"))?;
             }
@@ -658,7 +676,7 @@ impl Config {
                     self.max_relay_distance_m = Some(dist);
                 }
             }
-            "relay_full_m" | "relay_10hz_m" | "relay_5hz_m" => {
+            "relay_full_m" | "relay_10hz_m" | "relay_5hz_m" | "relay_zone_m" => {
                 let d: f32 = v.trim().parse().map_err(|_| format!("{key}: not a number: {v}"))?;
                 if !d.is_finite() || !(0.0..=100_000.0).contains(&d) {
                     return Err(format!("{key}: must be 0..=100000"));
@@ -667,6 +685,7 @@ impl Config {
                 match key.to_ascii_lowercase().as_str() {
                     "relay_full_m" => t.full_m = d,
                     "relay_10hz_m" => t.mid_m = d,
+                    "relay_zone_m" => t.zone_m = d,
                     _ => t.far_m = d,
                 }
             }
@@ -754,10 +773,12 @@ mod tests {
         assert_eq!(t.min_interval(59.0), Duration::ZERO);
         assert_eq!(t.min_interval(100.0), Duration::from_millis(90));
         assert_eq!(t.min_interval(399.0), Duration::from_millis(190));
-        assert_eq!(t.min_interval(5_000.0), Duration::from_millis(990), "far is thinned, not cut");
+        assert_eq!(t.min_interval(900.0), Duration::from_millis(990), "far is thinned, not cut");
+        assert_eq!(t.min_interval(5_000.0), Duration::from_millis(2490), "outside the zone: map only, still not cut");
         let mut cfg = Config::default();
         assert!(cfg.apply_ini("relay_full_m = 30\nrelay_10hz_m = 80\nrelay_5hz_m = 200").is_empty());
-        assert_eq!(cfg.state_tiers, StateRelayTiers { full_m: 30.0, mid_m: 80.0, far_m: 200.0 });
+        assert_eq!(cfg.state_tiers, StateRelayTiers { full_m: 30.0, mid_m: 80.0, far_m: 200.0, zone_m: 1000.0 });
+        assert_eq!(cfg.state_tiers.min_interval(1500.0), Duration::from_millis(2490), "outside the zone: map only");
         assert!(cfg.set("relay_5hz_m", "far").is_err());
     }
 

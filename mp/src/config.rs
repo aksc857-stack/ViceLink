@@ -234,6 +234,8 @@ pub struct MpConfig {
     pub npc_sync: bool,
     /// Host a co-op server (0.17.0): story world on, Jason and Lucia one player each.
     pub coop: bool,
+    /// When hosting (0.19.0): players may use the free tools (weapons, cars, waypoint teleport).
+    pub free_tools: bool,
     /// Our random friend id (`friend_key`, hex); generated on first start.
     pub friend_key: u64,
     /// Saved friends (`friends = Name#1234=<id hex>, ...`).
@@ -307,6 +309,7 @@ impl Default for MpConfig {
             duel_arena_m: 60,
             npc_sync: true,
             coop: false,
+            free_tools: true,
             duel_own_weapons: true,
             pvp: true,
             server_password: String::new(),
@@ -520,6 +523,11 @@ impl MpConfig {
                         cfg.coop = b;
                     }
                 }
+                "free_tools" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.free_tools = b;
+                    }
+                }
                 "shared_people" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.npc_sync = b;
@@ -688,6 +696,7 @@ impl MpConfig {
         out.push_str(&format!("duel_minutes = {} ; 1v1 time limit, 0 = none\r\n", self.duel_minutes));
         out.push_str(&format!("duel_arena_m = {} ; 1v1 arena radius in metres\r\n", self.duel_arena_m));
         out.push_str(&format!("shared_people = {} ; when hosting: players near each other see the same people\r\n", self.npc_sync));
+        out.push_str(&format!("free_tools = {} ; when hosting: players may give themselves weapons, spawn cars and teleport to their waypoint\r\n", self.free_tools));
         out.push_str(&format!("coop = {} ; when hosting: co-op server (story world stays on, Jason and Lucia one player each)\r\n", self.coop));
         out.push_str(&format!("duel_weapons = {} ; own = each fights with what they carry, set = both get the server's duel weapons\r\n", if self.duel_own_weapons { "own" } else { "set" }));
         out.push_str(&format!("password = {} ; empty = anyone can join\r\n", self.server_password));
@@ -1054,6 +1063,7 @@ mod tests {
             invite_sound: 3,
             npc_sync: true,
             coop: false,
+            free_tools: true,
             server_password: "hunter2".into(),
             join_password: "abc".into(),
             friend_key: 0x1234_5678_9abc_def0,

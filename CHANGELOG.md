@@ -4,6 +4,64 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.19.0 (Vice Link, pre-release for testing) — not the official release yet
+
+This pre-release holds everything since 0.17.1 (0.18.0 was never released on its own, so its notes below are part of it). Please test it and send your logs before the official release.
+
+### New: Tools menu (weapons, cars, waypoint)
+A **Tools** page in the menu, on servers whose host allows it (**Free Tools** in Host Rules, `free_tools = true` in `server.ini`, on by default).
+- **Teleport to Waypoint:** set a waypoint on the map, choose it, and you go up into the sky, the place loads, and you come down on the ground there. Works in a car you drive too.
+- **Weapons:** every weapon by group (pistols, rifles, shotguns, melee...), a whole group at once, or every weapon. **Save My Loadout** keeps the weapons you carry now; **Load Saved Loadout** gives them back any time, on any server.
+- **Cars:** spawn any of 291 cars, bikes, boats and aircraft, sorted by type; you sit in it at once. **Save This Car** keeps the model, paint and every part; **My Saved Cars** brings it back exactly. **Repair This Car** fixes it. **Tune This Car** changes paint, wheels and every other part slot by slot.
+- Your saved loadout and saved cars follow your **account**: signed in with Fluxer, they come back on any PC (the newest copy wins, as for your character). All 12 saved cars with every part fit (the server list now takes 20 KB per profile).
+- A waypoint now shows on screen as a marker with its distance (with name tags on).
+
+### Sky camera everywhere
+- The sky view now plays when you join or leave **every** server, Co-op too (before: only with Empty World).
+- A teleport farther than 300 m (to a player, to the waypoint) goes through the sky: the camera rises, you are moved while it is up, the new place loads, and the camera comes down. No more landing in an empty, unloaded world.
+
+### Zones: less data for far players
+- Players outside your zone (more than 1 km away) are sent only every 2.5 seconds, enough for their map blip. Most of the network now goes to the players near you (`relay_zone_m` in `server.ini`).
+- A player farther than 600 m gets no body in your game until they come closer: less loading and smoother play.
+
+### Shared hits on cars
+- Your bullets on another player's car (or a shared street car) now damage the real car in its owner's game, and everyone sees the new damage. Explosions and crashes still count only in the owner's game.
+
+### 1v1 duels, smoother
+- Both players start every round at full health.
+- A death during the 3-2-1 no longer counts as a point.
+- The 3-2-1 freeze can no longer end early after a duel teleport.
+- After a death you come back facing your opponent.
+- A duel with the server's weapon set takes those weapons back at the end: you leave with what you brought.
+- A duel gather never uses the sky (it would still be up at FIGHT).
+
+### Menu
+- **Host Rules** is hidden when you join someone else's server (it only applies to the server you host).
+- The new Tools page is hidden on servers that do not allow it.
+
+### Under the hood
+- Everyone in a session needs 0.19.0.
+- Car list from the open-source VISE project (MIT licence).
+
+---
+
+## 0.18.0 (Vice Link, test build) — not published
+
+### Shared people and cars (online and Co-op)
+Players in the same area now see the same people and the same street cars. The player who owns the area (the server picks one, as before) shares them; everyone near them sees copies.
+- **People in full:** how they walk and run, the clothes they wear, the weapon in their hand, where they aim, their shots, falls and deaths, and the car seat they sit in. Up to 24 people within 120 m.
+- **Street cars:** driven and parked cars around the area owner, up to 16 within 150 m, with their colours and parts. The people inside sit in them on every screen. Get in and drive one: it becomes yours, as with any player's car.
+- **Hits count:** your shots on a shared person hurt the real one in the owner's game (and can kill it). A person who shoots you in the owner's game hurts you on your screen too.
+- **Co-op story missions:** the mission's people (enemies and crew) are shared with every player in the area, so the helpers who did not start the mission see and fight the same enemies. A player who runs the same mission in their own game keeps their own mission people.
+- Near another player, your own people and street cars are hidden while theirs are shown, so nobody is seen twice.
+- On a normal server the host turns it on with the **Shared NPCs** setting (`npc_sync = true` in `server.ini`), as before. A Co-op server always has it.
+
+### Under the hood
+- Everyone in a session needs 0.18.0 for shared people and cars; an older mod keeps its own people.
+- New messages: a person's full state, their clothes, hits on shared people, hits from shared people, and the release of a shared car.
+
+---
+
 ## 0.17.1 (Vice Link, test build) — 2026-12-14
 
 ### Co-op (Experimental): early chapters with only Jason

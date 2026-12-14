@@ -21,16 +21,32 @@ pub fn set_active(granted: bool) {
     ACTIVE.with(|a| a.set(granted));
 }
 
+#[cfg(not(test))]
 static ON_MISSION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// Tests: per thread like `ACTIVE`, so other tests' sessions never flip it under one.
+#[cfg(test)]
+thread_local! {
+    static ON_MISSION: std::sync::atomic::AtomicBool = const { std::sync::atomic::AtomicBool::new(false) };
+}
 
 /// Set by the mission watch: we are on a story mission (its people are shared too).
 pub fn set_on_mission(on: bool) {
+    #[cfg(not(test))]
     ON_MISSION.store(on, std::sync::atomic::Ordering::Release);
+    #[cfg(test)]
+    ON_MISSION.with(|m| m.store(on, std::sync::atomic::Ordering::Release));
+}
+
+fn on_mission() -> bool {
+    #[cfg(not(test))]
+    return ON_MISSION.load(std::sync::atomic::Ordering::Acquire);
+    #[cfg(test)]
+    return ON_MISSION.with(|m| m.load(std::sync::atomic::Ordering::Acquire));
 }
 
 /// Co-op and on a story mission: our zone shares the mission's people, not only passers-by.
 pub fn sharing_mission() -> bool {
-    active() && ON_MISSION.load(std::sync::atomic::Ordering::Acquire)
+    active() && on_mission()
 }
 
 /// Whether this session is a co-op one.

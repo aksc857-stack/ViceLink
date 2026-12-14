@@ -326,11 +326,11 @@ mod tests {
         .with_max_visible_rows(14);
         let mut m = Menu::new(vec![root, browser, host, join, settings]);
         m.set_servers(vec![
-            ServerEntry::new("Sunset Drive Free Roam", "https://sunset.trycloudflare.com", 12, 32, 38).with_host_name("Nova").with_region("EU-West").with_uses_tunnel(true).with_mp_version("0.17.1"),
-            ServerEntry::new("Ocean Beach Racing", "203.0.113.5:27460", 6, 8, 92).with_host_name("Kai").with_mp_version("0.17.1"),
-            ServerEntry::new("Night Market Roleplay", "198.51.100.2:27460", 16, 16, 140).with_host_name("Remy").with_region("US-East").with_is_full(true).with_mp_version("0.17.1"),
+            ServerEntry::new("Sunset Drive Free Roam", "https://sunset.trycloudflare.com", 12, 32, 38).with_host_name("Nova").with_region("EU-West").with_uses_tunnel(true).with_mp_version("0.19.0"),
+            ServerEntry::new("Ocean Beach Racing", "203.0.113.5:27460", 6, 8, 92).with_host_name("Kai").with_mp_version("0.19.0"),
+            ServerEntry::new("Night Market Roleplay", "198.51.100.2:27460", 16, 16, 140).with_host_name("Remy").with_region("US-East").with_is_full(true).with_mp_version("0.19.0"),
             ServerEntry::new("Harbor Duels 1v1", "https://harbor.trycloudflare.com", 3, 10, 0).with_host_name("Ivo").with_uses_tunnel(true).with_mp_version("0.14.0").with_version_mismatch(true),
-            ServerEntry::new("Palm Grove Cruise", "192.0.2.44:27460", 1, 8, 230).with_host_name("Lumi").with_region("ASIA").with_mp_version("0.17.1"),
+            ServerEntry::new("Palm Grove Cruise", "192.0.2.44:27460", 1, 8, 230).with_host_name("Lumi").with_region("ASIA").with_mp_version("0.19.0"),
         ]);
         m.open_menu();
         m

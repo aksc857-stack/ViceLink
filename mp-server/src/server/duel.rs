@@ -193,6 +193,10 @@ impl Server {
     /// A death reported by `victim` (`Death` event): a point for the other duelist.
     pub(super) fn duel_on_death(&mut self, victim: u16, now: Instant) -> Vec<Datagram> {
         let Some(d) = self.duels.running.iter_mut().find(|d| d.has(victim)) else { return Vec::new() };
+        // 0.19.0: a death during the 3-2-1 (a fall while landing) is no point.
+        if now.saturating_duration_since(d.started) < DUEL_COUNTDOWN {
+            return Vec::new();
+        }
         let first_to = d.first_to;
         if d.a == victim {
             d.b_kills = d.b_kills.saturating_add(1);

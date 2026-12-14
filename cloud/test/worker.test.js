@@ -141,7 +141,10 @@ test("Fluxer sign-in, poll, one-use ticket, profile", async () => {
   assert.equal(r.status, 200);
   r = await handle(req("GET", "/v1/profile", undefined, auth), env, { now: now + 3000 });
   assert.deepEqual((await r.json()).profile, { kills: 3, character: "lucia" });
-  r = await handle(req("PUT", "/v1/profile", { big: "x".repeat(5000) }, auth), env, { now: now + 3000 });
+  // 0.19.0: up to 20 KB (saved weapons and cars), more is refused.
+  r = await handle(req("PUT", "/v1/profile", { cars: "x".repeat(15000) }, auth), env, { now: now + 3000 });
+  assert.equal(r.status, 200);
+  r = await handle(req("PUT", "/v1/profile", { big: "x".repeat(21000) }, auth), env, { now: now + 3000 });
   assert.equal(r.status, 400);
 
   r = await handle(req("POST", "/v1/auth/ticket", undefined, auth), env, { now: now + 4000 });

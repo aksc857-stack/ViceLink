@@ -70,6 +70,29 @@ pub fn carriable_hashes() -> impl Iterator<Item = u32> {
     table::WEAPONS.iter().filter(|(_, c, n)| !n.is_empty() && !matches!(c, WeaponClass::Unarmed | WeaponClass::Cause | WeaponClass::Animal | WeaponClass::Special)).map(|(h, _, _)| *h)
 }
 
+/// Weapon groups of the Weapons menu (0.19.0), with their shown names.
+pub const MENU_CLASSES: &[(WeaponClass, &str)] = &[
+    (WeaponClass::Pistol, "Pistols"),
+    (WeaponClass::Revolver, "Revolvers"),
+    (WeaponClass::Smg, "SMGs"),
+    (WeaponClass::Rifle, "Rifles"),
+    (WeaponClass::Shotgun, "Shotguns"),
+    (WeaponClass::Sniper, "Snipers"),
+    (WeaponClass::Heavy, "Heavy"),
+    (WeaponClass::Launcher, "Launchers"),
+    (WeaponClass::Thrown, "Thrown"),
+    (WeaponClass::Melee, "Melee"),
+    (WeaponClass::Sports, "Sports"),
+    (WeaponClass::Tool, "Tools"),
+];
+
+/// The carriable weapons of `class`, sorted by name.
+pub fn of_class(class: WeaponClass) -> Vec<u32> {
+    let mut v: Vec<u32> = carriable_hashes().filter(|&h| class_of(h) == Some(class)).collect();
+    v.sort_by_key(|&h| display_name(h));
+    v
+}
+
 pub fn class_of(hash: u32) -> Option<WeaponClass> {
     if hash == 0 {
         return Some(WeaponClass::Unarmed);

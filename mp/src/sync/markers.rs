@@ -48,6 +48,25 @@ use crate::sync::{SessionStartInfo, SyncModule, TickCtx};
 /// Maximum distance (meters) at which a remote player's floating nameplate is shown.
 pub const NAMEPLATE_MAX_DIST_M: f32 = 150.0;
 
+/// The waypoint marker: drawn at most this far along the line to it (name tags end at
+/// [`NAMEPLATE_MAX_DIST_M`]), with the real distance in its text; none when we are there.
+pub const WAYPOINT_MARKER_M: f32 = 120.0;
+
+/// Text and place of the waypoint marker seen from `cam` (`None` within 15 m of it).
+pub fn waypoint_marker(cam: [f32; 3], wp: [f32; 3]) -> Option<(String, [f32; 3])> {
+    // A map waypoint often has no height: treat it as level with us, a little above.
+    let target = [wp[0], wp[1], if wp[2] == 0.0 { cam[2] } else { wp[2] + 2.0 }];
+    let d = [target[0] - cam[0], target[1] - cam[1], target[2] - cam[2]];
+    let flat = (d[0] * d[0] + d[1] * d[1]).sqrt();
+    if !flat.is_finite() || flat < 15.0 {
+        return None;
+    }
+    let len = (flat * flat + d[2] * d[2]).sqrt();
+    let k = (WAYPOINT_MARKER_M / len).min(1.0);
+    let text = if flat >= 1000.0 { format!("Waypoint  {:.1} km", flat / 1000.0) } else { format!("Waypoint  {flat:.0} m") };
+    Some((text, [cam[0] + d[0] * k, cam[1] + d[1] * k, cam[2] + d[2] * k]))
+}
+
 /// Head anchor vertical offset (meters above ped origin) by posture.
 pub const HEAD_OFFSET_STANDING_M: f32 = 1.05;
 pub const HEAD_OFFSET_CROUCHED_M: f32 = 0.80;
@@ -651,6 +670,9 @@ const FRIEND_BLIP_SCALE: f32 = 1.25;
 
 /// Built-in `markers` [`SyncModule`] managing map-wide player blips and simple nameplates.
 pub struct MarkersModule {
+    /// Our map waypoint (0.19.0, a floating marker with its distance) and when it was read.
+    waypoint: Option<[f32; 3]>,
+    waypoint_read: Option<std::time::Instant>,
     logger: Option<LogHandle>,
     session_active: bool,
     local_player_id: u16,
@@ -696,6 +718,8 @@ impl MarkersModule {
             deferred_destroys: Vec::new(),
             primary_style_failed: false,
             published_any_nameplates: false,
+            waypoint: None,
+            waypoint_read: None,
             logged_blip_created: HashSet::new(),
             logged_blip_failed: HashSet::new(),
             logged_missing_blip_rvas: false,
@@ -1326,7 +1350,17 @@ impl SyncModule for MarkersModule {
         let (vw, vh) = last_viewport_size();
         // Health shows as a bar under the name (see build_visible_nameplates).
         // Weapons lying on the ground (0.14.0) show like a name, with player id 0 (no bar).
-        let drops = crate::economy::drop_labels(cam.pos);
+        let mut drops = crate::economy::drop_labels(cam.pos);
+        // Our waypoint (0.19.0): a marker in its direction with the real distance, read twice a second.
+        if self.waypoint_read.is_none_or(|t| ctx.now.saturating_duration_since(t) >= std::time::Duration::from_millis(500)) {
+            self.waypoint_read = Some(ctx.now);
+            self.waypoint = crate::sync::sky_camera::read_waypoint(ctx, gt);
+        }
+        if let Some(w) = self.waypoint
+            && let Some(m) = waypoint_marker(cam.pos, w)
+        {
+            drops.push(m);
+        }
         let candidates: Vec<(u16, &str, [f32; 3])> = resolved
             .iter()
             .filter_map(|p| p.head_pos.map(|h| (p.player_id, p.name.as_str(), h)))
@@ -1347,6 +1381,16 @@ impl SyncModule for MarkersModule {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn waypoint_marker_points_the_right_way_with_the_real_distance() {
+        let (text, at) = super::waypoint_marker([0.0, 0.0, 10.0], [3000.0, 0.0, 0.0]).unwrap();
+        assert_eq!(text, "Waypoint  3.0 km");
+        assert!((at[0] - super::WAYPOINT_MARKER_M).abs() < 0.01 && at[1] == 0.0 && at[2] == 10.0, "{at:?}: level with us, in its direction");
+        let (text, _) = super::waypoint_marker([0.0, 0.0, 0.0], [0.0, 50.0, 5.0]).unwrap();
+        assert_eq!(text, "Waypoint  50 m");
+        assert!(super::waypoint_marker([0.0; 3], [5.0, 5.0, 0.0]).is_none(), "we are there");
+    }
+
     #[test]
     fn aim_point_is_on_the_player_looked_at_or_far_ahead() {
         let cam = [0.0, 0.0, 1.0];

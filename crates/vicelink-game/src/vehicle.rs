@@ -39,6 +39,7 @@ pub use ai::{
     plan_ai_handoff, resolve_driver_seat_idx,
 };
 pub use apply::{
+    set_car_parts_with_handle,
     ApplyVehicleOptions, ApplyVehicleReport, CI_ENABLE_FALLBACK_FRAMES, CI_READBACK_TOLERANCE,
     CarInputState, CarStatusApplied, DoorApply, DoorChanges, Edge, HornAction, HornRelay,
     IndicatorApply, ReassertEdge, STATUS_DOOR_CHECK_MS, STATUS_HOLD_CHECK_MS,

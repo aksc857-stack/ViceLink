@@ -68,6 +68,13 @@ pub struct SyncWorld {
     pub local_character_peds: Vec<u64>,
     /// Shared NPC copies we spawned (`sync::npcs`, 0.8.0). Written by the npcs module only.
     pub npc_copies: HashSet<u64>,
+    /// Zone owner (0.18.0): people seated in the cars we share, `ped → (vehicle entity, its
+    /// net id, logical seat)`. Written by the vehicle module; the npcs module shares only
+    /// people on foot or in one of these cars.
+    pub shared_vehicle_seats: HashMap<u64, (u64, u32, u8)>,
+    /// Our zone role (0.18.0), written by the npcs module: `Some(true)` owner with followers,
+    /// `Some(false)` follower, `None` neither. The vehicle module shares cars only as an owner.
+    pub zone_sharing: Option<bool>,
 }
 
 impl SyncWorld {

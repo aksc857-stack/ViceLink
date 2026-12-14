@@ -709,6 +709,10 @@ impl Server {
                 flush_new = true;
             }
         }
+        if (negotiated_caps & caps::SERVER_EXTRAS) != 0 {
+            self.clients[new_idx].reliable.enqueue(0, crate::session_events::encode_free_tools(self.cfg.free_tools));
+            flush_new = true;
+        }
         if (negotiated_caps & caps::SERVER_EXTRAS) != 0 && !self.cfg.spawn_points.is_empty() {
             self.clients[new_idx]
                 .reliable
@@ -1246,7 +1250,18 @@ impl Server {
             return Vec::new();
         };
 
-        self.relay_state_bytes(sender_id, vstate.pos, &base_bytes, (1 << 32) | u64::from(vstate.net_id), false, now)
+        let mut out = self.relay_state_bytes(sender_id, vstate.pos, &base_bytes, (1 << 32) | u64::from(vstate.net_id), false, now);
+        // A shared street car (0.18.0) is for the sender's followers only, until a player drives it.
+        let driven = self
+            .client(sender_id)
+            .and_then(|c| c.last_state)
+            .is_some_and(|s| s.in_vehicle() && s.vehicle_net_id == vstate.net_id && s.seat == 0);
+        if vicelink_mp_proto::is_world_car(vstate.net_id) && !driven {
+            out.retain(|(addr, _)| {
+                self.clients.iter().find(|c| c.addr == *addr).is_some_and(|c| self.follows(c.id, sender_id))
+            });
+        }
+        out
     }
 
     /// `true` while the session host's latest `World` event has [`wflag::PVP`] set.
@@ -1373,6 +1388,8 @@ impl Server {
         let mut delivered = self.police_pvp_events(sender_id, delivered);
         // Zone states come from the server only.
         delivered.retain(|ev| !matches!(ev.payload, EventPayload::ZoneState { .. }));
+        // Shared world events (0.18.0): checked, and their side effects kept, before the relay.
+        delivered.retain(|ev| self.world_event_accept(sender_id, &ev.payload));
         let died = delivered.iter().any(|ev| matches!(ev.payload, EventPayload::Death { .. }));
         // Chat commands are answered by the server, never relayed (0.5.0).
         let extras = self.clients[idx].caps & caps::SERVER_EXTRAS != 0;
@@ -1440,6 +1457,9 @@ impl Server {
                             || (self.clients[i].caps & caps::PVP) == 0)
                     {
                         // A hit goes only to its victim, and only if it understands tag 16.
+                        continue;
+                    }
+                    if !self.world_event_to(sender_id, &ev.payload, i) {
                         continue;
                     }
                     if matches!(ev.payload, EventPayload::WeaponMods { .. })
@@ -1569,7 +1589,7 @@ impl Server {
             .registry
             .update_states(sender_id, &msg, now)
             .into_iter()
-            .partition(|e| e.state.kind() == vicelink_mp_proto::EntityKind::Ped);
+            .partition(|e| e.state.kind() != vicelink_mp_proto::EntityKind::Vehicle);
         let ped_out = self.npc_relay_states(sender_id, header, peds);
         if accepted.is_empty() {
             return ped_out;
@@ -2593,12 +2613,14 @@ mod tests {
         let (ann, bob, cal) = (srv.clients[0].id, srv.clients[1].id, srv.clients[2].id);
         let mut seq = [10u16; 4];
         let mut eseq = [0u16; 4];
+        // Deaths count only after the 3-2-1: they come 4 s after the start.
         let mut send = |srv: &mut Server, who: u8, payload: EventPayload| {
             let i = usize::from(who);
+            let at = if matches!(payload, EventPayload::Death { .. }) { t0 + Duration::from_secs(4) } else { t0 };
             seq[i] += 1;
             let p = ev_pkt(seq[i], eseq[i], payload);
             eseq[i] += 1;
-            srv.on_datagram(addr(who), &p, t0)
+            srv.on_datagram(addr(who), &p, at)
         };
         let chat = |t: &str| EventPayload::Chat { text: t.into() };
 
@@ -2650,7 +2672,7 @@ mod tests {
         let out = srv.run_command(bob, "/accept", t0);
         // Default: own weapons, so no weapon list is sent.
         assert!(evs(&out, addr(1)).iter().any(|e| matches!(e, SessionEvent::DuelStart { limit_secs: 60, loadout, .. } if loadout.is_empty())));
-        let _ = srv.duel_on_death(bob, t0);
+        let _ = srv.duel_on_death(bob, t0 + Duration::from_secs(4));
         // Not yet: the minute starts after the 3-2-1.
         let ended = |out: &[Datagram]| evs(out, addr(1)).iter().any(|e| matches!(e, SessionEvent::DuelEnd { .. } | SessionEvent::DuelDraw { .. }));
         assert!(!ended(&srv.tick(t0 + Duration::from_secs(62))));

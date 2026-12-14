@@ -624,6 +624,7 @@ impl HostManager {
             npc_sync: config.npc_sync,
             coop: config.coop,
             duel_own_weapons: config.duel_own_weapons,
+            free_tools: config.free_tools,
             // The list service we browse with also vouches for Fluxer sign-ins (0.5.0).
             accounts_url: if config.master_url.starts_with("https://") {
                 config.master_url.trim_end_matches('/').to_owned()

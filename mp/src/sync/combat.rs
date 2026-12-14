@@ -213,7 +213,8 @@ pub struct CombatState {
     board: HashMap<u16, Score>,
     notice: Option<(String, Instant)>,
     /// Copy entity -> whether its damage proofs currently let bullets through (PvP).
-    copy_armour: HashMap<u16, (u64, bool)>,
+    /// Proof mode applied per copy: `0` full, `1` bullets only (0.18.0 zone owner), `2` none (PvP).
+    copy_armour: HashMap<u16, (u64, u8)>,
     copy_weapons: HashMap<u16, CopyWeapon>,
     /// Last weapon the local player held, for the `[weapons]` log line.
     pub last_local_weapon: u32,
@@ -341,16 +342,16 @@ impl CombatState {
 
     /// Whether `entity` (copy of `player_id`) must switch damage proofs to `want_pvp`.
     /// A copy nobody touched yet has the spawn default: fully proofed.
-    pub fn armour_change_needed(&self, player_id: u16, entity: u64, want_pvp: bool) -> bool {
+    pub fn armour_change_needed(&self, player_id: u16, entity: u64, want: u8) -> bool {
         let cur = match self.copy_armour.get(&player_id) {
             Some(&(e, v)) if e == entity => v,
-            _ => false,
+            _ => 0,
         };
-        cur != want_pvp
+        cur != want
     }
 
-    pub fn armour_applied(&mut self, player_id: u16, entity: u64, pvp: bool) {
-        self.copy_armour.insert(player_id, (entity, pvp));
+    pub fn armour_applied(&mut self, player_id: u16, entity: u64, mode: u8) {
+        self.copy_armour.insert(player_id, (entity, mode));
     }
 
     /// Whether the copy's weapon should be (re)applied now: it differs from `want` and the
@@ -635,12 +636,13 @@ mod tests {
         let mut c = CombatState::default();
         let t0 = Instant::now();
         // New copy: proofed by default, so only PvP needs a change.
-        assert!(!c.armour_change_needed(2, 0xA, false));
-        assert!(c.armour_change_needed(2, 0xA, true));
-        c.armour_applied(2, 0xA, true);
-        assert!(!c.armour_change_needed(2, 0xA, true));
+        assert!(!c.armour_change_needed(2, 0xA, 0));
+        assert!(c.armour_change_needed(2, 0xA, 2));
+        c.armour_applied(2, 0xA, 2);
+        assert!(!c.armour_change_needed(2, 0xA, 2));
+        assert!(c.armour_change_needed(2, 0xA, 1), "bullets-only is its own mode");
         // Respawned copy (new entity) is proofed again.
-        assert!(c.armour_change_needed(2, 0xB, true));
+        assert!(c.armour_change_needed(2, 0xB, 2));
 
         assert!(c.weapon_due(2, 0xA, 0x55, t0));
         assert!(!c.weapon_due(2, 0xA, 0x55, t0), "retry is throttled");

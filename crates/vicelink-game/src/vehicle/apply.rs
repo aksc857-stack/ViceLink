@@ -2650,3 +2650,23 @@ mod tests {
         assert_eq!(ordered[1], (SLOT_LIVERY, 0x9999_0002));
     }
 }
+
+/// Sets a vehicle's engine, body and petrol tank health (`0.0..=1.0`, 0.19.0): the same three
+/// setters `apply_vehicle_status` uses, for the car-hit path (copy healed, owner's car hurt).
+pub fn set_car_parts_with_handle(base: u64, rvas: &RvaTable, handle: ScriptHandle, parts: [f32; 3]) {
+    if base == 0 || !handle.is_valid() {
+        return;
+    }
+    let setters = [
+        resolve_rva(rvas, "veh_set_engine_health_h", RVA_VEH_SET_ENGINE_HEALTH_H),
+        resolve_rva(rvas, "veh_set_body_health_h", RVA_VEH_SET_BODY_HEALTH_H),
+        resolve_rva(rvas, "veh_set_petrol_tank_health_h", RVA_VEH_SET_PETROL_TANK_HEALTH_H),
+    ];
+    for (rva, val) in setters.into_iter().zip(parts) {
+        if rva != 0 && val.is_finite() {
+            // SAFETY: the setters `apply_vehicle_status` calls, `(const ScriptHandle*, f32)`, game thread.
+            let f: extern "system" fn(*const ScriptHandle, f32) = unsafe { core::mem::transmute((base + rva) as usize) };
+            f(&handle, val.clamp(0.0, 1.0));
+        }
+    }
+}

@@ -37,6 +37,7 @@ impl TrackedEntity {
         match self.last_state {
             CompactEntityState::Vehicle(c) => c.pos,
             CompactEntityState::Ped(p) => p.pos,
+            CompactEntityState::Npc(n) => n.state.pos,
         }
     }
 }

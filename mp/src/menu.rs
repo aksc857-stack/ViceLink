@@ -8,6 +8,8 @@
 
 use vicelink_mp_proto::MP_VERSION;
 
+mod tools;
+
 /// Release tag shown after the version in the HUD corner and About (change it with every release;
 /// `tools/make_release.py` checks it against the release name).
 pub const MP_PRERELEASE: &str = "";
@@ -250,6 +252,10 @@ pub struct MpMenuController {
     browser_error: Option<String>,
     /// Character picker: category shown, character being tried, last Try (rate limit).
     pick_category: usize,
+    /// Tools pages (0.19.0): weapon group and car type shown, free-tools state last drawn.
+    weap_class: usize,
+    car_cat: usize,
+    tools_gen: u32,
     pick_trying: Option<crate::profile::Character>,
     last_try: Option<std::time::Instant>,
     /// What the Profile / picker pages last showed (redrawn when this changes).
@@ -292,6 +298,9 @@ impl MpMenuController {
             browser_loading: false,
             browser_error: None,
             pick_category: 0,
+            weap_class: 0,
+            car_cat: 0,
+            tools_gen: 0,
             pick_trying: None,
             last_try: None,
             char_view: Default::default(),
@@ -307,7 +316,7 @@ impl MpMenuController {
         ctrl
     }
 
-    /// Returns the formatted version badge (`"Vice Link 0.17.1"`).
+    /// Returns the formatted version badge (`"Vice Link 0.19.0"`).
     pub fn version_badge() -> String {
         format!("Vice Link {MP_VERSION}{MP_PRERELEASE}")
     }
@@ -369,6 +378,11 @@ impl MpMenuController {
             self.char_view = view;
             self.sync_character_pages();
         }
+        let tools_gen = crate::free_tools::generation();
+        if tools_gen != self.tools_gen {
+            self.tools_gen = tools_gen;
+            self.sync_tools_pages();
+        }
 
         if !session_changed && !host_changed && !notice_changed && !board_changed {
             return;
@@ -398,24 +412,9 @@ impl MpMenuController {
                 self.force_picker_if_needed();
             }
         }
-        // Host Settings: usable while hosting or before joining anyone; greyed out as a guest.
-        let host_settings_on = !now_connected || self.session.is_hosting;
-        let shown_on = self
-            .ui
-            .menu
-            .page("root")
-            .and_then(|r| r.items.iter().find(|i| i.id == "host_settings"))
-            .map(|i| i.enabled);
-        if shown_on.is_some_and(|on| on != host_settings_on) {
-            self.ui.with_menu_mut(|m| {
-                if let Some(item) = m
-                    .page_mut("root")
-                    .and_then(|r| r.items.iter_mut().find(|i| i.id == "host_settings"))
-                {
-                    item.enabled = host_settings_on;
-                }
-            });
-        }
+        // Host Rules: shown while hosting or before joining anyone, hidden as a guest (0.19.0);
+        // Tools: shown where the server allows them.
+        self.sync_root_extras();
 
         if players_changed {
             self.sync_players_page();
@@ -965,6 +964,9 @@ impl MpMenuController {
     }
 
     fn apply_action(&mut self, action: UiAction, fx: &mut MenuSideEffects) {
+        if self.tools_action(&action) {
+            return;
+        }
         match action {
             UiAction::Opened => {
                 self.sync_about_labels();
@@ -1396,6 +1398,10 @@ impl MpMenuController {
                 }
                 "settings_npc_sync" => {
                     self.config.npc_sync = value;
+                    fx.save_config = true;
+                }
+                "settings_free_tools" => {
+                    self.config.free_tools = value;
                     fx.save_config = true;
                 }
                 "settings_nameplates" => {
@@ -2551,6 +2557,7 @@ fn build_mp_menu(
         vec![
             MenuItem::toggle("settings_pvp", "PvP (players can kill each other)", config.pvp),
             MenuItem::toggle("settings_npc_sync", "Shared NPCs (from your next host)", config.npc_sync),
+            MenuItem::toggle("settings_free_tools", "Free Tools: weapons, cars, waypoint (next host)", config.free_tools),
             MenuItem::submenu("duel_settings", "1v1 Duel Settings", "duel_settings"),
             MenuItem::choice(
                 "host_time",
@@ -2610,7 +2617,7 @@ fn build_mp_menu(
         sectioned(
             host_settings.items,
             &[
-                (ui::RACING, "Fights", &[("settings_pvp", ui::HEALTH), ("duel_settings", ui::RACING)]),
+                (ui::RACING, "Fights", &[("settings_pvp", ui::HEALTH), ("duel_settings", ui::RACING), ("settings_free_tools", ui::STAR)]),
                 (
                     ui::MAP,
                     "World",
@@ -2702,7 +2709,7 @@ fn build_mp_menu(
     )
     .with_wide(true);
 
-    Menu::new(vec![
+    let mut pages = vec![
         root,
         profile,
         account,
@@ -2719,8 +2726,9 @@ fn build_mp_menu(
         chat,
         settings,
         about_page,
-    ])
-    .with_placement(config.menu_placement())
+    ];
+    pages.extend(tools::tools_pages());
+    Menu::new(pages).with_placement(config.menu_placement())
 }
 
 #[cfg(test)]
@@ -2895,11 +2903,11 @@ mod tests {
         assert!(!ctrl.ui.is_visible());
         assert!(ctrl.ui.hud.is_empty());
 
-        // Open menu -> bottom-right shows "Vice Link 0.17.1", top-left stays empty.
+        // Open menu -> bottom-right shows "Vice Link 0.19.0", top-left stays empty.
         ctrl.handle_event(InputEvent::ToggleOpen);
         assert!(ctrl.ui.menu.is_open());
         assert_eq!(ctrl.ui.hud.top_left, "");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.17.1");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.19.0");
 
         // Navigate to Settings -> Preview HUD -> turn On.
         ctrl.handle_event(InputEvent::Right); // Host
@@ -2914,7 +2922,7 @@ mod tests {
         ctrl.handle_event(InputEvent::Select);
         assert!(ctrl.preview_hud);
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.17.1");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.19.0");
 
         // Close menu -> Preview HUD stays visible with both corners.
         let fx = ctrl.handle_event(InputEvent::ToggleOpen);
@@ -2922,7 +2930,7 @@ mod tests {
         assert!(!ctrl.ui.menu.is_open());
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.17.1");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.19.0");
 
         // Verify layout renders the em-dash and middle dot without falling back to '?'; with the
         // menu closed the only shapes are the status pill's shadow, fill and outline (0.15.0).
@@ -3025,7 +3033,7 @@ mod tests {
         // Live HUD is always shown while connected, even when menu is closed.
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "46 ms · 3/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.17.1");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.19.0");
 
         // With presence notice active.
         ctrl.sync_session(&connected_snap, &host_snap, Some("Alex joined"));
@@ -3204,7 +3212,7 @@ mod tests {
                 .find(|i| i.id == id)
                 .and_then(MenuItem::right_text)
         };
-        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.17.1"));
+        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.19.0"));
         // Technical rows (load path, hook owner, position) are not shown to players any more.
         for gone in ["about_load_path", "about_menu_detected", "about_hub_owner", "about_player_pos"] {
             assert!(val(gone).is_none(), "{gone} still on the About page");
@@ -3361,12 +3369,12 @@ mod tests {
             ],
         };
         ctrl.sync_session(&connected, &HostStatusSnapshot::idle(true), None);
+        // A guest: Host Rules is hidden (it changes nothing on someone else's server, 0.19.0).
         assert_eq!(
             root_ids(&ctrl),
             vec![
                 "server_browser",
                 "host",
-                "host_settings",
                 "join",
                 "friends",
                 "players",

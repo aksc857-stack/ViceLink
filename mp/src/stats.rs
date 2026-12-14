@@ -64,11 +64,31 @@ pub fn render(s: &Stats) -> String {
 /// The profile body: `{"stats": {...}, "character": {...}}`. One body, because `PUT /v1/profile`
 /// replaces the whole profile (0.13.0: the character rides along so it follows the account).
 pub fn profile_json(s: &Stats) -> String {
-    serde_json::json!({ "stats": {
+    let mut v = serde_json::json!({ "stats": {
         "kills": s.kills, "deaths": s.deaths,
         "duel_wins": s.duel_wins, "duel_losses": s.duel_losses, "duel_draws": s.duel_draws,
-    }, "character": crate::profile::current().to_json() })
-    .to_string()
+    }, "character": crate::profile::current().to_json() });
+    // 0.19.0: saved weapons and cars too, in what is left of the online limit.
+    let left = profile_limit().saturating_sub(v.to_string().len() + 16);
+    v["tools"] = crate::free_tools::to_json(left);
+    v.to_string()
+}
+
+/// The list service's limit for one profile (`maxProfileBytes` in `cloud/src/index.js`, 0.19.0).
+pub const PROFILE_MAX_BYTES: usize = 20 * 1024;
+/// The limit before 0.19.0, used when the list service refuses a bigger profile.
+pub const OLD_PROFILE_MAX_BYTES: usize = 4 * 1024;
+static PROFILE_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(PROFILE_MAX_BYTES);
+
+fn profile_limit() -> usize {
+    PROFILE_LIMIT.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// The list service refused the profile as too big (an older one, 4 KB): send fewer cars,
+/// at once. `true` when the limit was lowered now.
+pub fn profile_too_big(error: &str) -> bool {
+    let old = error.contains("at most") || error.contains("too large");
+    old && PROFILE_LIMIT.swap(OLD_PROFILE_MAX_BYTES, std::sync::atomic::Ordering::AcqRel) != OLD_PROFILE_MAX_BYTES
 }
 
 /// Stats from the online profile's `stats` object (missing fields = 0).
@@ -220,6 +240,8 @@ mod tests {
         let body: serde_json::Value = serde_json::from_str(&profile_json(&s)).unwrap();
         assert_eq!(body["stats"].to_string(), r#"{"deaths":7,"duel_draws":2,"duel_losses":1,"duel_wins":3,"kills":12}"#);
         assert!(body["character"].is_object(), "the character rides along (0.13.0)");
+        assert!(body["tools"]["changed_ms"].is_u64(), "saved weapons and cars ride along (0.19.0)");
+        assert!(profile_json(&s).len() <= PROFILE_MAX_BYTES);
         let t = Instant::now();
         with(|st| *st = State::default());
         assert!(upload_due(t).is_none(), "nothing changed");

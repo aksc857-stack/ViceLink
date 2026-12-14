@@ -401,8 +401,12 @@ mod ev_tag {
     pub const ZONE_STATE: u8 = 19;
     pub const LOADOUT: u8 = 20;
     pub const WEAPON_MODS: u8 = 21;
+    pub const NPC_LOOKS: u8 = 22;
+    pub const ENTITY_HIT: u8 = 23;
+    pub const NPC_HIT_PLAYER: u8 = 24;
+    pub const VEHICLE_RELEASE: u8 = 25;
     /// Highest known tag; anything above decodes as [`super::EventPayload::Unknown`].
-    pub const LAST_KNOWN: u8 = WEAPON_MODS;
+    pub const LAST_KNOWN: u8 = VEHICLE_RELEASE;
 }
 
 /// Largest health damage one [`EventPayload::PlayerHit`] may carry.
@@ -457,6 +461,16 @@ pub enum EventPayload {
     /// The attachments (weapon modifier keys, at most [`MAX_WEAPON_MODS`]) on the sender's
     /// `weapon` (0.14.0, only to [`crate::caps::ECONOMY`] clients), so copies show them too.
     WeaponMods { weapon: u32, keys: Vec<u32> },
+    /// Zone owner -> server -> followers (0.18.0): the clothes of shared person `net_id`.
+    NpcLooks { net_id: u32, looks: PedLooksState },
+    /// Follower -> server -> owner (0.18.0): the sender hurt the copy of shared person `net_id`
+    /// (or shared vehicle `net_id` when `vehicle`) by `damage`; the owner applies it to the real one.
+    EntityHit { vehicle: bool, net_id: u32, damage: u16, weapon_hash: u32 },
+    /// Zone owner -> server -> victim (0.18.0): a person in the owner's game hurt `victim_id`'s
+    /// copy by `damage`; the victim applies it to its own ped.
+    NpcHitPlayer { victim_id: u16, damage: u16, weapon_hash: u32 },
+    /// Owner -> server -> others (0.18.0): shared vehicle `net_id` is gone; remove its copy now.
+    VehicleRelease { net_id: u32 },
     /// Unrecognized future event tag preserved opaquely so older clients ignore it without
     /// breaking the reliable channel and servers can relay it unchanged.
     Unknown { tag: u8, data: Vec<u8> },
@@ -482,6 +496,10 @@ impl EventPayload {
             Self::ZoneState { .. } => 3,
             Self::Loadout { weapons } => 1 + 4 * weapons.len(),
             Self::WeaponMods { keys, .. } => 5 + 4 * keys.len(),
+            Self::NpcLooks { looks, .. } => 4 + looks.payload_size(),
+            Self::EntityHit { .. } => 11,
+            Self::NpcHitPlayer { .. } => 8,
+            Self::VehicleRelease { .. } => 4,
             Self::Unknown { data, .. } => data.len(),
         }
     }
@@ -589,6 +607,31 @@ impl EventPayload {
                 }
                 w.u8(ev_tag::ZONE_STATE).u16(*owner_id).u8(*followers);
             }
+            Self::NpcLooks { net_id, looks } => {
+                if *net_id == 0 {
+                    return Err(EncodeError::InvalidValue("npc looks net_id cannot be 0"));
+                }
+                w.u8(ev_tag::NPC_LOOKS).u32(*net_id);
+                looks.write(w)?;
+            }
+            Self::EntityHit { vehicle, net_id, damage, weapon_hash } => {
+                if *net_id == 0 || *damage == 0 || *damage > MAX_HIT_DAMAGE {
+                    return Err(EncodeError::InvalidValue("invalid entity hit event"));
+                }
+                w.u8(ev_tag::ENTITY_HIT).u8(u8::from(*vehicle)).u32(*net_id).u16(*damage).u32(*weapon_hash);
+            }
+            Self::NpcHitPlayer { victim_id, damage, weapon_hash } => {
+                if *victim_id == 0 || *damage == 0 || *damage > MAX_HIT_DAMAGE {
+                    return Err(EncodeError::InvalidValue("invalid npc hit event"));
+                }
+                w.u8(ev_tag::NPC_HIT_PLAYER).u16(*victim_id).u16(*damage).u32(*weapon_hash);
+            }
+            Self::VehicleRelease { net_id } => {
+                if *net_id == 0 {
+                    return Err(EncodeError::InvalidValue("vehicle release net_id cannot be 0"));
+                }
+                w.u8(ev_tag::VEHICLE_RELEASE).u32(*net_id);
+            }
             Self::Loadout { weapons } => {
                 if weapons.len() > MAX_LOADOUT_WEAPONS || weapons.contains(&0) {
                     return Err(EncodeError::InvalidValue("invalid loadout event"));
@@ -692,6 +735,34 @@ impl EventPayload {
                     return Err(DecodeError::Malformed("zone owner id cannot be 0"));
                 }
                 Self::ZoneState { owner_id, followers }
+            }
+            ev_tag::NPC_LOOKS => {
+                let net_id = r.u32()?;
+                if net_id == 0 {
+                    return Err(DecodeError::Malformed("npc looks net_id cannot be 0"));
+                }
+                Self::NpcLooks { net_id, looks: PedLooksState::read(r)? }
+            }
+            ev_tag::ENTITY_HIT => {
+                let (vehicle, net_id, damage, weapon_hash) = (r.u8()? != 0, r.u32()?, r.u16()?, r.u32()?);
+                if net_id == 0 || damage == 0 || damage > MAX_HIT_DAMAGE {
+                    return Err(DecodeError::Malformed("invalid entity hit event"));
+                }
+                Self::EntityHit { vehicle, net_id, damage, weapon_hash }
+            }
+            ev_tag::NPC_HIT_PLAYER => {
+                let (victim_id, damage, weapon_hash) = (r.u16()?, r.u16()?, r.u32()?);
+                if victim_id == 0 || damage == 0 || damage > MAX_HIT_DAMAGE {
+                    return Err(DecodeError::Malformed("invalid npc hit event"));
+                }
+                Self::NpcHitPlayer { victim_id, damage, weapon_hash }
+            }
+            ev_tag::VEHICLE_RELEASE => {
+                let net_id = r.u32()?;
+                if net_id == 0 {
+                    return Err(DecodeError::Malformed("vehicle release net_id cannot be 0"));
+                }
+                Self::VehicleRelease { net_id }
             }
             ev_tag::LOADOUT => {
                 let n = usize::from(r.u8()?);

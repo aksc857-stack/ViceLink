@@ -24,6 +24,9 @@
 //!   driver's station and track in sync.
 
 pub mod radio;
+mod car_hits;
+mod garage;
+mod world_cars;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
@@ -94,7 +97,8 @@ const COPY_DESTROY_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const COPY_STABLE_DURATION: Duration = Duration::from_secs(10);
 
 /// Maximum cached local entity -> net_id bindings remembered across brief exit/re-entry.
-const MAX_LOCAL_ENTITY_CACHE: usize = 32;
+// 0.18.0: shared street cars (up to 16) live here too.
+const MAX_LOCAL_ENTITY_CACHE: usize = 64;
 
 /// Minimum interval between repeated lights/doors diagnostic log lines for the same car
 /// (at most 1 line per second per car; the very first lights/doors event is always logged).
@@ -220,11 +224,12 @@ pub struct VehicleSyncCounters {
 // ---------------------------------------------------------------------------
 
 /// Allocates the next stable local vehicle net ID: `(local_player_id << 16) | counter`.
-/// Counter wraps strictly within `1..=65535` so the low 16 bits are never `0`.
+/// Counter wraps strictly within `1..=0x7FFF`: the low 16 bits are never `0`, and bit 15 stays
+/// clear for shared street cars ([`vicelink_mp_proto::WORLD_CAR_BIT`]).
 #[inline]
 pub fn alloc_local_net_id(local_player_id: u16, counter: &mut u16) -> u32 {
-    let c = if *counter == 0 { 1 } else { *counter };
-    *counter = c.wrapping_add(1).max(1);
+    let c = if *counter == 0 || *counter > 0x7FFF { 1 } else { *counter };
+    *counter = if c >= 0x7FFF { 1 } else { c + 1 };
     (u32::from(local_player_id) << 16) | u32::from(c)
 }
 
@@ -1630,7 +1635,7 @@ const RVA_SET_ENTITY_PROOFS_H: u64 = 0x03C1_4AC0;
 fn set_copy_vehicle_proofs(gt: &GameThread, base: u64, rvas: &RvaTable, h: ScriptHandle, on: bool) -> bool {
     use vicelink_game::natives::{self, Arg};
     let f = rvas.get("native.set_entity_proofs").unwrap_or(RVA_SET_ENTITY_PROOFS_H);
-    natives::call(gt, base, f, &[Arg::Handle(h), Arg::I32(if on { 0xFF } else { 0 }), Arg::Bool(false)]).is_some()
+    natives::call(gt, base, f, &[Arg::Handle(h), Arg::I32(if on { car_hits::COPY_PROOF_MASK } else { 0 }), Arg::Bool(false)]).is_some()
 }
 
 
@@ -1776,6 +1781,10 @@ pub struct VehiclesModule {
     last_diag_log_at: Option<Instant>,
     last_diag_snapshot: VehicleSyncCounters,
     last_rtt_ms: u32,
+    /// Street cars we share as a zone owner (0.18.0).
+    world_cars: world_cars::WorldCars,
+    garage: garage::Garage,
+    car_hits: car_hits::CarHits,
 }
 
 impl VehiclesModule {
@@ -1825,6 +1834,9 @@ impl VehiclesModule {
             last_diag_log_at: None,
             last_diag_snapshot: VehicleSyncCounters::default(),
             last_rtt_ms: 0,
+            world_cars: world_cars::WorldCars::default(),
+            garage: garage::Garage::default(),
+            car_hits: car_hits::CarHits::default(),
         }
     }
 
@@ -3344,6 +3356,10 @@ impl VehiclesModule {
                     path,
                     ..
                 } => {
+                    if self.garage_spawned(tag, entity) {
+                        self.log_info(logger, format!("[free_tools] spawned our car {model:#x} entity={entity:#x} via {path:?}"));
+                        continue;
+                    }
                     let net_id = tag as u32;
                     let ent_id = if rvas.ped_entity_id != 0 {
                         let veh_slab = self.pools.vehicles.as_ref().map(|p| &p.slab);
@@ -3385,6 +3401,11 @@ impl VehiclesModule {
                 SpawnCompletion::RetryingOnCheatFallback { tag, model, reason } => {
                     let net_id = tag as u32;
                     self.record_spawn_refusal(net_id, model, reason, None, logger);
+                }
+                SpawnCompletion::Failed {
+                    tag, model, reason, ..
+                } if tag == garage::PERSONAL_TAG => {
+                    self.log_info(logger, format!("[free_tools] our car {model:#x} failed: {reason:?}"));
                 }
                 SpawnCompletion::Failed {
                     tag, model, reason, ..
@@ -3445,7 +3466,7 @@ impl VehiclesModule {
                     rv.proofed_entity = entity;
                     rv.wrecked_entity = 0;
                     if let Some(log) = ctx.logger.or(self.logger.as_ref()) {
-                        log.info(format!("[sync_vehicles] copy net_id={net_id:#x} is damage-proof here: only its owner's game damages it"));
+                        log.info(format!("[sync_vehicles] copy net_id={net_id:#x} proofs set (bullets open): our hits go to its owner, its health stays the owner's"));
                     }
                 }
                 // A real wreck on the owner's side: wrecked AND a dead engine. `IS_VEHICLE_WRECKED`
@@ -4341,6 +4362,9 @@ impl SyncModule for VehiclesModule {
         self.radio_enabled =
             info.negotiated_caps == 0 || (info.negotiated_caps & caps::VEHICLE_RADIO) != 0;
         self.looks_enabled = (info.negotiated_caps & caps::VEHICLE_LOOKS) != 0;
+        let both = caps::NPC_SYNC | caps::NPC_FULL;
+        self.world_cars.reset();
+        self.world_cars.granted = info.negotiated_caps & both == both;
         self.session_epoch = Instant::now();
         self.next_counter = 1;
         self.local_entity_ids.clear();
@@ -4386,6 +4410,8 @@ impl SyncModule for VehiclesModule {
     }
 
     fn on_session_end(&mut self, reason: &str) {
+        self.world_cars.reset();
+        world::with_world(|w| w.shared_vehicle_seats.clear());
         // Queue all live remote copies for release.
         let remotes = core::mem::take(&mut self.remotes);
         for (_, rv) in remotes {
@@ -4482,6 +4508,25 @@ impl SyncModule for VehiclesModule {
                 if let EventPayload::VehicleLooks(ref vlooks) = ev.payload {
                     let _ = self.on_vehicle_looks_at(ev.sender_id, vlooks.clone());
                 }
+                // Another player shot our car's copy: the server sends it only to the owner (us).
+                if let EventPayload::EntityHit { vehicle: true, net_id, damage, .. } = ev.payload {
+                    self.queue_car_hit(net_id, damage);
+                }
+                // A zone owner stopped sharing a street car: its copy goes now, not after 10 s.
+                // Kept while we sit in it (the 10 s timeout then applies as before).
+                let local = self.last_local_vehicle_entity;
+                if let EventPayload::VehicleRelease { net_id } = ev.payload
+                    && self.remotes.get(&net_id).is_some_and(|r| {
+                        r.owner_id == ev.sender_id && (local == 0 || r.lifecycle.live_entity() != local)
+                    })
+                {
+                    if let Some(rv) = self.remotes.remove(&net_id) {
+                        self.queue_remote_release(&rv);
+                    }
+                    world::with_world(|w| {
+                        w.vehicle_copies.remove(&net_id);
+                    });
+                }
             }
             _ => {}
         }
@@ -4561,6 +4606,14 @@ impl SyncModule for VehiclesModule {
                 Some((gt, ctx.title_base, ctx.rvas, veh_slab.as_ref())),
                 ctx.logger,
             );
+
+            // Free tools: spawn, save, repair and tune our car (0.19.0).
+            self.step_garage_game(gt, ctx.title_base, ctx.rvas, &local_input, ctx.now, ctx.logger);
+            // Bullets on car copies hurt the owner's real car (0.19.0).
+            self.step_car_hits_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, local_input.local_ped, local_input.vehicle_entity, ctx.now, ctx.logger);
+
+            // Zone owner: share the street cars around us (0.18.0).
+            self.step_world_cars_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, local_input.vehicle_entity, ctx.now, ctx.logger);
 
             // Drive remote copies, apply radio, and process P2 despawns + 1 spawn/frame.
             self.step_remote_copies_game(

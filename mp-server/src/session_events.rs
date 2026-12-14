@@ -93,6 +93,8 @@ pub enum SessionEvent {
     /// Attachment keys past the first [`MAX_LINE_KEYS`] of the `GiveWeapon` / `DropSpawn` line
     /// that follows (`caps::ECONOMY_KEYS`); the receiver appends them to that line's keys.
     MoreKeys { keys: Vec<u32> },
+    /// Free tools (weapons, cars, waypoint teleport) are allowed on this server (0.19.0).
+    FreeTools { on: bool },
     /// The server restarts for an update in `secs` seconds, for `reason` (`0`: cancelled).
     UpdateNotice { secs: u32, reason: String },
 }
@@ -242,6 +244,10 @@ pub fn encode_teleport_ask(from: u16) -> EventPayload {
 }
 
 /// At most [`MAX_SPAWN_POINTS`] points, 0.1 m / 1 degree precision.
+pub fn encode_free_tools(on: bool) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}FT:{}", u8::from(on)) }
+}
+
 pub fn encode_spawn_points(points: &[([f32; 3], f32)]) -> EventPayload {
     let body: Vec<String> = points
         .iter()
@@ -543,6 +549,7 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
             let (id, taker) = body.split_once(':')?;
             Some(SessionEvent::DropGone { id: id.parse().ok()?, taker: taker.parse().ok()? })
         }
+        "FT" => Some(SessionEvent::FreeTools { on: body == "1" }),
         "CR" => Some(SessionEvent::CoopRelease { scene: body.parse().ok()? }),
         "CK" => Some(SessionEvent::CoopSkip { scene: body.parse().ok()? }),
         "CH" => Some(SessionEvent::CoopChoice { control: u32::from_str_radix(body, 16).ok()? }),
@@ -610,6 +617,13 @@ mod tests {
 
     fn server_ev(payload: EventPayload) -> ReliableEvent {
         ReliableEvent { event_seq: 0, sender_id: 0, payload }
+    }
+
+    #[test]
+    fn free_tools_flag_round_trips() {
+        for on in [true, false] {
+            assert_eq!(decode_session_event(&server_ev(encode_free_tools(on))), Some(SessionEvent::FreeTools { on }));
+        }
     }
 
     #[test]

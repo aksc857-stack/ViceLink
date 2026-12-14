@@ -564,7 +564,37 @@ fn read_local_player_inner(
         }
         return None;
     }
+    // 5. (early) Vehicle occupancy: the local player's current vehicle global.
+    let vehicle_ptr = if ctx.rvas.current_vehicle != 0 {
+        ctx.base
+            .checked_add(ctx.rvas.current_vehicle)
+            .and_then(|a| veh_read::<u64>(a as usize))
+            .filter(|&v| (v as usize) >= USER_MIN_ADDR)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    read_ped_core(gt, ctx, ped, vehicle_ptr, true, cache)
+}
 
+/// Reads any ped's full state (0.18.0, shared people): the same reads as the local player, with
+/// the vehicle it sits in given by the caller (`0` = on foot) and the game's own `_IS_PED_AIMING`
+/// for aiming. `aim_target` and `shots` stay empty: the caller fills them.
+pub fn read_ped_state(gt: &GameThread, ctx: &PedContext<'_>, ped: u64, vehicle_ptr: u64) -> Option<LocalPedState> {
+    if ctx.base == 0 || (ped as usize) < USER_MIN_ADDR {
+        return None;
+    }
+    read_ped_core(gt, ctx, ped, vehicle_ptr, false, None)
+}
+
+fn read_ped_core(
+    gt: &GameThread,
+    ctx: &PedContext<'_>,
+    ped: u64,
+    vehicle_ptr: u64,
+    local: bool,
+    mut cache: Option<&mut LocalPlayerReader>,
+) -> Option<LocalPedState> {
     // 1. Transform (position & heading): Tier 1 PoolSlab (~3 ns) or Tier 2 VEH.
     let transform = match ctx.ped_slab {
         Some(slab) => read_matrix_in_slab(slab, ped as usize, ctx.rvas)
@@ -598,16 +628,7 @@ fn read_local_player_inner(
         .and_then(|h| read_velocity_with_handle(gt, ctx.base, ctx.rvas, h))
         .unwrap_or([0.0; 3]);
 
-    // 5. Vehicle occupancy + normalized seat (driver_seat -> 0 per S4 A.4 Rank 4).
-    let vehicle_ptr = if ctx.rvas.current_vehicle != 0 {
-        ctx.base
-            .checked_add(ctx.rvas.current_vehicle)
-            .and_then(|a| veh_read::<u64>(a as usize))
-            .filter(|&v| (v as usize) >= USER_MIN_ADDR)
-            .unwrap_or(0)
-    } else {
-        0
-    };
+    // 5. Normalized seat (driver_seat -> 0 per S4 A.4 Rank 4).
     let on_foot = vehicle_ptr == 0;
     let seat = if on_foot {
         0
@@ -769,8 +790,14 @@ fn read_local_player_inner(
 
     // 8f. Aiming (`PLAYER::IS_PLAYER_FREE_AIMING(0)` + `get_player_comp` lock-on bit).
     // In a car the flag is the game's own drive-by query, so the copy can lean out (0.11.0).
-    let aiming_now = if on_foot {
+    let aiming_now = if on_foot && local {
         is_local_player_aiming(gt, ctx, ent_id)
+    } else if on_foot {
+        // PED::_IS_PED_AIMING(ped) (0x04BCFC60): one handle, returns bool.
+        handle.is_some_and(|h| {
+            crate::natives::call(gt, ctx.base, ctx.rvas.get("native.is_ped_aiming").unwrap_or(0x04BC_FC60), &[crate::natives::Arg::Handle(h)])
+                .is_some_and(crate::natives::ret_bool)
+        })
     } else {
         handle.is_some_and(|h| {
             crate::natives::call(

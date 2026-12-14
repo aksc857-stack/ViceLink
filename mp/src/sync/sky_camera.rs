@@ -39,6 +39,41 @@ pub static SKY_SWEEP: AtomicBool = AtomicBool::new(false);
 /// Entities Empty World removed during the sweep (the sky camera waits until it stops rising).
 pub static SKY_SWEEP_REMOVED: AtomicU32 = AtomicU32::new(0);
 
+/// A far jump goes through the sky (0.19.0): up here, moved at the top while the camera is high,
+/// down once the new place has loaded. Nearer than this it is a plain teleport.
+pub const SKY_TRAVEL_M: f32 = 300.0;
+/// Longest wait at the top for the ground under a waypoint before landing at a safe height.
+pub const GROUND_WAIT: Duration = Duration::from_secs(6);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Travel {
+    pub pos: [f32; 3],
+    pub to: String,
+    /// The target height is unknown (a map waypoint): find the ground first.
+    pub need_ground: bool,
+}
+
+static TRAVEL: std::sync::Mutex<Option<Travel>> = std::sync::Mutex::new(None);
+
+/// A teleport (server-granted, or to our waypoint): through the sky when it is far.
+/// Our map waypoint, if one is set (`IS_WAYPOINT_ACTIVE` / `_GET_WAYPOINT_COORDS`).
+pub fn read_waypoint(ctx: &TickCtx<'_>, gt: &GameThread) -> Option<[f32; 3]> {
+    let call = |key: &str, f: u64| natives::call(gt, ctx.title_base, ctx.rvas.get(key).unwrap_or(f), &[]);
+    if !call("native.is_waypoint_active", switch_rva::IS_WAYPOINT_ACTIVE).is_some_and(natives::ret_bool) {
+        return None;
+    }
+    let p = natives::ret_vec3(call("native.get_waypoint_coords", switch_rva::GET_WAYPOINT_COORDS)?);
+    (p.iter().all(|v| v.is_finite()) && (p[0] != 0.0 || p[1] != 0.0)).then_some(p)
+}
+
+pub fn request_travel(pos: [f32; 3], to: String, need_ground: bool) {
+    *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Travel { pos, to, need_ground });
+}
+
+fn take_travel() -> Option<Travel> {
+    TRAVEL.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 /// Handler RVAs (1.0.2.1, read in the exe; overridable as `native.<name>` in `rvas.json`).
 pub mod switch_rva {
     pub const START_PLAYER_MULTI_SWITCH: u64 = 0x0446_2EE0;
@@ -48,6 +83,14 @@ pub mod switch_rva {
     pub const CLEAR_HALT_AFTER_MULTI_SWITCH_LOAD: u64 = 0x0445_CB30;
     pub const STOP_PLAYER_SWITCH: u64 = 0x0446_4E70;
     pub const GET_PLAYER_SWITCH_STATE: u64 = 0x0445_E820;
+    /// Travel (0.19.0). Signatures read in the exe: ground `(Vec3, f32*, Vec3a16*) -> bool`,
+    /// waypoint `() -> bool` / `() -> Vec3`, collision `(Vec3)`, focus `(Vec3 pos, Vec3 vel)`.
+    pub const GET_GROUND_Z_AND_NORMAL: u64 = 0x03E8_5910;
+    pub const IS_WAYPOINT_ACTIVE: u64 = 0x044C_0DE0;
+    pub const GET_WAYPOINT_COORDS: u64 = 0x044B_E440;
+    pub const REQUEST_COLLISION_AT_COORD: u64 = 0x0446_9E80;
+    pub const SET_FOCUS_POS_AND_VEL: u64 = 0x0446_A220;
+    pub const CLEAR_FOCUS: u64 = 0x0445_C750;
 }
 
 /// Script flag: hold at the top (internal halt bit 1).
@@ -117,6 +160,8 @@ pub struct Obs {
     pub character_busy: bool,
     /// The switch is the one at Leave: hold [`LEAVE_HOLD`] instead of [`MIN_SWEEP`].
     pub leaving: bool,
+    /// A travel is still being moved or held at its target: stay at the top.
+    pub travel_busy: bool,
 }
 
 /// What to do this frame.
@@ -162,7 +207,7 @@ pub fn step(phase: Phase, now: Instant, o: Obs) -> (Phase, Option<Cmd>, Option<S
             let quiet_since = if o.removed != last_removed { now } else { quiet_since };
             let held = now.saturating_duration_since(since);
             let min = if o.leaving { LEAVE_HOLD } else { MIN_SWEEP };
-            let done = held >= min && now.saturating_duration_since(quiet_since) >= QUIET && !o.character_busy;
+            let done = held >= min && now.saturating_duration_since(quiet_since) >= QUIET && !o.character_busy && !o.travel_busy;
             if done || held >= MAX_SWEEP || !o.in_progress {
                 let why = if done {
                     if o.leaving { "story world back, character ready" } else { "clear finished, character ready" }
@@ -205,11 +250,21 @@ pub struct SkyCameraModule {
     last_state: i32,
     /// The current switch is the one at Leave.
     leaving: bool,
+    /// This session clears the world at the top (Empty World); Co-op keeps it.
+    sweep: bool,
+    /// The session is Co-op (the sky at Join and Leave without any clearing).
+    coop: bool,
+    /// The far jump this sky carries, until it is handed to the teleport at the top.
+    travel: Option<Travel>,
+    /// When the travel reached the top (ground search time limit).
+    travel_top: Option<Instant>,
+    /// A travel set the streaming focus: cleared when the sky is down.
+    focus_set: bool,
 }
 
 impl SkyCameraModule {
     pub fn new(logger: Option<LogHandle>) -> Self {
-        Self { logger, phase: Phase::Idle, last_state: i32::MIN, leaving: false }
+        Self { logger, phase: Phase::Idle, last_state: i32::MIN, leaving: false, sweep: true, coop: false, travel: None, travel_top: None, focus_set: false }
     }
 
     fn log(&self, ctx: &TickCtx<'_>, msg: String) {
@@ -234,6 +289,7 @@ impl SkyCameraModule {
             removed: SKY_SWEEP_REMOVED.load(Ordering::Acquire),
             character_busy: crate::sync::character::CHARACTER_PENDING.load(Ordering::Acquire),
             leaving: false,
+            travel_busy: false,
         }
     }
 
@@ -253,6 +309,85 @@ impl SkyCameraModule {
         (p.iter().all(|v| v.is_finite()) && heading.is_finite()).then_some((p, heading))
     }
 
+    /// Free tools: our map waypoint, through the sky.
+    fn waypoint(ctx: &TickCtx<'_>, gt: &GameThread) {
+        use crate::toasts::{ToastKind, push};
+        if !Self::flag(ctx, gt, "native.is_waypoint_active", switch_rva::IS_WAYPOINT_ACTIVE) {
+            push(ToastKind::Warn, "Set a waypoint on the map first", ctx.now);
+            return;
+        }
+        let Some(p) = Self::n(ctx, gt, "native.get_waypoint_coords", switch_rva::GET_WAYPOINT_COORDS, &[]).map(natives::ret_vec3) else { return };
+        if !p.iter().all(|v| v.is_finite()) || (p[0] == 0.0 && p[1] == 0.0) {
+            push(ToastKind::Warn, "Set a waypoint on the map first", ctx.now);
+            return;
+        }
+        request_travel(p, "your waypoint".into(), true);
+    }
+
+    /// A jump: through the sky when far (or when the ground must be found), else the plain way.
+    fn begin_travel(&mut self, ctx: &TickCtx<'_>, gt: &GameThread, t: Travel) {
+        let here = Self::player_place(ctx, gt).map(|p| p.0);
+        let passenger = crate::sync::world::with_world(|w| w.local_vehicle.is_some_and(|(_, s)| s != 0));
+        let far = here.is_none_or(|h| ((h[0] - t.pos[0]).powi(2) + (h[1] - t.pos[1]).powi(2)).sqrt() >= SKY_TRAVEL_M);
+        let switching = Self::flag(ctx, gt, "native.is_player_switch_in_progress", rva::IS_PLAYER_SWITCH_IN_PROGRESS);
+        // A duel gather lands right before the 3-2-1: no sky, it would still be up at FIGHT.
+        let duel = crate::duel::opponent().is_some();
+        if passenger || switching || duel || (!far && !t.need_ground) {
+            if t.need_ground {
+                let why = if passenger { "You're a passenger: the driver can teleport the vehicle" } else { "Can't teleport right now" };
+                crate::toasts::push(crate::toasts::ToastKind::Warn, why, ctx.now);
+            } else {
+                crate::sync::character::request_teleport(t.pos, t.to);
+            }
+            return;
+        }
+        self.log(ctx, format!("[sky] travel to {} at ({:.0}, {:.0}, {:.0}): up first", t.to, t.pos[0], t.pos[1], t.pos[2]));
+        self.travel = Some(t);
+        self.travel_top = None;
+        self.leaving = false;
+        self.phase = Phase::Pending;
+    }
+
+    /// At the top: load the target area, find its ground if needed, then jump there.
+    fn travel_at_top(&mut self, ctx: &TickCtx<'_>, gt: &GameThread) {
+        let Some(t) = self.travel.clone() else { return };
+        let top = *self.travel_top.get_or_insert(ctx.now);
+        if !self.focus_set {
+            let _ = Self::n(ctx, gt, "native.set_focus_pos_and_vel", switch_rva::SET_FOCUS_POS_AND_VEL, &[Arg::Vec3(t.pos), Arg::Vec3([0.0; 3])]);
+            self.focus_set = true;
+        }
+        let mut land = t.pos;
+        if t.need_ground {
+            #[repr(C, align(16))]
+            struct V4([f32; 4]);
+            let probe = [t.pos[0], t.pos[1], 1000.0];
+            let _ = Self::n(ctx, gt, "native.request_collision_at_coord", switch_rva::REQUEST_COLLISION_AT_COORD, &[Arg::Vec3(probe)]);
+            let mut gz = 0.0f32;
+            let mut normal = V4([0.0; 4]);
+            let hit = Self::n(
+                ctx,
+                gt,
+                "native.get_ground_z_and_normal_for_3d_coord",
+                switch_rva::GET_GROUND_Z_AND_NORMAL,
+                &[Arg::Vec3(probe), Arg::U64(&raw mut gz as u64), Arg::U64(&raw mut normal as u64)],
+            )
+            .is_some_and(natives::ret_bool);
+            if hit && gz.is_finite() && gz > -150.0 {
+                land[2] = gz + 0.6;
+            } else if ctx.now.saturating_duration_since(top) < GROUND_WAIT {
+                return;
+            } else {
+                self.log(ctx, format!("[sky] travel to {}: no ground found in {GROUND_WAIT:?}; staying here", t.to));
+                crate::toasts::push(crate::toasts::ToastKind::Warn, "That place did not load: try again", ctx.now);
+                self.travel = None;
+                return;
+            }
+        }
+        self.log(ctx, format!("[sky] travel: at the top, jumping to ({:.1}, {:.1}, {:.1})", land[0], land[1], land[2]));
+        crate::sync::character::request_teleport(land, t.to);
+        self.travel = None;
+    }
+
     /// Runs `cmd`; `false` only when Start found no player yet (tried again next frame).
     fn run(&mut self, ctx: &TickCtx<'_>, gt: &GameThread, cmd: Cmd) -> bool {
         match cmd {
@@ -262,14 +397,17 @@ impl SkyCameraModule {
                     return false;
                 };
                 SKY_SWEEP_REMOVED.store(0, Ordering::Release);
-                let params = SwitchParams::here(pos, heading);
+                let mut params = SwitchParams::here(pos, heading);
+                if let Some(t) = &self.travel {
+                    params.to = [t.pos[0], t.pos[1], t.pos[2], 0.0];
+                }
                 // The handler copies the block during the call; it is not kept.
                 let ptr = &params as *const SwitchParams as u64;
                 let ok = Self::n(ctx, gt, "native.start_player_multi_switch", switch_rva::START_PLAYER_MULTI_SWITCH, &[Arg::U64(ptr)]).is_some();
                 let when = if self.leaving { "leave: " } else { "" };
                 self.log(ctx, format!("[sky] {when}start at ({:.1}, {:.1}, {:.1}) heading {heading:.0} deg: called={ok}", pos[0], pos[1], pos[2]));
             }
-            Cmd::SweepOn => SKY_SWEEP.store(true, Ordering::Release),
+            Cmd::SweepOn => SKY_SWEEP.store(self.sweep && self.travel.is_none() && self.travel_top.is_none(), Ordering::Release),
             Cmd::GoDown => {
                 SKY_SWEEP.store(false, Ordering::Release);
                 let _ = Self::n(ctx, gt, "native.clear_halt_switch_to_multi_secondpart", switch_rva::CLEAR_HALT_SWITCH_TO_MULTI_SECONDPART, &[]);
@@ -314,9 +452,12 @@ impl SyncModule for SkyCameraModule {
             }
             // Already coming down: it lands by itself; this session clears the normal way.
             p @ (Phase::Loading { .. } | Phase::Descending { .. }) if was_leaving => p,
-            _ if crate::config::live_empty_world() => Phase::Pending,
-            _ => Phase::Idle,
+            // 0.19.0: every Join gets the sky (Co-op and full worlds too: it hides the jump in).
+            _ => Phase::Pending,
         };
+        // Co-op keeps the story world: the sky only hides the jump in and loads the area.
+        self.coop = crate::coop::active();
+        self.sweep = crate::config::live_empty_world();
     }
 
     fn on_session_end(&mut self, reason: &str) {
@@ -333,8 +474,11 @@ impl SyncModule for SkyCameraModule {
         }
         SKY_SWEEP.store(false, Ordering::Release);
         self.phase = Phase::Idle;
-        // The ticks after the session start the Leave sky.
-        if crate::config::live_empty_world() {
+        // The ticks after the session start the Leave sky (0.19.0: always; the clearing flag
+        // stays what this session had, so a Co-op Leave clears nothing).
+        self.coop = false;
+        self.travel = None;
+        {
             self.leaving = true;
             self.last_state = i32::MIN;
             self.phase = Phase::Pending;
@@ -346,10 +490,27 @@ impl SyncModule for SkyCameraModule {
         if ctx.title_base < USER_MIN_ADDR as u64 {
             return;
         }
+        if crate::free_tools::take_waypoint() {
+            Self::waypoint(ctx, gt);
+        }
+        if self.phase == Phase::Idle
+            && let Some(t) = take_travel()
+        {
+            self.begin_travel(ctx, gt, t);
+        }
         if self.phase == Phase::Idle {
+            if std::mem::take(&mut self.focus_set) {
+                let _ = Self::n(ctx, gt, "native.clear_focus", switch_rva::CLEAR_FOCUS, &[]);
+            }
             return;
         }
-        let o = Obs { leaving: self.leaving, ..Self::observe(ctx, gt) };
+        if matches!(self.phase, Phase::AtTop { .. }) && self.travel.is_some() {
+            self.travel_at_top(ctx, gt);
+        }
+        let travel_busy = self.travel.is_some() || crate::sync::character::teleport_busy();
+        // Nothing to clear (Co-op, full world, a travel): a short hold at the top is enough.
+        let short = self.leaving || !self.sweep || self.travel_top.is_some();
+        let o = Obs { leaving: short, travel_busy, ..Self::observe(ctx, gt) };
         if let Some(s) = Self::n(ctx, gt, "native.get_player_switch_state", switch_rva::GET_PLAYER_SWITCH_STATE, &[]).map(natives::ret_i32)
             && s != self.last_state
             && self.phase != Phase::Pending
@@ -370,6 +531,13 @@ impl SyncModule for SkyCameraModule {
         if self.phase == Phase::Idle {
             SKY_SWEEP.store(false, Ordering::Release);
             self.leaving = false;
+            self.travel_top = None;
+            if let Some(t) = self.travel.take() {
+                // The sky ended before the top: jump the plain way.
+                if !t.need_ground {
+                    crate::sync::character::request_teleport(t.pos, t.to);
+                }
+            }
         }
     }
 
@@ -404,7 +572,19 @@ mod tests {
     }
 
     fn obs(in_progress: bool, at_top: bool, loaded: bool, removed: u32) -> Obs {
-        Obs { in_progress, at_top, loaded, removed, character_busy: false, leaving: false }
+        Obs { in_progress, at_top, loaded, removed, character_busy: false, leaving: false, travel_busy: false }
+    }
+
+    #[test]
+    fn a_travel_stays_at_the_top_until_the_jump_is_done() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let p = Phase::AtTop { started: t0, since: t0, last_removed: 0, quiet_since: t0 };
+        let busy = Obs { travel_busy: true, leaving: true, ..obs(true, true, false, 0) };
+        let (p, c, _) = step(p, ms(5000), busy);
+        assert_eq!(c, None, "still moving or held at the target");
+        let (_, c, _) = step(p, ms(5100), Obs { leaving: true, ..obs(true, true, false, 0) });
+        assert_eq!(c, Some(Cmd::GoDown), "jump done: come down at the new place");
     }
 
     #[test]
