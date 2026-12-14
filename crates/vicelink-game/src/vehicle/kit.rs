@@ -11,7 +11,8 @@
 //!    base (pointer at `0xAB83EC0`), sorted by the entry's key at `+0x20` when byte `+0x20` is 1
 //!    and byte `+0x21` is not 1 (binary search), otherwise searched in order;
 //! 3. a kit (byte `+0x19` == 1) has three lists (count/pointer): groups at `+0x4C`/`+0x50` (each with a slot
-//!    list at `[g+0x10]+0x10` and sub-groups at `[g+0x10]+0x28`), groups at `+0x5C`/`+0x60`,
+//!    list at `[g+0x10]+0x10` and sub-groups at `g+0x28` on the group itself, not its definition:
+//!    `0x38172e9 mov rcx, r14(g); call 0x9672d0` = `rcx+0x28`), groups at `+0x5C`/`+0x60`,
 //!    and single items at `+0x6C`/`+0x70`. A group gives its item keys (`[g+0x10]+0x20`) when its
 //!    slot list has the slot; an item counts when it is enabled (`+0x19` == 1) and its definition
 //!    (`[item+0x10]`) has the slot at `+0x0C`. Item keys are the same hashes a fitted part has
@@ -160,7 +161,7 @@ fn items_for_slot<M: KitMem>(m: &M, t: &KitTables, kit: u64, slot: u32) -> Vec<u
         if !u32_list(m, def + 0x10).contains(&slot) {
             continue;
         }
-        for sub in ptr_list(m, def + 0x28) {
+        for sub in ptr_list(m, g + 0x28) {
             let Some(sdef) = m.u64_at(sub + 0x10).filter(|&d| readable(d)) else { continue };
             if u32_list(m, sdef + 0x10).contains(&slot) {
                 group_items(m, t, sdef, slot, &mut out);
@@ -208,15 +209,12 @@ fn slots_of<M: KitMem>(m: &M, kit: u64) -> Vec<u32> {
     slots
 }
 
-/// Every slot of the car whose mod component is at `comp`, with the parts it can take (slots
-/// with no part left out). Empty when the car has no kit.
+/// Every slot the game lists for the car whose mod component is at `comp` (as
+/// `_GET_MOD_SLOTS_FOR_VEHICLE`'s worker `0x3816db0`), with the parts it can take (empty when
+/// none). Empty when the car has no kit.
 pub fn kit_parts<M: KitMem>(m: &M, t: &KitTables, comp: u64) -> BTreeMap<u32, Vec<u32>> {
     let Some(kit) = kit_of(m, t, comp) else { return BTreeMap::new() };
-    slots_of(m, kit)
-        .into_iter()
-        .map(|s| (s, items_for_slot(m, t, kit, s)))
-        .filter(|(_, items)| !items.is_empty())
-        .collect()
+    slots_of(m, kit).into_iter().map(|s| (s, items_for_slot(m, t, kit, s))).collect()
 }
 
 #[cfg(test)]
@@ -316,7 +314,9 @@ mod tests {
         item(&mut f, base, 0x2000, 0xA2, 7, true);
         item(&mut f, base, 0x3000, 0xB1, 9, true);
         item(&mut f, base, 0x4000, 0xC1, 7, false);
-        table(&mut f, t.item_table, M + 0x1000, &[0x1000, 0x2000, 0x3000, 0x4000], true);
+        item(&mut f, base, 0x5000, 0xD1, 11, true);
+        item(&mut f, base, 0x6000, 0xD2, 11, true);
+        table(&mut f, t.item_table, M + 0x1000, &[0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0x6000], true);
         // Kit 0x55 at base+0x9000.
         let kit = base + 0x9000;
         f.w32(kit + 0x20, 0x55);
@@ -328,17 +328,42 @@ mod tests {
         f.w64(g + 0x10, def);
         f.list32(def + 0x10, M + 0x3200, &[7]);
         f.list32(def + 0x20, M + 0x3300, &[0xA1, 0xC1, 0xB1, 0xA2]);
-        f.list64(kit + 0x58, M + 0x3400, &[g]);
         // List 3: the single item B1 (slot 9).
         f.list64(kit + 0x68, M + 0x3500, &[base + 0x3000]);
-        // List 1 (count at +0x4C) is empty.
-        f.w32(kit + 0x4C, 0);
+        // List 1: a group for slot 11 whose sub-groups are on the group (g+0x28), as 0x3817190
+        // reads them; a decoy list at def+0x28 must not be used.
+        let g1 = M + 0x5000;
+        let def1 = M + 0x5100;
+        f.w64(g1 + 0x10, def1);
+        f.list32(def1 + 0x10, M + 0x5200, &[11]);
+        let sub = M + 0x5300;
+        let sdef = M + 0x5400;
+        f.w64(sub + 0x10, sdef);
+        f.list32(sdef + 0x10, M + 0x5500, &[11]);
+        f.list32(sdef + 0x20, M + 0x5600, &[0xD1]);
+        f.list64(g1 + 0x28, M + 0x5700, &[sub]);
+        let decoy = M + 0x5A00;
+        let ddef = M + 0x5B00;
+        f.w64(decoy + 0x10, ddef);
+        f.list32(ddef + 0x10, M + 0x5C00, &[11]);
+        f.list32(ddef + 0x20, M + 0x5D00, &[0xD2]);
+        f.list64(def1 + 0x28, M + 0x5800, &[decoy]);
+        f.list64(kit + 0x48, M + 0x5900, &[g1]);
+        // List 2 also names slot 12, which has no part: listed, empty.
+        let g2 = M + 0x6000;
+        let def2 = M + 0x6100;
+        f.w64(g2 + 0x10, def2);
+        f.list32(def2 + 0x10, M + 0x6200, &[12]);
+        f.list64(kit + 0x58, M + 0x3400, &[g, g2]);
         let comp = M + 0x4000;
         f.w32(comp + OFF_KIT_KEY, 0x55);
 
         let parts = kit_parts(&f, &t, comp);
         assert_eq!(parts.get(&7), Some(&vec![0xA1, 0xA2]), "enabled slot-7 items in order, none twice");
         assert_eq!(parts.get(&9), Some(&vec![0xB1]));
+        assert_eq!(parts.get(&11), Some(&vec![0xD1]), "list-1 sub-groups read from g+0x28");
+        assert_eq!(parts.get(&12), Some(&vec![]), "a listed slot with no part is still listed");
+        assert_eq!(parts.keys().copied().collect::<Vec<_>>(), vec![7, 9, 11, 12]);
         assert_eq!(lookup(&f, &t, t.item_table, 0xB1), Some(base + 0x3000), "binary search on a sorted table");
         assert_eq!(lookup(&f, &t, t.item_table, 0xFF), None);
         f.w32(comp + OFF_KIT_KEY, 0x56);
