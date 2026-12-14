@@ -207,6 +207,9 @@ pub struct MpMenuController {
     board_rev: u32,
     host_copy_feedback: Option<String>,
     selected_player_id: Option<u16>,
+    /// The player the Player page was last built for: a refresh for the same player keeps the
+    /// cursor where it is (the roster refreshes every second).
+    player_action_for: Option<u16>,
     /// Chat box opened with the chat key: close the menu again once the message is sent or
     /// cancelled.
     quick_chat: bool,
@@ -261,6 +264,7 @@ impl MpMenuController {
             board_rev: 0,
             host_copy_feedback: None,
             selected_player_id: None,
+            player_action_for: None,
             quick_chat: false,
             moving: None,
             binding: None,
@@ -695,6 +699,7 @@ impl MpMenuController {
             return false;
         }
         self.selected_player_id = Some(player_id);
+        self.player_action_for = None;
         self.sync_player_action_page();
         self.ui.with_menu_mut(|m| {
             if m.page("players").is_none() || m.page("player_action").is_none() {
@@ -1147,6 +1152,7 @@ impl MpMenuController {
                         && self.can_open_player(pid)
                     {
                         self.selected_player_id = Some(pid);
+                        self.player_action_for = None;
                         self.sync_player_action_page();
                     } else {
                         self.selected_player_id = None;
@@ -1761,13 +1767,8 @@ impl MpMenuController {
             if let Some(page) = m.page_mut("players") {
                 let prev_selected_id = page.selected_item().map(|i| i.id.clone());
                 page.items = items;
-                if let Some(prev_id) = prev_selected_id
-                    && let Some(idx) = page
-                        .items
-                        .iter()
-                        .position(|i| i.id == prev_id && i.is_selectable())
-                {
-                    page.selected = idx;
+                if reselect(page, prev_selected_id.as_deref()) {
+                    // The same row stays selected.
                 } else if let Some(idx) = page.items.iter().position(|i| i.id.starts_with("player_") && i.is_selectable()) {
                     page.selected = idx;
                 } else {
@@ -1913,6 +1914,8 @@ impl MpMenuController {
         match target {
             Some(player) => {
                 let title = player.name.clone();
+                let same_player = self.player_action_for == Some(player.id);
+                self.player_action_for = Some(player.id);
                 let mut items = Vec::with_capacity(2);
                 if let Some(ping) = format_player_ping(&self.session, &player) {
                     items.push(MenuItem::label("player_action_ping", "Ping", ping));
@@ -1934,14 +1937,20 @@ impl MpMenuController {
                 self.ui.with_menu_mut(|m| {
                     if let Some(page) = m.page_mut("player_action") {
                         page.title = title;
+                        // Same player: keep the cursor on its item (Teleport, 1v1 ...); 0.20.0
+                        // put it back on the first row at every roster refresh.
+                        let prev = same_player.then(|| page.selected_item().map(|i| i.id.clone())).flatten();
                         page.items = items;
-                        page.select_first_selectable();
+                        if !reselect(page, prev.as_deref()) {
+                            page.select_first_selectable();
+                        }
                         page.sync_scroll();
                     }
                 });
             }
             None => {
                 self.selected_player_id = None;
+                self.player_action_for = None;
                 self.ui.with_menu_mut(|m| {
                     if m.current_page_id() == "player_action" {
                         m.pop_page();
@@ -2203,6 +2212,16 @@ fn browser_server_item_id(index: usize) -> String {
 
 fn parse_browser_server_item_id(item_id: &str) -> Option<usize> {
     item_id.strip_prefix("browser_server_")?.parse::<usize>().ok()
+}
+
+/// After a page's items were rebuilt: selects the item `prev_id` again (when it is still there and
+/// selectable). Returns whether it did.
+fn reselect(page: &mut MenuPage, prev_id: Option<&str>) -> bool {
+    let Some(idx) = prev_id.and_then(|id| page.items.iter().position(|i| i.id == id && i.is_selectable())) else {
+        return false;
+    };
+    page.selected = idx;
+    true
 }
 
 fn player_item_id(player_id: u16) -> String {
@@ -3751,6 +3770,31 @@ mod tests {
         assert_eq!(guest_ctrl.ui.menu.current_page_id(), "player_action");
         let apage = guest_ctrl.ui.menu.page("player_action").unwrap();
         assert!(apage.items.iter().all(|i| i.id != "player_kick"), "guest must not see Kick");
+    }
+
+    #[test]
+    fn a_rebuilt_player_page_keeps_the_cursor_on_the_same_item() {
+        let mut page = MenuPage::new("player_action", "Bob", vec![
+            MenuItem::label("player_action_ping", "Ping", "40 ms"),
+            MenuItem::action("player_friend", "Add Friend"),
+            MenuItem::action("player_teleport", "Teleport to Player"),
+            MenuItem::action("player_duel", "Challenge to 1v1"),
+        ]);
+        page.selected = 3;
+        let prev = page.selected_item().map(|i| i.id.clone());
+        // The roster refresh (new ping) rebuilds the items: the cursor stays on 1v1.
+        page.items = vec![
+            MenuItem::label("player_action_ping", "Ping", "42 ms"),
+            MenuItem::action("player_friend", "Add Friend"),
+            MenuItem::action("player_teleport", "Teleport to Player"),
+            MenuItem::action("player_duel", "In a 1v1 with you"),
+        ];
+        assert!(reselect(&mut page, prev.as_deref()));
+        assert_eq!(page.selected_item().unwrap().id, "player_duel");
+        // An item that went away (or a label) is not selected: the caller picks the first row.
+        assert!(!reselect(&mut page, Some("player_kick")));
+        assert!(!reselect(&mut page, Some("player_action_ping")));
+        assert!(!reselect(&mut page, None));
     }
 
     #[test]

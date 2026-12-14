@@ -380,6 +380,23 @@ pub fn pause_step(now: u64, main_at: u64, paused_sent_at: u64, hold: u32, hold_s
     }
 }
 
+/// The state a paused game repeats: the last one, standing still. On foot, a walk, run or sprint
+/// becomes standing (`Idle`, no gait): 0.20.0 repeated the last gait with zero speed, so the
+/// others' copy kept a mid-stride run on the spot for the whole pause instead of the game's own
+/// idle. Jumps, climbs, ragdolls, cover, aiming and seats stay as they are (the player really is
+/// there); nothing is fired while paused.
+pub fn paused_state(mut s: PlayerState) -> PlayerState {
+    use vicelink_mp_proto::{PlayerDiscreteState as D, player::pflag};
+    s.flags = (s.flags | pflag::PAUSED) & !pflag::SHOOTING;
+    s.vel = [0.0; 3];
+    if s.flags & pflag::ON_FOOT != 0 && s.flags & pflag::IN_AIR == 0 && matches!(s.state_id, D::Idle | D::Walk | D::Run | D::Sprint) {
+        s.state_id = D::Idle;
+        s.move_blend_ratio = 0.0;
+        s.flags &= !pflag::SPRINTING;
+    }
+    s
+}
+
 /// Runs every frame from `pause_safe_tick`, paused or not. Returns `true` when the caller must
 /// unpause the game now (a hold ended).
 pub fn on_pause_safe_tick() -> bool {
@@ -396,11 +413,9 @@ pub fn on_pause_safe_tick() -> bool {
         PAUSED_SENT_MS.store(now, Ordering::Release);
         if let Ok(l) = LINK.lock()
             && let Some(l) = l.as_ref()
-            && let Some(mut s) = l.last
+            && let Some(s) = l.last
         {
-            s.flags |= vicelink_mp_proto::player::pflag::PAUSED;
-            s.vel = [0.0; 3];
-            let _ = l.out.send_player_state(s);
+            let _ = l.out.send_player_state(paused_state(s));
         }
     }
     let choice = choice_step(now);
@@ -652,6 +667,31 @@ mod pause_tests {
         assert_eq!(pause_step(10_000, 9_990, 0, 2, 9_000, 1).release, None);
         assert!(pause_step(10_000, 9_990, 0, 2, 9_000, 2).release.is_some());
         assert!(pause_step(9_000 + HOLD_MAX_MS, 9_990, 0, 2, 9_000, 0).release.is_some());
+    }
+
+    #[test]
+    fn a_paused_runner_is_sent_standing_and_a_jump_or_seat_as_it_is() {
+        use vicelink_mp_proto::{PlayerDiscreteState as D, player::pflag};
+        let run = PlayerState {
+            pos: [1.0, 2.0, 3.0],
+            vel: [5.0, 0.0, 0.0],
+            heading_deg: 90.0,
+            move_blend_ratio: 3.0,
+            flags: pflag::ON_FOOT | pflag::SPRINTING | pflag::SHOOTING,
+            state_id: D::Sprint,
+            weapon_hash: 7,
+            ..PlayerState::default()
+        };
+        let p = paused_state(run);
+        assert_eq!((p.state_id, p.move_blend_ratio, p.vel), (D::Idle, 0.0, [0.0; 3]));
+        assert_eq!(p.flags, pflag::ON_FOOT | pflag::PAUSED, "no sprint, no shooting");
+        assert_eq!((p.pos, p.heading_deg, p.weapon_hash), (run.pos, run.heading_deg, run.weapon_hash));
+        // Mid-jump and in a seat: kept (only speed and shooting go).
+        let jump = PlayerState { flags: pflag::ON_FOOT | pflag::IN_AIR, state_id: D::Jumping, move_blend_ratio: 2.0, ..run };
+        assert_eq!((paused_state(jump).state_id, paused_state(jump).move_blend_ratio), (D::Jumping, 2.0));
+        let seat = PlayerState { flags: pflag::IN_VEHICLE, state_id: D::InVehicle, vehicle_net_id: 9, ..run };
+        assert_eq!(paused_state(seat).state_id, D::InVehicle);
+        assert_eq!(paused_state(seat).flags, pflag::IN_VEHICLE | pflag::PAUSED);
     }
 }
 
