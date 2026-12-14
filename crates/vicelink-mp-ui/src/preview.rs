@@ -406,6 +406,11 @@ mod tests {
             NameplateEntry { label: "Lumi".into(), x_by_aspect: 0.1, ndc_y: 0.2, dist_m: 30.0, health_pct: None, friend: false, ..Default::default() },
         ];
         v.push(("07-hud-live", hud, plates));
+        let mut spent = UiState::new();
+        let mut h = hud_base();
+        h.money = Some(crate::model::MoneyView { cash: 1_250, bank: 85_000, alpha: 255, change: Some((-200, 0, 255)) });
+        spent.set_hud(h);
+        v.push(("07c-money-spent", spent, vec![]));
 
         let mut sb = UiState::new();
         sb.set_hud(hud_base().with_overlays(
@@ -736,6 +741,12 @@ mod tests {
             c.draw(&out.quads, &atlas, icon_atlas.as_deref());
             std::fs::write(dir.join(format!("{name}.png")), c.png()).expect("write png");
             println!("{name}: {} quads", out.quads.len());
+            if name.starts_with("07") {
+                // The money HUD over a bright daytime sky too.
+                let mut c = Canvas { w, h, px: vec![[0.80, 0.87, 0.95]; (w * h) as usize] };
+                c.draw(&out.quads, &atlas, icon_atlas.as_deref());
+                std::fs::write(dir.join(format!("{name}-bright-sky.png")), c.png()).expect("write png");
+            }
         }
     }
 
