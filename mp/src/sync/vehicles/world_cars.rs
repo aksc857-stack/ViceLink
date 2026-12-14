@@ -38,6 +38,8 @@ pub(super) struct WorldCar {
     net_id: u32,
     model: u64,
     looks_sent: bool,
+    /// A story mission's car (sent with `vflag::MISSION`, 0.19.1).
+    mission: bool,
 }
 
 #[derive(Default)]
@@ -143,7 +145,7 @@ impl VehiclesModule {
                 center,
                 WORLD_CAR_KEEP_M,
                 rvas,
-                |_, e| e == local_vehicle || copies.contains(&e) || self.known_remote_copies.contains_key(&e),
+                |_, e| e == local_vehicle || copies.contains(&e) || self.known_remote_copies.contains_key(&e) || self.mission_cars.is_twin(e),
                 |pop| is_ambient_pop_type(pop) || (mission && pop == POPTYPE_MISSION),
                 &mut cands,
             );
@@ -171,7 +173,7 @@ impl VehiclesModule {
                     continue;
                 }
                 let net_id = known.unwrap_or_else(|| self.world_cars.alloc(self.local_player_id));
-                self.world_cars.cars.insert(c.entity, WorldCar { net_id, model: snap.model, looks_sent: false });
+                self.world_cars.cars.insert(c.entity, WorldCar { net_id, model: snap.model, looks_sent: false, mission: c.pop == POPTYPE_MISSION });
                 self.insert_local_entity_record(c.entity, LocalVehicleRecord { entity_id: snap.entity_id, model: snap.model, net_id });
                 let p = snap.transform.pos;
                 self.log_info(
@@ -203,7 +205,10 @@ impl VehiclesModule {
                         seats.insert(p, (e, car.net_id, seat as u8));
                     }
                 }
-                let state = snapshot_to_proto_state(&snap, car.net_id, self.local_player_id, None);
+                let mut state = snapshot_to_proto_state(&snap, car.net_id, self.local_player_id, None);
+                if car.mission {
+                    state.flags |= vicelink_mp_proto::vflag::MISSION;
+                }
                 if state.is_valid() && outbound.send_vehicle_state(state) {
                     self.counters.states_out += 1;
                 }

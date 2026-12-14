@@ -46,6 +46,7 @@ Later in the story, when Lucia is unlocked, a second player can be Lucia: if you
 | Story world kept | Police, random events, trains, traffic; no empty world, no mission lock | 🧪 Played in tests |
 | Shared missions | The player on a mission owns the area; its people (enemies included) are shown to the players near it | 🧪 Played in tests |
 | Mission people in full, for helpers too | The mission's people are shown with their clothes, weapons, aim, shots and deaths to every player in the area, the helpers who did not start the mission included. Your shots on them count, and theirs hurt you | 🧪 New in 0.18.0 |
+| One mission car for everyone (0.19.1) | Each game runs its own copy of a mission, so its car, boat, plane or helicopter was there twice. Now the area owner's is the one everyone sees; a player on the same mission hides their own (kept alive on the shared one), and it is wrecked with it, so their mission goes on. Thanks to LimeColobus | 🧪 New in 0.19.1, not yet played |
 | Shared street cars | The cars around the area owner, driven or parked, with the people inside, are the same for everyone near them | 🧪 New in 0.18.0 |
 | Cutscenes start together | The first player to reach a cutscene waits on its first frame until the other story player reaches it, then it plays for both (60 s at most) | ✅ Seen working in game |
 | Players outside the mission | Told to wait during a story cutscene, then brought next to the story players if they are more than 5 m away | 🧪 New, in testing |

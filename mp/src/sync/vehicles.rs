@@ -26,6 +26,7 @@
 pub mod radio;
 mod car_hits;
 mod garage;
+mod mission_cars;
 mod world_cars;
 
 use std::collections::{HashMap, VecDeque};
@@ -1783,6 +1784,8 @@ pub struct VehiclesModule {
     last_rtt_ms: u32,
     /// Street cars we share as a zone owner (0.18.0).
     world_cars: world_cars::WorldCars,
+    /// Our own mission cars hidden behind the zone owner's copies (0.19.1).
+    mission_cars: mission_cars::MissionCars,
     garage: garage::Garage,
     car_hits: car_hits::CarHits,
 }
@@ -1835,6 +1838,7 @@ impl VehiclesModule {
             last_diag_snapshot: VehicleSyncCounters::default(),
             last_rtt_ms: 0,
             world_cars: world_cars::WorldCars::default(),
+            mission_cars: mission_cars::MissionCars::default(),
             garage: garage::Garage::default(),
             car_hits: car_hits::CarHits::default(),
         }
@@ -4429,6 +4433,7 @@ impl SyncModule for VehiclesModule {
             // SAFETY: verified current thread equals the exact `GameThread` captured in `on_tick`.
             let gt = unsafe { GameThread::assert_current_thread() };
             self.pools.refresh_frame(self.last_title_base, &rvas);
+            self.release_mission_cars(&gt, self.last_title_base, &rvas, None);
             let veh_slab = self.pools.vehicles.as_ref().map(|p| p.slab);
             let local_cur =
                 (self.last_local_vehicle_entity != 0).then_some(self.last_local_vehicle_entity);
@@ -4617,6 +4622,8 @@ impl SyncModule for VehiclesModule {
 
             // Zone owner: share the street cars around us (0.18.0).
             self.step_world_cars_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, local_input.vehicle_entity, ctx.now, ctx.logger);
+            // Follower on a mission: one mission car for everyone (0.19.1).
+            self.step_mission_cars_game(gt, ctx.title_base, ctx.rvas, local_input.vehicle_entity, ctx.now, ctx.logger);
 
             // Drive remote copies, apply radio, and process P2 despawns + 1 spawn/frame.
             self.step_remote_copies_game(

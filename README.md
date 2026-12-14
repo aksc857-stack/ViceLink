@@ -176,6 +176,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | **Co-op story mode**: Jason and Lucia one player each, shared missions, Co-op in the server list, 6 players at most | ⚗️ **Experimental**, new in 0.17.0, two test sessions played |
 | Co-op: cutscenes start together, skip vote, waiting players brought over | ⚗️ **Experimental**, cutscene waiting seen working in game (0.17.0) |
 | Co-op: mission buttons together, dialogue choice vote, story character in a player's seat | ⚗️ **Experimental**, new in 0.17.0, not yet played |
+| Co-op: one mission car (car, boat, plane, helicopter) for everyone on the same mission | ⚗️ **Experimental**, new in 0.19.1 from a tester's report, not yet played |
 | Co-op: two players may share Jason (or Lucia), as chapter 1 needs; nobody is kicked; a save that can switch is pointed to the free one | ⚗️ **Experimental**, changed in 0.19.1 from a tester's logs |
 | Paused players (ESC) stay visible with "(paused)" | 🧪 New in 0.17.0, in testing |
 | Weapon drop fixes (refused drops, weapon left on the ground, removed weapons), car entry, wrecked car copies | 🧪 Fixed from the 0.16.0 test session in 0.17.0, not yet played |

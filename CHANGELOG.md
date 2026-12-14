@@ -16,6 +16,7 @@ Fixes on top of 0.19.0, from a tester's logs. Everything new in 0.19.0 (below) i
 - **Cloudflare's "429" now says what to do:** too many tunnels were asked for in a short time, so wait a minute, then host again (hosting again at once only makes it worse). *Thanks to LimeColobus.*
 - **A friend's car no longer vanishes while their game is paused** (a Co-op cutscene wait, up to 60 s). Before, the car was removed after 10 s and the friend was taken out of it and hidden. *Thanks to LimeColobus.*
 - **Nothing from the server is lost after a long pause any more.** While the game stood still (pause menu, a long wait), one ping a second filled the message queue in about 4 minutes; after that, zone changes, chat and Co-op messages were dropped without a word, so shared people stopped working until the next zone change. *Thanks to LimeColobus.*
+- **One mission car for everyone.** In Co-op each game runs its own copy of a story mission, so a mission's car, boat, plane or helicopter was there twice. Now the area owner's mission car is the one everyone sees: a player on the same mission hides their own (it stays alive, placed on the shared one, so their mission still works), and when the shared one is wrecked, theirs is wrecked too and their mission goes on. *Thanks to LimeColobus.*
 
 ---
 

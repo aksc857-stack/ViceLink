@@ -45,6 +45,9 @@ pub mod vflag {
     pub const INDICATOR_RIGHT: u16 = 1 << 9;
     /// The owner's game calls the car wrecked (exploded/burnt out), not only a dead engine.
     pub const WRECKED: u16 = 1 << 10;
+    /// A story mission's car on the owner's side (0.19.1): a follower on its own mission hides
+    /// its own car of that model and shows only this one. Older builds ignore the bit.
+    pub const MISSION: u16 = 1 << 11;
     /// Wire-only bit: 1-byte [`crate::VehicleState::doors_open`] bitmask follows.
     pub(crate) const HAS_DOORS: u16 = 1 << 13;
     /// Wire-only bit: class-specific control sub-record follows.
