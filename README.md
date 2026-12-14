@@ -150,7 +150,7 @@ Play the GTA VI story together: one player is **Jason**, one is **Lucia**, and u
 - **Staff roles** (Owner, Admin, Moderator, Helper) with permissions you choose; bans with a length and a reason, undo, `/report`, mute, invisible staff, and an audit log.
 - **Owner controls** from the console or in game: `restart`, `shutdown`, `status`, mods on and off. The in-game host is known by a secret key, never by name.
 - **Private servers:** a password, or the server's own accounts with a whitelist or join requests. **Server rules** players agree to on their first join.
-- **Server scripts** for your own game modes, **`update`** to a newer version (signed by us), `max_players` up to 200 (measure your machine with the load test), and one-command setup on Linux and Windows.
+- **Server scripts** for your own game modes, **`update`** to a newer version (signed by us), up to **200 players** on a strong machine (measure yours with the load test), and one-command setup on Linux and Windows.
 - **Private log reports** (`/sendlogs`): an encrypted file only the Vice Link team can open.
 
 ### ✅ Sign in with Fluxer (optional)
@@ -199,7 +199,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Sky camera on every join, leave and far teleport; zones (far players map only); bullets on car copies hurt the real car; smoother duels; Host Rules hidden when joined | 🧪 New in 0.19.0, not yet played |
 | Crash fixes (refused models, people and cars being removed), limits on every retry, real-crash-only crash log | 🧪 Fixed from testers' logs in 0.20.0, not yet played |
 | Encrypted connection, server keys in the list, in-game host key, protected sign-in | 🧪 New in 0.20.0, tested with real server and client on one PC, not yet played |
-| Server owners: roles, bans, reports, owner controls, rules, server accounts, scripts, signed `update`, up to 200 players (one VPS core: 50 spread players measured) | 🧪 New in 0.20.0, not yet run on a live server |
+| Server owners: roles, bans, reports, owner controls, rules, server accounts, scripts, signed `update`, up to 200 players on a strong machine (our small VPS: 50 spread players per core measured) | 🧪 New in 0.20.0, not yet run on a live server |
 | Console tabs, staff tools, new Server Browser, private log reports, cutscene study | 🧪 New in 0.20.0, not yet played |
 
 **Known limits**

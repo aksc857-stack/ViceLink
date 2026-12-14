@@ -80,7 +80,7 @@ One desktop PC: a current 8-core desktop CPU (16 threads), 32 GB, Windows 11, lo
 - At 50 spread players the server sends ~117 Mbit/s: the VPS network port may be the next limit (not measured).
 - The public server on the same VPS (3 players during the runs) saw no timeouts.
 
-**For this VPS:** keep `max_players` at 32-48 until a run with bots on another machine shows more.
+**For this VPS:** keep `max_players` at 32-48 until a run with bots on another machine shows more. This is a small, low-end VPS: stronger machines (more and faster cores, a faster network port) can set `max_players` up to 200; measure them the same way.
 
 ## To do before promising 200 players
 

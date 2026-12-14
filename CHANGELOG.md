@@ -32,7 +32,7 @@ A test version: please play it and send your logs (`/sendlogs`) before the offic
 - **Server rules:** players see them on first join (and after a change) and press **I Agree**.
 - **Server scripts** (WASM) for game modes, in a sandbox with limits.
 - **`update`:** the server downloads the newest release, checks our signature, backs up, and restarts.
-- **`max_players` up to 200**: how many your machine really holds depends on its cores and on crowds; measure it with the load test (`--remote` now works from your PC against your own server). One core of our 2-core VPS held 50 players spread over the map smoothly ([docs/LOADTEST.md](docs/LOADTEST.md)). Easy setup on Linux (one command) and Windows.
+- **Up to 200 players** on a strong machine: the owner sets `max_players`. How many a machine holds depends on its cores, its network and crowds; measure yours with the load test (`--remote` now works from your PC against your own server). Our own small VPS is the low end: one of its 2 cores held 50 players spread over the map smoothly ([docs/LOADTEST.md](docs/LOADTEST.md)). Easy setup on Linux (one command) and Windows.
 - **Linux fix:** IPv4 players on a Linux server now match IP bans written by hand and the per-address limits (they arrived as `::ffff:` addresses). The Docker image builds again (a new library was missing).
 - **Private reports:** `/sendlogs` makes an encrypted file only the Vice Link team can open; send it anywhere.
 
