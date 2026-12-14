@@ -47,16 +47,14 @@ File layout: `"VLR1"` · version byte `1` · the one-time public key (32 bytes) 
 
 ## For the Vice Link team
 
-### Team key (once, before a release)
+### Team key
 
-Until the real public key is in the code, both the mod and the server refuse to make reports ("this build has no Vice Link team key yet").
+The team's public key is in the code (`TEAM_PUBLIC_KEY`, made with `vlr keygen` for 0.20.0). The private key, `vicelink-report.key`, is kept offline by the team.
 
-1. On a trusted machine, outside the repository:
-   ```
-   cargo run -p vicelink-report --example vlr -- keygen <a folder outside the repository>
-   ```
-   It writes `vicelink-report.key` (the **private** key) and prints the public key as a Rust line.
-2. Put the printed bytes into `TEAM_PUBLIC_KEY` in `crates/vicelink-report/src/lib.rs` (replacing `PLACEHOLDER_PUBLIC_KEY`), remove the `shortcut:` comment, and change the test `placeholder_and_bad_keys_are_refused` and the two `no team key` checks in `mp/src/report.rs` and `mp-server/src/report.rs` (they check that the placeholder is still there).
+To replace it (only if the private key is lost or leaks):
+
+1. On a trusted machine, outside the repository: `cargo run -p vicelink-report --example vlr -- keygen <a folder outside the repository>`. It writes `vicelink-report.key` (the **private** key) and prints the public key as a Rust line.
+2. Put the printed bytes into `TEAM_PUBLIC_KEY` in `crates/vicelink-report/src/lib.rs` and ship a new version.
 3. Back up `vicelink-report.key` offline (two places). **Never** commit it, upload it, or put it on the VPS. If it is lost, every report made for it is unreadable; if it leaks, make a new pair and ship a new version.
 
 ### Open a report
