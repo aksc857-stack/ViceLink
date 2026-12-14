@@ -26,11 +26,14 @@ pub const TELEPORT_ASK_TTL: std::time::Duration = std::time::Duration::from_secs
 pub const MAX_LOGIN_FAILURES: u8 = 3;
 
 /// `<player>` is a name, a player number (`17` or `No.17`, see `/players`) or `#<session id>`.
-const HELP: &str = "/w <player> <text>   /r <text>   /me <action>   /l <text> (nearby)   /players   /tp <player>   /duel <player>   /forfeit   /accept   /deny   /money   /pay <player> <amount>   /deposit <amount>   /withdraw <amount>   /report <player> <what happened>   /whoami";
+const HELP: &str = "/w <player> <text>   /r <text>   /me <action>   /l <text> (nearby)   /players   /tp <player>   /duel <player>   /forfeit   /accept   /deny   /money   /pay <player> <amount>   /deposit <amount>   /withdraw <amount>   /report <player> <what happened>   /rules   /whoami";
 
 /// Staff commands and the permission each needs, for a role-aware `/help`.
-const STAFF_HELP: [(u32, &str); 14] = [
+const STAFF_HELP: [(u32, &str); 17] = [
     (perm::KICK, "/kick <player> [reason]"),
+    (perm::MUTE, "/mute <player> [10m|2h|1d] [reason]   /unmute <player>"),
+    (perm::INVISIBLE, "/invisible [on|off]"),
+    (perm::SPECTATE, "/spectate <player> | off"),
     (perm::BAN, "/ban <player|number> [30m|2h|7d|2w|perm] [reason]   /bans"),
     (perm::UNBAN, "/unban <name|number|#ban id>"),
     (perm::TP, "/tp <player> (no asking)"),
@@ -116,10 +119,13 @@ fn json_str_field(json: &str, key: &str) -> Option<String> {
 pub const CONSOLE_ID: u16 = 0;
 
 /// Console commands run on the server thread (the rest are handled by the executable).
-pub const CONSOLE_SERVER_COMMANDS: [&str; 24] = [
+pub const CONSOLE_SERVER_COMMANDS: [&str; 28] = [
     "ban", "unban", "bans", "announce", "say", "give", "take", "inv", "money", "player", "kick", "save", "update-notice", "update-cancel", "staff", "audit", "undo",
-    "reports", "password", "restart", "shutdown", "cancel", "mods", "backup",
+    "reports", "password", "restart", "shutdown", "cancel", "mods", "backup", "mute", "unmute", "rules", "pinfo",
 ];
+
+/// Commands that talk to other players: refused while muted.
+const TALK_COMMANDS: [&str; 10] = ["/w", "/whisper", "/msg", "/pm", "/tell", "/me", "/l", "/local", "/near", "/nearby"];
 
 /// Seconds left at which an update countdown tells everyone.
 const NOTICE_MARKS: [u32; 8] = [60, 30, 10, 5, 4, 3, 2, 1];
@@ -333,7 +339,7 @@ impl Server {
     }
 
     /// `/kick` `/ban` `/bring` checks: not yourself, and only someone of lower rank.
-    fn may_act_on(&self, sender: u16, t: &Target) -> Result<(), String> {
+    pub(super) fn may_act_on(&self, sender: u16, t: &Target) -> Result<(), String> {
         if t.online == Some(sender) {
             return Err("You can't do that to yourself".to_owned());
         }
@@ -377,7 +383,7 @@ impl Server {
     }
 
     /// Sends `who` the place next to `to`, if `to` has been seen somewhere.
-    fn grant_teleport(&mut self, who: u16, to: u16, now: Instant) -> Vec<Datagram> {
+    pub(super) fn grant_teleport(&mut self, who: u16, to: u16, now: Instant) -> Vec<Datagram> {
         let Some(pos) = self.clients.iter().find(|c| c.id == to).and_then(|c| c.pos()) else {
             return self.tell(who, "Their position isn't known yet; try again in a moment", now);
         };
@@ -658,6 +664,9 @@ impl Server {
             return self.coop_choice_vote(sender, &rest, now);
         }
         let mut out = Vec::new();
+        if TALK_COMMANDS.contains(&cmd.as_str()) && self.refuse_if_muted(sender, now, &mut out) {
+            return out;
+        }
         match cmd.as_str() {
             "/w" | "/whisper" | "/msg" | "/pm" | "/tell" => {
                 let (who, text) = split_target(&rest);
@@ -828,6 +837,12 @@ impl Server {
                 out.extend(self.tell(sender, &line, now));
             }
             "/report" => out.extend(self.report_command(sender, &rest, now)),
+            "/mute" => out.extend(self.mute_command(sender, &rest, true, now)),
+            "/unmute" => out.extend(self.mute_command(sender, &rest, false, now)),
+            "/invisible" | "/invis" => out.extend(self.invisible_command(sender, &rest, now)),
+            "/spectate" | "/spec" => out.extend(self.spectate_command(sender, &rest, now)),
+            "/pinfo" => out.extend(self.pinfo_command(sender, &rest, now)),
+            "/rules" => out.extend(self.rules_command(sender, now)),
             "/reports" => out.extend(self.reports_command(sender, &rest, now)),
             "/audit" | "/log" => out.extend(self.audit_command(sender, &rest, now)),
             "/undo" => out.extend(self.undo_command(sender, &rest, now)),

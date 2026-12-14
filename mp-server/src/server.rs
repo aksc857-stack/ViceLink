@@ -40,6 +40,7 @@ mod bans;
 mod duel;
 mod economy;
 mod guard;
+mod moderation; // mute, invisible, spectate, /pinfo, /rules (0.20.0 console tabs)
 mod npc;
 mod numbers;
 mod staff;
@@ -151,6 +152,8 @@ pub struct Client {
     pub packets_rx: u64,
     /// Money, saved weapons and attachments (0.14.0).
     pub econ: economy::PlayerEcon,
+    /// Staff tools: invisible, kills/deaths, report badge (0.20.0).
+    pub tools: moderation::ClientTools,
 }
 
 impl Client {
@@ -196,6 +199,8 @@ pub struct Server {
     ops: commands::Ops,
     /// Open `/tp` asks: target id → (who asked, when).
     teleport_asks: HashMap<u16, (u16, Instant)>,
+    /// Muted players by key ([`moderation`]), until when (memory only).
+    mutes: HashMap<String, Instant>,
     /// 1v1 duels and their invites (0.7.0).
     duels: duel::Duels,
     /// Shared NPC zones (0.8.0, `npc_sync`).
@@ -271,6 +276,7 @@ impl Server {
             account_checks: commands::AccountChecks::default(),
             ops: commands::Ops::default(),
             teleport_asks: HashMap::new(),
+            mutes: HashMap::new(),
             duels: duel::Duels::default(),
             zones: npc::Zones::default(),
             cfg,
@@ -753,6 +759,7 @@ impl Server {
             next_ping_at: now + self.cfg.ping_interval,
             packets_rx: 1,
             econ: economy::PlayerEcon::default(),
+            tools: moderation::ClientTools::default(),
         });
         let new_idx = self.clients.len() - 1;
 
@@ -1159,7 +1166,11 @@ impl Server {
         // Decide which recipients receive this pose (and whether clothing should be stripped).
         let mut targets: Vec<(usize, bool)> =
             Vec::with_capacity(self.clients.len().saturating_sub(1));
+        let hidden = self.is_invisible(sender_id);
         for i in 0..self.clients.len() {
+            if hidden {
+                break;
+            }
             if self.clients[i].id == sender_id {
                 continue;
             }
@@ -1411,6 +1422,10 @@ impl Server {
         urgent: bool,
         now: Instant,
     ) -> Vec<Datagram> {
+        // An invisible staff member's states (and the car they drive) go to nobody.
+        if self.is_invisible(sender_id) {
+            return Vec::new();
+        }
         let cfg = &self.cfg;
         let mut out = Vec::with_capacity(self.clients.len().saturating_sub(1));
         for other in &mut self.clients {
@@ -1461,13 +1476,22 @@ impl Server {
         delivered.retain(|ev| self.world_event_accept(sender_id, &ev.payload));
         let (delivered, script_out) = self.scripts_on_events(sender_id, delivered, now);
         let died = delivered.iter().any(|ev| matches!(ev.payload, EventPayload::Death { .. }));
+        self.count_deaths(sender_id, &delivered);
         // Chat commands are answered by the server, never relayed (0.5.0).
         let extras = self.clients[idx].caps & caps::SERVER_EXTRAS != 0;
-        let (commands, delivered): (Vec<_>, Vec<_>) = delivered.into_iter().partition(|ev| {
+        let (commands, mut delivered): (Vec<_>, Vec<_>) = delivered.into_iter().partition(|ev| {
             extras && matches!(&ev.payload, EventPayload::Chat { text } if text.starts_with('/'))
         });
 
         let mut out = script_out;
+        // A muted player's chat goes to nobody; they are told why.
+        if delivered.iter().any(|ev| matches!(ev.payload, EventPayload::Chat { .. })) && self.refuse_if_muted(sender_id, now, &mut out) {
+            delivered.retain(|ev| !matches!(ev.payload, EventPayload::Chat { .. }));
+        }
+        // An invisible staff member's actions that give a place away (and hits) go to nobody.
+        if self.is_invisible(sender_id) {
+            delivered.retain(|ev| !moderation::hidden_event(&ev.payload));
+        }
 
         if !delivered.is_empty() {
             for ev in &delivered {
@@ -2741,6 +2765,131 @@ mod tests {
         assert!(srv.clients.iter().all(|c| c.name != "Olga"));
         let entries: Vec<String> = srv.audit_log.last(50).iter().map(|e| e.action.clone()).collect();
         assert!(entries.contains(&"staff add".to_owned()) && entries.contains(&"unban".to_owned()) && entries.contains(&"kick".to_owned()));
+    }
+
+    #[test]
+    fn staff_tools_mute_invisible_spectate_pinfo_rules_and_badge() {
+        use crate::session_events::PlayerInfo;
+        let t0 = Instant::now();
+        let dir = std::env::temp_dir().join(format!("vl_tools_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::remove_file(dir.join("rules.txt"));
+        let cfg = Config { admin_password: "Adm1n-pass-strong".into(), ini_file: Some(dir.join("server.ini")), ..Config::default() };
+        let mut srv = Server::new(cfg, t0);
+        for (n, name) in [(1u8, "Ann"), (2, "Bob"), (3, "Cid")] {
+            let _ = srv.on_datagram(addr(n), &hello_bytes(u32::from(n), name), t0);
+            let _ = srv.on_datagram(addr(n), &pos_pkt(1, f32::from(n) * 10.0), t0);
+        }
+        let (ann, bob) = (srv.clients[0].id, srv.clients[1].id);
+        let mut seqs: HashMap<SocketAddr, u16> = HashMap::new();
+        let chat = |t: &str| EventPayload::Chat { text: t.into() };
+        let mut say = |srv: &mut Server, n: u8, payload: EventPayload, at: Instant| {
+            let s = seqs.entry(addr(n)).or_insert(0);
+            *s += 1;
+            let pkt = Packet::new(*s + 1, 0, 0, 50, Payload::ReliableEvents(ReliableEventsMsg {
+                events: vec![vicelink_mp_proto::ReliableEvent { event_seq: *s - 1, sender_id: 0, payload }],
+            }));
+            srv.on_datagram(addr(n), &pkt.encode().unwrap(), at)
+        };
+        // Unacked replies are sent again later, so a reply is the last line, not the first.
+        let last = |out: &[Datagram], n: u8| infos(out, n).pop().unwrap_or_default();
+        let evs = |out: &[Datagram], n: u8| events_for(out, addr(n)).iter().filter_map(decode_session_event).collect::<Vec<_>>();
+        // The last one: unacked older events are sent again with newer ones.
+        let badge = |out: &[Datagram], n: u8| evs(out, n).into_iter().filter_map(|e| match e {
+            SessionEvent::StaffState { invisible, new_reports } => Some((invisible, new_reports)),
+            _ => None,
+        }).last();
+        let pinfo = |out: &[Datagram], n: u8| evs(out, n).into_iter().filter_map(|e| match e {
+            SessionEvent::PlayerInfo(p) => Some(p),
+            _ => None,
+        }).last();
+        let _ = say(&mut srv, 1, chat("/login Adm1n-pass-strong"), t0); // Ann: admin
+        srv.console_command("staff add Cid helper", t0);
+        let _ = srv.take_console_out();
+        let _ = say(&mut srv, 3, chat("/login Adm1n-pass-strong"), t0); // Cid: helper
+
+        // A player gets none of the tools, and sees no money in a query.
+        let out = say(&mut srv, 2, chat("/invisible"), t0);
+        assert!(last(&out, 2).contains("needs the invisible permission"));
+        let out = say(&mut srv, 2, chat("/mute Cid"), t0);
+        assert!(last(&out, 2).contains("needs the mute permission"));
+        let out = say(&mut srv, 2, chat("/spectate Ann"), t0);
+        assert!(last(&out, 2).contains("needs the spectate permission"));
+        let out = say(&mut srv, 2, chat("/pinfo Ann"), t0);
+        let p = pinfo(&out, 2).expect("player info");
+        assert_eq!((p.id, p.money, p.weapons), (ann, None, None), "money and weapons need see_inventory");
+        // Staff with see_inventory get them; a second ask within a second gets nothing.
+        let out = say(&mut srv, 1, chat("/pinfo Bob"), t0);
+        assert!(matches!(pinfo(&out, 1), Some(PlayerInfo { money: Some(_), weapons: Some(_), .. })));
+        let out = say(&mut srv, 1, chat("/pinfo Bob"), t0);
+        assert!(pinfo(&out, 1).is_none(), "rate limited");
+
+        // Deaths count from the death reports.
+        let _ = say(&mut srv, 2, EventPayload::Death { pos: [0.0; 3], killer_id: 0, weapon_hash: 1 }, t0);
+
+        let t1 = t0 + Duration::from_secs(2);
+        let out = say(&mut srv, 1, chat("/pinfo Bob"), t1);
+        assert_eq!(pinfo(&out, 1).map(|p| (p.deaths, p.secs)), Some((1, 2)));
+
+        // Mute: chat and whispers go nowhere until unmuted; a helper can't mute an admin.
+        let out = say(&mut srv, 3, chat("/mute Ann"), t1);
+        assert!(last(&out, 3).contains("same rank as you or higher"));
+        let out = say(&mut srv, 3, chat("/mute Bob 2h spam"), t1);
+        assert_eq!(last(&out, 3), "Bob is muted for 2 h");
+        assert!(infos(&out, 2).iter().any(|l| l.starts_with("You are muted for 2 h")));
+        let heard = |out: &[Datagram], text: &str| events_for(out, addr(1)).iter().any(|e| e.sender_id == bob && e.payload == chat(text));
+        let out = say(&mut srv, 2, chat("hello all"), t1);
+        assert!(!heard(&out, "hello all") && last(&out, 2).starts_with("You are muted"));
+        let out = say(&mut srv, 2, chat("/w Ann psst"), t1);
+        assert!(!evs(&out, 1).iter().any(|e| matches!(e, SessionEvent::Whisper { .. })) && last(&out, 2).starts_with("You are muted"));
+        let out = say(&mut srv, 3, chat("/mute Bob perm"), t1);
+        assert!(last(&out, 3).contains("needs a time"));
+        let _ = say(&mut srv, 1, chat("/unmute Bob"), t1);
+        let out = say(&mut srv, 2, chat("hello again"), t1);
+        assert!(heard(&out, "hello again"));
+        // A mute ends by itself.
+        let _ = say(&mut srv, 1, chat("/mute Bob 1m"), t1);
+        let out = say(&mut srv, 2, chat("back"), t1 + Duration::from_secs(61));
+        assert!(heard(&out, "back"));
+
+        // Invisible: Ann's states reach nobody until she shows again.
+        let out = say(&mut srv, 1, chat("/invisible"), t1);
+        assert_eq!(badge(&out, 1), Some((true, 0)));
+        let states = |out: &[Datagram], n: u8| decode_for(out, addr(n)).iter().filter(|p| matches!(p.payload, Payload::PlayerState(_))).count();
+        let out = srv.on_datagram(addr(1), &pos_pkt(5, 3.0), t1);
+        assert_eq!(states(&out, 2) + states(&out, 3), 0);
+        let out = say(&mut srv, 1, chat("/invisible off"), t1);
+        assert_eq!(badge(&out, 1), Some((false, 0)));
+        let out = srv.on_datagram(addr(1), &pos_pkt(6, 4.0), t1 + Duration::from_secs(1));
+        assert_eq!(states(&out, 2), 1);
+
+        // Spectate: the helper goes there but stays visible; the admin goes hidden.
+        let out = say(&mut srv, 3, chat("/spectate Bob"), t1);
+        assert!(evs(&out, 3).iter().any(|e| matches!(e, SessionEvent::Teleport { to, .. } if *to == bob)));
+        assert!(infos(&out, 3).iter().any(|l| l.contains("VISIBLE")));
+        let out = say(&mut srv, 1, chat("/spectate Bob"), t1);
+        assert_eq!(badge(&out, 1), Some((true, 0)));
+        assert!(evs(&out, 1).iter().any(|e| matches!(e, SessionEvent::Teleport { to, .. } if *to == bob)));
+        let out = say(&mut srv, 1, chat("/spectate off"), t1);
+        assert_eq!(badge(&out, 1), Some((false, 0)));
+
+        // A report bumps the badge of staff who read logs; reading /reports clears it.
+        let out = say(&mut srv, 2, chat("/report Cid rude"), t1);
+        assert_eq!(badge(&out, 1), Some((false, 1)));
+        let out = say(&mut srv, 1, chat("/reports"), t1);
+        assert_eq!(badge(&out, 1), Some((false, 0)));
+
+        // Rules: none yet, then the file's lines without comments.
+        let out = say(&mut srv, 2, chat("/rules"), t1);
+        assert_eq!(last(&out, 2), "This server has no rules text yet");
+        std::fs::write(dir.join("rules.txt"), "; comment\n1. Be nice\n\n2. No spawn killing\n").unwrap();
+        let out = say(&mut srv, 2, chat("/rules"), t1);
+        assert!(infos(&out, 2).ends_with(&["Server rules:".to_owned(), "1. Be nice".to_owned(), "2. No spawn killing".to_owned()]));
+        let actions: Vec<String> = srv.audit_log.last(50).iter().map(|e| e.action.clone()).collect();
+        for a in ["mute", "unmute", "invisible", "spectate"] {
+            assert!(actions.iter().any(|x| x == a), "{a} is audited");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -100,6 +100,41 @@ pub enum SessionEvent {
     /// Our staff role on this server ([`role`]) and permission bits ([`perm`]) (0.20.0).
     /// Only for showing buttons: the server checks every command itself.
     Role { role: u8, perms: u32 },
+    /// What the server knows of player `id` (console Players tab, `/pinfo`). Ping and time come
+    /// from the server; kills/deaths from the players' death reports; money (server ledger) and
+    /// weapons (the player's own loadout reports) only for staff who may see inventories.
+    PlayerInfo(PlayerInfo),
+    /// Our staff tools state for the on-screen badge: hidden from other players, reports since we
+    /// last read `/reports`.
+    StaffState { invisible: bool, new_reports: u16 },
+}
+
+/// [`SessionEvent::PlayerInfo`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlayerInfo {
+    pub id: u16,
+    pub ping_ms: u16,
+    /// Seconds since they joined.
+    pub secs: u32,
+    pub kills: u32,
+    pub deaths: u32,
+    /// `(cash, bank)`; `None` when we may not see it.
+    pub money: Option<(i64, i64)>,
+    /// How many weapons, and the first [`PLAYER_INFO_WEAPONS`] of them; `None` when we may not see it.
+    pub weapons: Option<(u16, Vec<u32>)>,
+}
+
+/// Most weapon hashes one `$VLMP:PI` line carries (the line stays under 200 bytes).
+pub const PLAYER_INFO_WEAPONS: usize = 10;
+
+pub fn encode_player_info(p: &PlayerInfo) -> EventPayload {
+    let (cash, bank) = p.money.map_or(("-".to_owned(), "-".to_owned()), |(c, b)| (c.to_string(), b.to_string()));
+    let (total, list) = p.weapons.as_ref().map_or(("-".to_owned(), String::new()), |(n, w)| (n.to_string(), hex_list(&w[..w.len().min(PLAYER_INFO_WEAPONS)])));
+    EventPayload::Chat { text: format!("{PREFIX}PI:{}:{}:{}:{}:{}:{cash}:{bank}:{total}:{list}", p.id, p.ping_ms, p.secs, p.kills, p.deaths) }
+}
+
+pub fn encode_staff_state(invisible: bool, new_reports: u16) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}SS:{}:{new_reports}", u8::from(invisible)) }
 }
 
 /// Staff roles in `$VLMP:ROLE` (higher outranks lower).
@@ -141,11 +176,13 @@ pub mod perm {
     pub const UPDATE: u32 = 1 << 15;
     /// `/restart`, `/shutdown`, `/cancel`, `/mods` (Owner only until an owner grants it).
     pub const SERVER_CONTROL: u32 = 1 << 16;
-    pub const ALL: u32 = (1 << 17) - 1;
+    /// `/mute`, `/unmute` (0.20.0 console).
+    pub const MUTE: u32 = 1 << 17;
+    pub const ALL: u32 = (1 << 18) - 1;
     /// Names in bit order, as typed in `/staff perms <player> +ban -kick`.
-    pub const NAMES: [&str; 17] = [
+    pub const NAMES: [&str; 18] = [
         "kick", "ban", "ban_perm", "unban", "tp", "bring", "invisible", "noclip", "spectate", "economy", "see_inventory", "announce", "rules", "staff", "logs",
-        "update", "server_control",
+        "update", "server_control", "mute",
     ];
 
     /// The bit called `name` (case ignored).
@@ -642,6 +679,31 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
             let role = r.parse::<u8>().ok().filter(|&r| r <= role::OWNER)?;
             Some(SessionEvent::Role { role, perms: u32::from_str_radix(p, 16).ok()? })
         }
+        "PI" => {
+            let f: Vec<&str> = body.split(':').collect();
+            let [id, ping, secs, kills, deaths, cash, bank, total, list] = f[..] else { return None };
+            let money = match (cash, bank) {
+                ("-", "-") => None,
+                (c, b) => Some((c.parse().ok()?, b.parse().ok()?)),
+            };
+            let weapons = match total {
+                "-" => None,
+                n => Some((n.parse().ok()?, parse_hex_list(list, PLAYER_INFO_WEAPONS)?)),
+            };
+            Some(SessionEvent::PlayerInfo(PlayerInfo {
+                id: id.parse().ok()?,
+                ping_ms: ping.parse().ok()?,
+                secs: secs.parse().ok()?,
+                kills: kills.parse().ok()?,
+                deaths: deaths.parse().ok()?,
+                money,
+                weapons,
+            }))
+        }
+        "SS" => {
+            let (inv, n) = body.split_once(':')?;
+            Some(SessionEvent::StaffState { invisible: inv == "1", new_reports: n.parse().ok()? })
+        }
         "S" => Some(SessionEvent::SpawnPoints(
             body.split(';').filter(|s| !s.is_empty()).map(parse_point).collect::<Option<Vec<_>>>()?,
         )),
@@ -705,7 +767,7 @@ mod tests {
     #[test]
     fn role_roundtrips_and_perm_names_parse() {
         let d = |p| decode_session_event(&server_ev(p));
-        assert_eq!(d(encode_role(role::OWNER, perm::ALL)), Some(SessionEvent::Role { role: 4, perms: 0x1ffff }));
+        assert_eq!(d(encode_role(role::OWNER, perm::ALL)), Some(SessionEvent::Role { role: 4, perms: 0x3ffff }));
         assert_eq!(d(encode_role(role::PLAYER, 0)), Some(SessionEvent::Role { role: 0, perms: 0 }));
         assert_eq!(d(EventPayload::Chat { text: "$VLMP:ROLE:9:1".into() }), None, "no such role");
         assert_eq!(d(EventPayload::Chat { text: "$VLMP:ROLE:1:zz".into() }), None);
@@ -715,6 +777,34 @@ mod tests {
         assert_eq!(perm::by_name("fly"), None);
         assert_eq!(perm::names(perm::KICK | perm::LOGS), "kick, logs");
         assert_eq!(perm::NAMES.len(), perm::ALL.count_ones() as usize);
+        assert_eq!(perm::by_name("mute"), Some(perm::MUTE));
+    }
+
+    #[test]
+    fn player_info_and_staff_state_roundtrip_and_fit() {
+        let d = |p| decode_session_event(&server_ev(p));
+        let full = PlayerInfo {
+            id: 65535,
+            ping_ms: 65535,
+            secs: u32::MAX,
+            kills: u32::MAX,
+            deaths: u32::MAX,
+            money: Some((-1_000_000_000_000, 1_000_000_000_000)),
+            weapons: Some((40, (0..PLAYER_INFO_WEAPONS as u32).map(|i| 0xFFFF_FF00 | i).collect())),
+        };
+        let EventPayload::Chat { text } = encode_player_info(&full) else { panic!() };
+        assert!(text.len() <= MAX_CHAT_BYTES, "{} bytes", text.len());
+        assert_eq!(d(encode_player_info(&full)), Some(SessionEvent::PlayerInfo(full.clone())));
+        // More weapons than fit: the count stays, the list is cut.
+        let many = PlayerInfo { weapons: Some((30, (0..30).collect())), ..full.clone() };
+        let Some(SessionEvent::PlayerInfo(back)) = d(encode_player_info(&many)) else { panic!() };
+        assert_eq!(back.weapons.map(|(n, w)| (n, w.len())), Some((30, PLAYER_INFO_WEAPONS)));
+        let hidden = PlayerInfo { money: None, weapons: None, ..full };
+        assert_eq!(d(encode_player_info(&hidden)), Some(SessionEvent::PlayerInfo(hidden)));
+        assert_eq!(d(EventPayload::Chat { text: "$VLMP:PI:1:2:3:4:5:x:-:-:".into() }), None, "bad money");
+        assert_eq!(d(EventPayload::Chat { text: "$VLMP:PI:1:2:3".into() }), None);
+        assert_eq!(d(encode_staff_state(true, 3)), Some(SessionEvent::StaffState { invisible: true, new_reports: 3 }));
+        assert_eq!(d(encode_staff_state(false, 0)), Some(SessionEvent::StaffState { invisible: false, new_reports: 0 }));
     }
 
     #[test]

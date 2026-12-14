@@ -19,8 +19,8 @@ pub fn role_perms(r: u8) -> u32 {
     match r {
         role::OWNER => ALL,
         role::ADMIN => ALL & !STAFF & !SERVER_CONTROL,
-        role::MODERATOR => KICK | BAN | UNBAN | TP | BRING | SPECTATE | INVISIBLE | SEE_INVENTORY | ANNOUNCE | LOGS,
-        role::HELPER => KICK | TP | SPECTATE | LOGS,
+        role::MODERATOR => KICK | BAN | UNBAN | TP | BRING | SPECTATE | INVISIBLE | SEE_INVENTORY | ANNOUNCE | LOGS | MUTE,
+        role::HELPER => KICK | TP | SPECTATE | LOGS | MUTE,
         _ => 0,
     }
 }
@@ -234,7 +234,12 @@ impl Server {
             return Vec::new();
         }
         let (r, p) = self.role_of(id);
-        self.send_event(id, 0, encode_role(r, p), now)
+        let mut out = self.send_event(id, 0, encode_role(r, p), now);
+        if p & perm::INVISIBLE == 0 && self.is_invisible(id) {
+            out.extend(self.set_invisible(id, false, now));
+        }
+        out.extend(self.send_staff_state(id, now));
+        out
     }
 
     /// Sends the role again to whoever is online under `key`.
@@ -374,7 +379,7 @@ mod tests {
         assert_eq!(role_perms(role::ADMIN), perm::ALL & !perm::STAFF & !perm::SERVER_CONTROL);
         let m = role_perms(role::MODERATOR);
         assert!(m & perm::BAN != 0 && m & perm::BAN_PERM == 0 && m & perm::ECONOMY == 0 && m & perm::NOCLIP == 0);
-        assert_eq!(role_perms(role::HELPER), perm::KICK | perm::TP | perm::SPECTATE | perm::LOGS);
+        assert_eq!(role_perms(role::HELPER), perm::KICK | perm::TP | perm::SPECTATE | perm::LOGS | perm::MUTE);
         assert_eq!(role_perms(role::PLAYER), 0);
         assert_eq!(parse_role("Moderator"), Some(role::MODERATOR));
         assert_eq!(parse_role("player"), None);
@@ -400,7 +405,7 @@ mod tests {
         assert_eq!(parse_perm_changes("ban"), Err("ban".into()));
         assert_eq!(parse_perm_changes("+fly"), Err("+fly".into()));
         let m = Member { role: role::HELPER, add: perm::BAN, remove: perm::KICK, name: "Ann".into() };
-        assert_eq!(m.perms(), perm::TP | perm::SPECTATE | perm::LOGS | perm::BAN);
+        assert_eq!(m.perms(), perm::TP | perm::SPECTATE | perm::LOGS | perm::MUTE | perm::BAN);
         assert_eq!(perm_changes_text(m.add, m.remove), "-kick +ban");
         let line = m.to_line("fluxer:7");
         assert_eq!(Member::from_line(&line), Some(("fluxer:7".into(), m)));

@@ -423,6 +423,7 @@ impl Server {
         let mut out = Vec::new();
         for id in &staff {
             out.extend(self.tell(*id, &line, now));
+            out.extend(self.note_report_for(*id, now));
         }
         let text = if staff.is_empty() { "Report saved; the staff will read it (none online now)".to_owned() } else { format!("Report sent to {} staff online", staff.len()) };
         out.extend(self.tell(sender, &text, now));
@@ -435,12 +436,13 @@ impl Server {
             return self.tell(sender, "You can't read reports (needs the logs permission)", now);
         }
         let n = rest.trim().parse::<usize>().unwrap_or(10).clamp(1, 50);
+        let mut out = self.reports_read(sender, now);
         let lines: Vec<String> =
             self.reports.last(n).into_iter().map(|r| format!("#{} {} {} reported {}: {}", r.id, utc_date(r.at), r.by, r.target, r.reason)).collect();
         if lines.is_empty() {
-            return self.tell(sender, "No reports", now);
+            out.extend(self.tell(sender, "No reports", now));
+            return out;
         }
-        let mut out = Vec::new();
         for l in lines {
             out.extend(self.tell(sender, &l, now));
         }

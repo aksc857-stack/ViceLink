@@ -72,9 +72,11 @@ Console (runs as the owner and can do everything, also to owners; no /login):
   ban <player|number|name> [30m|2h|7d|2w|perm] [reason]   (no time = permanent)
   unban <name|number|#ban id> | bans
   player <number>   (who has that player number here, their role and ban)
+  mute <player> [10m|2h|1d] [reason] | unmute <player>   (memory only: a restart lifts mutes)
+  pinfo <player>   (ping, time here, kills/deaths, money) | rules   (rules.txt next to server.ini)
   staff | staff add <player|number> <owner|admin|moderator|helper> | staff remove <player|number>
   staff perms <player|number> +ban -kick   (permissions: kick ban ban_perm unban tp bring invisible
-    noclip spectate economy see_inventory announce rules staff logs update server_control)
+    noclip spectate economy see_inventory announce rules staff logs update server_control mute)
   audit [n] | undo <audit id> | reports [n]
   password <new> | password off   (join password, saved to server.ini; private = true needs one)
   money <player> | inv <player> | give/take <player> cash|bank <amount> | give/take <player> weapon <name>
