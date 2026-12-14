@@ -1,6 +1,9 @@
 //! Cars that can be spawned from the menu (0.19.0): 64-bit model hashes of GTA VI 1.0.2.1.
 //! Generated from the vehicle catalog of VISE (https://github.com/letilav0/VISE, MIT licence,
 //! Copyright (c) the VISE contributors). Trailers, trains and damage variants are left out.
+//! Types checked against the game's own files (the `vehicles_<type>.rpf` each model is packed in,
+//! 0.21.0): Ragno is a scooter, Clarion, Tao and Blade 500 are boats, DZY 200/80 are drones, and
+//! Airmule is the airport train (left out like the other trains).
 
 /// Category names, in menu order.
 pub const CATEGORIES: &[&str] = &[
@@ -33,7 +36,7 @@ pub const CARS: &[(u64, &str, u8)] = &[
     (0x9132b1fa6b156c7c, "Progen Emerus", 0),
     (0x53a3f4ae497e0c3b, "Piccia Furia", 0),
     (0xfc18ef4cce88602d, "Grotti Itali RSX", 0),
-    (0x5cc62112f58b4e42, "Taci Ragno", 0),
+    (0x5cc62112f58b4e42, "Taci Ragno", 11),
     (0xc5dfeb180225a12a, "Pegassi Tempesta", 0),
     (0x98616824b640027a, "Truffade Thrax", 0),
     (0xb6d4dcd1e5accbe0, "Pegassi Vitello", 0),
@@ -111,7 +114,7 @@ pub const CARS: &[(u64, &str, u8)] = &[
     (0x460ae9e4bc7992d1, "Ubermacht APOC", 4),
     (0x6ca96923a869ba29, "'93 Dundreary Arcturus", 5),
     (0x3e06c57806fdecd2, "Karin Asterope GZ", 5),
-    (0xe8c66ff6f335d9c2, "Clarion", 5),
+    (0xe8c66ff6f335d9c2, "Clarion", 13),
     (0x8db3b5e206eaca67, "'85 Albany Emperor", 5),
     (0x096412be222f408b, "'98 Karin Feroci", 5),
     (0xf859babfba9680c7, "Karin Intruder", 5),
@@ -129,7 +132,7 @@ pub const CARS: &[(u64, &str, u8)] = &[
     (0x1a57dbc37e9f7092, "BF Greta", 6),
     (0x585d8e38d55ed8b4, "Maibatsu Iota", 6),
     (0xe72c86983fef4c16, "Vapid Lowline", 6),
-    (0xfa7e8f53297907dc, "Nagasaki Tao", 6),
+    (0xfa7e8f53297907dc, "Nagasaki Tao", 13),
     (0xbcaf15c845737bdd, "Karin Vivanite", 6),
     (0x96ced66c211414ed, "Vapid Aleutian", 7),
     (0xf6a2671db763f034, "Karin Allander", 7),
@@ -158,8 +161,8 @@ pub const CARS: &[(u64, &str, u8)] = &[
     (0xf72d33977c9e3bbb, "Nagasaki Street Blazer", 8),
     (0xaebbe86dff3fac68, "'82 Canis Crawler", 8),
     (0x10b562dec1e138aa, "'67 Dominator Buggy", 8),
-    (0xa63baa8e11cbbcff, "DZY 200", 8),
-    (0x82626dc593d0a997, "DZY 80", 8),
+    (0xa63baa8e11cbbcff, "DZY 200", 14),
+    (0x82626dc593d0a997, "DZY 80", 14),
     (0xfdf0d712cd97f52c, "'95 Annis Hellion", 8),
     (0x42dc813eb4c33611, "Canis Kamacho", 8),
     (0x218ed6596df2b209, "Vapid Marshall", 8),
@@ -201,7 +204,7 @@ pub const CARS: &[(u64, &str, u8)] = &[
     (0x96e180fbd7265f71, "'79 Bravado Youga XL", 10),
     (0x303fce14bf767611, "Principe Alvino V1", 11),
     (0x94a0ad092c470c9d, "LCC Avarus", 11),
-    (0x0af5430c4343839e, "Blade 500", 11),
+    (0x0af5430c4343839e, "Blade 500", 13),
     (0x736d06980a834213, "Nagasaki Carbon RS", 11),
     (0x0664e3ecef2012c2, "'72 Western Cliffhanger", 11),
     (0xbbe573f0b7da49a8, "Dinka Double-T", 11),
@@ -267,7 +270,6 @@ pub const CARS: &[(u64, &str, u8)] = &[
     (0x82db2b6c2c21a79a, "Buckingham Swift", 14),
     (0xd1ac77f0e14dbc67, "Buckingham Volatus", 14),
     (0xa10bb1f7eda7d841, "Streamer 216-C", 15),
-    (0x36d5b35f2db4decf, "Airmule", 15),
     (0xafbe251620daf34d, "Mammoth Dodo", 15),
     (0xa44599a225b944ee, "Bottcher Duster", 15),
     (0x01707a893e970344, "Lapwing 300-H", 15),
@@ -342,6 +344,17 @@ mod tests {
             assert!(usize::from(c.2) < super::CATEGORIES.len());
             assert!(seen.insert(c.0), "{} twice", c.1);
         }
-        assert_eq!(super::CARS.len(), 291);
+        assert_eq!(super::CARS.len(), 290);
+    }
+
+    #[test]
+    fn types_follow_the_game_files() {
+        // 0.21.0 test: picking the Ragno under Super spawned a scooter (vehicles_motorbikes.rpf).
+        let cat = |name: &str| super::CARS.iter().find(|c| c.1 == name).map(|c| super::CATEGORIES[usize::from(c.2)]);
+        assert_eq!(cat("Taci Ragno"), Some("Motorcycles"));
+        assert_eq!((cat("Clarion"), cat("Nagasaki Tao"), cat("Blade 500")), (Some("Boats & Watercraft"), Some("Boats & Watercraft"), Some("Boats & Watercraft")));
+        assert_eq!((cat("DZY 200"), cat("DZY 80")), (Some("Helicopters"), Some("Helicopters")));
+        assert_eq!(cat("Airmule"), None, "a train");
+        assert!(super::in_category(0).all(|c| c.1 != "Taci Ragno"));
     }
 }

@@ -13,11 +13,11 @@ pub(super) fn tools_pages() -> Vec<MenuPage> {
             vec![
                 MenuItem::action("tools_waypoint", "Teleport to Waypoint").with_detail("Through the sky, lands on the ground"),
                 MenuItem::submenu("weapons", "Weapon List", "weapons").with_detail("Pick any weapon"),
-                MenuItem::action("tools_weap_all", "Give Every Weapon").with_detail("Weapons only: no sports items or tools"),
+                MenuItem::action("tools_weap_all", "Give Every Weapon").with_detail("Guns and throwables: no melee, sports items or tools"),
                 MenuItem::action("tools_loadout_save", "Save My Loadout").with_detail("The weapons you carry now, kept with your account"),
                 MenuItem::action("tools_loadout_load", "Load Saved Loadout"),
                 MenuItem::action("tools_weap_remove", "Remove All Weapons"),
-                MenuItem::submenu("cars", "Spawn a Car", "cars").with_detail("291 cars, boats and aircraft"),
+                MenuItem::submenu("cars", "Spawn a Car", "cars").with_detail(format!("{} cars, boats and aircraft", crate::cars_table::CARS.len())),
                 MenuItem::submenu("saved_cars", "My Saved Cars", "saved_cars").with_detail("With every part, kept with your account"),
                 MenuItem::action("tools_car_save", "Save This Car").with_detail("Model, paint and every part"),
                 MenuItem::action("tools_car_repair", "Repair This Car"),
@@ -88,10 +88,12 @@ impl MpMenuController {
     pub(super) fn sync_tools_pages(&mut self) {
         self.sync_home_pages();
         let (class, class_name) = crate::weapons::MENU_CLASSES.get(self.weap_class).copied().unwrap_or(crate::weapons::MENU_CLASSES[0]);
-        let mut weapons = vec![
-            MenuItem::choice("weap_class", "Group", crate::weapons::MENU_CLASSES.iter().map(|c| c.1.to_owned()).collect(), self.weap_class),
-            MenuItem::action("weap_class_all", format!("Give All {class_name}")),
-        ];
+        let mut weapons = vec![MenuItem::choice("weap_class", "Group", crate::weapons::MENU_CLASSES.iter().map(|c| c.1.to_owned()).collect(), self.weap_class)];
+        if class == crate::weapons::WeaponClass::Melee {
+            weapons.push(MenuItem::label("weap_class_one", "You carry one melee weapon", "Pick it below"));
+        } else {
+            weapons.push(MenuItem::action("weap_class_all", format!("Give All {class_name}")));
+        }
         weapons.extend(crate::weapons::of_class(class).into_iter().map(|h| MenuItem::action(format!("weap_{h:08x}"), crate::weapons::display_name(h))));
 
         let mut cars = vec![MenuItem::choice("car_cat", "Type", crate::cars_table::CATEGORIES.iter().map(|c| (*c).to_owned()).collect(), self.car_cat)];

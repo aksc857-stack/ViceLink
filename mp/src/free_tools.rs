@@ -159,6 +159,27 @@ pub fn queue_weapons_first(weapons: Vec<u32>) {
     }
 }
 
+/// The weapons a group request gives (`None`: Give Every Weapon). The game carries one melee
+/// weapon: each extra one is put in the hand and dropped, one a second (0.20.0 log: 33 melee
+/// given, hammers, wrenches and spades changed in the hand by themselves for 70 s and fell to
+/// the ground). So a group never gives melee, and "every weapon" has no sports items or tools.
+pub fn group_weapons(class: Option<crate::weapons::WeaponClass>) -> Vec<u32> {
+    use crate::weapons::{MENU_CLASSES, WeaponClass as C, of_class};
+    match class {
+        Some(C::Melee) => Vec::new(),
+        Some(c) => of_class(c),
+        None => MENU_CLASSES.iter().filter(|(c, _)| !matches!(c, C::Melee | C::Sports | C::Tool)).flat_map(|&(c, _)| of_class(c)).collect(),
+    }
+}
+
+/// `list` with only its first melee weapon (a saved loadout from before 0.21.0 may hold many).
+pub fn one_melee(list: Vec<u32>) -> Vec<u32> {
+    let mut melee = false;
+    list.into_iter()
+        .filter(|&w| crate::weapons::class_of(w) != Some(crate::weapons::WeaponClass::Melee) || !std::mem::replace(&mut melee, true))
+        .collect()
+}
+
 /// No weapon request waits.
 pub fn weapons_idle() -> bool {
     state().weapons.is_empty()
@@ -517,6 +538,20 @@ mod tests {
         let car = SavedCar { name: "Itali RSX".into(), model: 0xfc18_ef4c_ce88_602d, kit: 0x861c_5263, preset: 0x47_844df, parts: parts.clone() };
         let (_, c, _) = parse(&format_file(&[], &[car], 1));
         assert_eq!(c[0].parts, parts, "every part comes back, not only the first 64");
+    }
+
+    #[test]
+    fn groups_never_give_melee_tools_or_sports() {
+        use crate::weapons::{WeaponClass as C, class_of};
+        let all = group_weapons(None);
+        assert!(all.len() > 40, "{}", all.len());
+        assert!(all.iter().all(|&w| !matches!(class_of(w), Some(C::Melee | C::Sports | C::Tool))));
+        assert!(all.contains(&0x362c_337e), "Girardi ES9");
+        assert!(!all.contains(&0x573f_e73a) && !all.contains(&0x5357_41a4), "no Claw Hammer, no Wrench");
+        assert!(group_weapons(Some(C::Melee)).is_empty());
+        assert_eq!(group_weapons(Some(C::Pistol)), crate::weapons::of_class(C::Pistol));
+        // Baton, Girardi ES9, Claw Hammer, Wrench: the first melee stays.
+        assert_eq!(one_melee(vec![0x3043_58ed, 0x362c_337e, 0x573f_e73a, 0x5357_41a4]), vec![0x3043_58ed, 0x362c_337e]);
     }
 
     #[test]

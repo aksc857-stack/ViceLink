@@ -11,7 +11,8 @@
 //! - `_ADD_WEAPON_OBJECT_COMPONENTS(obj, array)` (`0x04A7E7C0` -> `0x4ABDAB0`) reads the same
 //!   layout (the array itself, not a cell).
 //! - A weapon goes with `_REMOVE_WEAPON_FROM_PED_BY_GUID(ped, &guid, joaat("default"))`, the
-//!   guid from `_INVENTORY_FIND_GUID_FROM_ITEMID(inventory of the ped, weapon hash)`.
+//!   guid from `_INVENTORY_FIND_GUID_FROM_ITEMID(inventory of the ped, weapon hash)`: the ped
+//!   handle in slots 0-1, a pointer to the GUID in slot 2 (see [`remove_weapon`]).
 
 use crate::entity::{GameThread, ScriptHandle};
 use crate::natives::{self, Arg};
@@ -82,11 +83,30 @@ pub fn remove_weapon(gt: &GameThread, base: u64, ped: ScriptHandle, weapon: u32)
     let Some(guid) = find() else {
         return false;
     };
-    // The handler reads the GUID by value from slots 0-1, an optional out pointer from slot 2 and the
-    // reason from slot 3; the ped comes from the item itself (0x04A8D3D0 -> 0x04AA4F90).
-    natives::call(gt, base, REMOVE_WEAPON_FROM_PED_BY_GUID, &[Arg::U64(guid[0]), Arg::U64(guid[1]), Arg::U64(0), Arg::U32(REASON_DEFAULT)]);
-    // Its status code is not proven, so the inventory is asked again.
-    find().is_none()
+    // 1.0.2.1 handler (0x04A8D3D0 -> 0x04AA4F90): slots 0-1 go to 0x526E340 like the ped handle
+    // of INVENTORY_GET_INVENTORY_ID_FROM_PED (the item's owner), slot 2 is a pointer to the GUID,
+    // slot 3 the reason; the scripts call it `(ped, &guid, joaat("default"))`. Until 0.21.0 the
+    // GUID went in slots 0-1 and slot 2 was 0, so nothing was ever removed.
+    // The GUID is read as four u32 (0x10FF7B0, see [`guid_words`]); FIND hands back the item's raw
+    // 16 bytes. Which order the inventory keys on is not proven yet: the rebuilt raw order first,
+    // then the bytes as FIND gave them. A GUID that matches no item removes nothing.
+    for keep in [true, false] {
+        let words = guid_words(guid, keep);
+        natives::call(gt, base, REMOVE_WEAPON_FROM_PED_BY_GUID, &[Arg::Handle(ped), Arg::U64(words.as_ptr() as u64), Arg::U32(REASON_DEFAULT)]);
+        // Its status code is not proven, so the inventory is asked again.
+        if find().is_none() {
+            return true;
+        }
+    }
+    false
+}
+
+/// The four u32 the remove handler reads at the GUID pointer. It rebuilds the GUID as
+/// `(w[0] << 32 | w[1], w[2] << 32 | w[3])`; `keep`: words that rebuild `guid` as it is, else
+/// `guid`'s own bytes in memory order.
+fn guid_words(guid: [u64; 2], keep: bool) -> [u32; 4] {
+    let (lo, hi) = (|q: u64| q as u32, |q: u64| (q >> 32) as u32);
+    if keep { [hi(guid[0]), lo(guid[0]), hi(guid[1]), lo(guid[1])] } else { [lo(guid[0]), hi(guid[0]), lo(guid[1]), hi(guid[1])] }
 }
 
 /// Fills `ped`'s ammo for `weapon` up to the game's maximum for its ammo type. `None` when the
@@ -117,5 +137,16 @@ mod tests {
             assert_eq!(*(p.add(0x2C) as *const u32), 9);
         }
         assert_eq!(a.keys(), vec![7, 9]);
+    }
+
+    #[test]
+    fn guid_words_rebuild_like_the_game() {
+        // 0x10FF7B0: q0 = w[0] << 32 | w[1], q1 = w[2] << 32 | w[3].
+        let rebuild = |w: [u32; 4]| [u64::from(w[0]) << 32 | u64::from(w[1]), u64::from(w[2]) << 32 | u64::from(w[3])];
+        let g = [0x1111_2222_3333_4444, 0x5555_6666_7777_8888];
+        assert_eq!(rebuild(super::guid_words(g, true)), g);
+        let raw = super::guid_words(g, false);
+        // SAFETY: reading the 16 bytes of a local array.
+        assert_eq!(raw, unsafe { core::mem::transmute::<[u64; 2], [u32; 4]>(g) }, "memory order");
     }
 }
