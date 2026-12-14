@@ -2236,7 +2236,10 @@ impl<'a> QuadBuilder<'a> {
 
 /// The console as a terminal: a dark band across the top of the screen (46 % high), the title and
 /// key hints on top, the log filling the middle (newest at the bottom, long lines wrapped), and the
-/// `>` command line on a darker strip, a rose line under it all.
+/// `>` command line on a darker strip, a rose line under it all. A list tab ([`TerminalView::list`])
+/// draws the page's rows first and the newest log lines under them.
+///
+/// [`TerminalView::list`]: crate::model::TerminalView::list
 fn layout_terminal(b: &mut QuadBuilder<'_>, page: &MenuPage, term: &crate::model::TerminalView, vw: f32, vh: f32, scale: f32) -> Rect {
     let s = |v: f32| (v * scale).round();
     let (pad, title_px, hint_px, line_px, input_px) = (s(20.0), s(16.0), s(13.0), s(15.0), s(17.0));
@@ -2247,19 +2250,25 @@ fn layout_terminal(b: &mut QuadBuilder<'_>, page: &MenuPage, term: &crate::model
     let head_y = s(14.0);
     b.push_text(pad, head_y, title_px, &term.title, t::ACCENT, false);
     let mut tx = pad + b.atlas().measure_text(title_px, &term.title).width + s(22.0);
+    // The tab row is the page's first choice item; it is drawn here, not as a row.
+    let tab_item = if term.tabs.len() > 1 { page.items.iter().position(|it| matches!(it.kind, MenuItemKind::Choice { .. })) } else { None };
     if term.tabs.len() > 1 {
         for (i, name) in term.tabs.iter().enumerate() {
             let on = i == term.tab;
             let w = b.atlas().measure_text(hint_px, name).width;
             if on {
                 b.push_round_rect(tx - s(8.0), head_y - s(3.0), w + s(16.0), title_px + s(6.0), s(5.0), t::ACCENT_SOFT);
+                // The tab row itself selected (Left / Right switch): a rose line under the tab.
+                if term.list && tab_item == Some(page.selected) {
+                    b.push_rect(tx - s(8.0), head_y + title_px + s(4.0), w + s(16.0), s(2.0).max(1.0), t::ACCENT);
+                }
             }
             b.push_text(tx, head_y + s(2.0), hint_px, name, if on { t::ACCENT } else { t::MUTED }, false);
             tx += w + s(22.0);
         }
     }
-    // A click on the tabs moves to the next one (the tab row is the page's choice item).
-    if let Some(i) = page.items.iter().position(|it| matches!(it.kind, MenuItemKind::Choice { .. })) {
+    // A click on the tabs moves to the next one.
+    if let Some(i) = tab_item {
         b.hit(Rect::new(0.0, 0.0, tx.max(pad), head_y + title_px + s(8.0)), HitTarget::Item(i));
     }
     let hint_w = b.atlas().measure_text(hint_px, &term.hints).width;
@@ -2268,9 +2277,12 @@ fn layout_terminal(b: &mut QuadBuilder<'_>, page: &MenuPage, term: &crate::model
     }
     // The log, bottom up.
     let line_h = (b.atlas().measure_text(line_px, "Ag").height + s(5.0)).round();
-    let top = head_y + title_px + s(16.0);
+    let mut top = head_y + title_px + s(16.0);
     let bottom = h - bar_h - s(8.0);
     let max_w = vw - pad * 2.0;
+    if term.list {
+        top = terminal_rows(b, page, tab_item, top, bottom, line_h, vw, scale);
+    }
     let mut rows: Vec<(String, Rgba)> = Vec::new();
     for l in &term.lines {
         let color = if l.starts_with("> ") { t::ACCENT } else if l.starts_with("Console: ") { t::TEXT } else { t::TEXT2 };
@@ -2279,7 +2291,7 @@ fn layout_terminal(b: &mut QuadBuilder<'_>, page: &MenuPage, term: &crate::model
             rows.push((w, color));
         }
     }
-    let fit = (((bottom - top) / line_h).floor().max(1.0)) as usize;
+    let fit = if bottom - top < line_h { 0 } else { ((bottom - top) / line_h).floor() as usize };
     let end = rows.len().saturating_sub(term.scroll.min(rows.len().saturating_sub(fit)));
     let start = end.saturating_sub(fit);
     let mut y = bottom - line_h * (end - start) as f32;
@@ -2287,7 +2299,7 @@ fn layout_terminal(b: &mut QuadBuilder<'_>, page: &MenuPage, term: &crate::model
         b.push_text(pad, y.round(), line_px, text, *color, false);
         y += line_h;
     }
-    if end < rows.len() {
+    if end < rows.len() && fit > 0 {
         let more = format!("{} newer lines below (PgDn)", rows.len() - end);
         let w = b.atlas().measure_text(hint_px, &more).width;
         b.push_text(vw - pad - w, bottom - line_h, hint_px, &more, t::WARN, false);
@@ -2299,13 +2311,26 @@ fn layout_terminal(b: &mut QuadBuilder<'_>, page: &MenuPage, term: &crate::model
         MenuItemKind::TextInput(f) => Some(f),
         _ => None,
     });
-    if let Some(i) = page.items.iter().position(|it| matches!(it.kind, MenuItemKind::TextInput(_))) {
+    // On a list tab the strip edits the selected text box; on the Console tab, the command line.
+    let bar_item = if term.list { field.map(|_| page.selected) } else { page.items.iter().position(|it| matches!(it.kind, MenuItemKind::TextInput(_))) };
+    if let Some(i) = bar_item {
         b.hit(Rect::new(0.0, by, vw, bar_h), HitTarget::Item(i));
     }
     let ty = by + ((bar_h - input_px) * 0.5).round() - s(1.0);
     b.push_text(pad, ty, input_px, ">", t::TEXT, false);
     let ix = pad + s(18.0);
-    if let Some(f) = field {
+    if term.list && field.is_none_or(|f| !f.editing && f.value.is_empty()) {
+        // What Enter acts on, or the box's hint until something is typed.
+        let what = match page.items.get(page.selected) {
+            Some(it) if Some(page.selected) != tab_item => match &it.kind {
+                MenuItemKind::TextInput(f) => format!("{}: {}", it.label, f.placeholder),
+                _ => it.label.clone(),
+            },
+            _ => String::new(),
+        };
+        let what = b.atlas().truncate_to_width(input_px, &what, vw - ix - pad);
+        b.push_text(ix, ty, input_px, &what, t::MUTED, false);
+    } else if let Some(f) = field {
         b.push_text(ix, ty, input_px, &f.value, t::TEXT, false);
         let before: String = f.value.chars().take(f.cursor).collect();
         let cx = ix + b.atlas().measure_text(input_px, &before).width + s(1.0);
@@ -2313,4 +2338,66 @@ fn layout_terminal(b: &mut QuadBuilder<'_>, page: &MenuPage, term: &crate::model
     }
     b.push_rect(0.0, h, vw, s(3.0).max(2.0), t::ACCENT);
     Rect::new(0.0, 0.0, vw, h + s(3.0))
+}
+
+/// A list tab's rows inside the terminal (every item but the tab row): `>` and a rose tint on the
+/// selected one, the label, its value (`< choice >`, toggle, text typed or the hint) and the detail
+/// on the right; scrolls to keep the selection shown. Returns where the log starts under them.
+#[allow(clippy::too_many_arguments)]
+fn terminal_rows(b: &mut QuadBuilder<'_>, page: &MenuPage, tab_item: Option<usize>, top: f32, bottom: f32, line_h: f32, vw: f32, scale: f32) -> f32 {
+    let s = |v: f32| (v * scale).round();
+    let (pad, px) = (s(20.0), s(15.0));
+    let row_h = line_h + s(6.0);
+    let rows: Vec<usize> = (0..page.items.len()).filter(|&i| Some(i) != tab_item).collect();
+    // Two thirds of the band for the rows, the rest for the newest answers.
+    let room = (((bottom - top) * 0.66 / row_h).floor() as usize).max(1);
+    let first = rows.iter().position(|&i| i >= page.scroll_offset).unwrap_or(0);
+    let start = match rows.iter().position(|&i| i == page.selected) {
+        Some(sel) if sel < first => sel,
+        Some(sel) if sel >= first + room => sel + 1 - room,
+        _ => first,
+    }
+    .min(rows.len().saturating_sub(room));
+    let end = (start + room).min(rows.len());
+    let lx = pad + s(18.0);
+    let label_w = rows.iter().map(|&i| b.atlas().measure_text(px, &page.items[i].label).width).fold(0.0, f32::max).min((vw - pad * 2.0) * 0.32);
+    let right = vw - pad - s(10.0);
+    let mut y = top;
+    for &i in &rows[start..end] {
+        let it = &page.items[i];
+        let sel = i == page.selected && it.is_selectable();
+        if sel {
+            b.push_round_rect(pad - s(8.0), y, vw - pad * 2.0 + s(16.0), row_h, s(5.0), t::ACCENT_SOFT);
+        }
+        let ty = (y + (row_h - px) * 0.5 - s(1.0)).round();
+        if sel {
+            b.push_text(pad, ty, px, ">", t::ACCENT, false);
+        }
+        let label_c = if !it.enabled { t::DISABLED } else if matches!(it.kind, MenuItemKind::Label { .. }) { t::TEXT2 } else { t::TEXT };
+        let label = b.atlas().truncate_to_width(px, &it.label, label_w);
+        b.push_text(lx, ty, px, &label, label_c, false);
+        let (value, value_c) = match &it.kind {
+            MenuItemKind::TextInput(f) if f.value.is_empty() && !f.editing => (f.placeholder.clone(), t::MUTED),
+            MenuItemKind::TextInput(f) => (if f.masked { "*".repeat(f.value.chars().count()) } else { f.value.clone() }, t::TEXT),
+            MenuItemKind::Choice { .. } => (format!("<  {}  >", it.right_text().unwrap_or_default()), if sel { t::ACCENT } else { t::TEXT }),
+            MenuItemKind::Toggle { value, .. } => (format!("[{}]", it.right_text().unwrap_or_default()), if *value { t::GOOD } else { t::MUTED }),
+            _ => (it.right_text().unwrap_or_default(), t::TEXT2),
+        };
+        let detail_w = if it.detail.is_empty() { 0.0 } else { b.atlas().measure_text(px, &it.detail).width.min((right - lx) * 0.4) };
+        let vx = if it.label.is_empty() { lx } else { lx + label_w + s(28.0) };
+        let value = b.atlas().truncate_to_width(px, &value, (right - vx - detail_w - s(16.0)).max(0.0));
+        b.push_text(vx, ty, px, &value, value_c, false);
+        if detail_w > 0.0 {
+            let detail = b.atlas().truncate_to_width(px, &it.detail, detail_w);
+            let w = b.atlas().measure_text(px, &detail).width;
+            b.push_text(right - w, ty, px, &detail, t::MUTED, false);
+        }
+        b.hit(Rect::new(0.0, y, vw, row_h), HitTarget::Item(i));
+        y += row_h;
+    }
+    draw_scrollbar(b, vw - s(8.0), top, y - top, start, end - start, rows.len(), scale);
+    // A line between the rows and the log.
+    let y = y + s(6.0);
+    b.push_rect(pad, y, vw - pad * 2.0, s(1.0).max(1.0), t::DIVIDER);
+    y + s(8.0)
 }

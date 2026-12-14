@@ -33,6 +33,7 @@ pub(super) struct ConsoleState {
 
 const HISTORY_MAX: usize = 50;
 const HINTS: &str = "Enter runs  ·  Up/Down history  ·  Left/Right tabs  ·  PgUp/PgDn scroll  ·  Tab completes  ·  Esc closes";
+const LIST_HINTS: &str = "Up/Down picks  ·  Enter acts  ·  Left/Right changes (on the tabs: switches)  ·  Esc goes back";
 
 /// Commands the console can complete (ours and the server's).
 const COMMANDS: &[&str] = &[
@@ -119,15 +120,17 @@ impl MpMenuController {
         self.sync_console();
     }
 
-    /// The console as a terminal: title, tabs, key hints and every chat and answer line.
-    fn terminal_view(&self, tabs: Vec<String>, tab: usize) -> vicelink_mp_ui::TerminalView {
+    /// The console as a terminal: title, tabs, key hints and every chat and answer line. `list`:
+    /// a tab of rows (every tab but Console, and the player page) drawn in the same band.
+    fn terminal_view(&self, title: &str, tabs: Vec<String>, tab: usize, list: bool) -> vicelink_mp_ui::TerminalView {
         vicelink_mp_ui::TerminalView {
-            title: "Console".to_owned(),
-            hints: HINTS.to_owned(),
+            title: title.to_owned(),
+            hints: if list { LIST_HINTS } else { HINTS }.to_owned(),
             lines: crate::chat::all_lines(),
-            scroll: self.console.scroll,
+            scroll: if list { 0 } else { self.console.scroll },
             tabs,
             tab,
+            list,
         }
     }
 
@@ -136,9 +139,14 @@ impl MpMenuController {
         self.console_tab().name()
     }
 
-    /// `true` while the console's terminal (its Console tab) is on screen.
+    /// `true` while the console's command line and log (its Console tab) are on screen.
     pub fn console_terminal_shown(&self) -> bool {
-        self.ui.menu.is_open() && self.ui.menu.current_page_id() == "console" && self.ui.menu.page("console").is_some_and(|p| p.terminal.is_some())
+        self.ui.menu.is_open() && self.ui.menu.current_page_id() == "console" && self.ui.menu.page("console").is_some_and(|p| p.terminal.as_ref().is_some_and(|t| !t.list))
+    }
+
+    /// `true` while any console tab (or its player page) is on screen: the band shows the lines.
+    pub fn console_band_shown(&self) -> bool {
+        self.ui.menu.is_open() && self.ui.menu.current_page().is_some_and(|p| matches!(p.id.as_str(), "console" | DETAIL) && p.terminal.is_some())
     }
 
     /// New chat lines or answers since the terminal was drawn: draw them (the scroll stays put).
@@ -151,8 +159,10 @@ impl MpMenuController {
         if self.ui.menu.page("console").is_some_and(|p| p.terminal.is_some()) {
             let lines = crate::chat::all_lines();
             self.ui.with_menu_mut(|m| {
-                if let Some(t) = m.page_mut("console").and_then(|p| p.terminal.as_mut()) {
-                    t.lines = lines;
+                for id in ["console", DETAIL] {
+                    if let Some(t) = m.page_mut(id).and_then(|p| p.terminal.as_mut()) {
+                        t.lines = lines.clone();
+                    }
                 }
             });
         }
@@ -334,15 +344,17 @@ impl MpMenuController {
             }
         }
         let detail = self.detail_items(p);
-        let term = (tab == Tab::Console).then(|| self.terminal_view(names, at));
+        let term = self.terminal_view("Console", names, at, tab != Tab::Console);
+        let detail_term = detail.as_ref().map(|(name, _)| self.terminal_view(&format!("Console  ·  {name}"), Vec::new(), 0, true));
         self.ui.with_menu_mut(|m| {
             replace_keeping_inputs(m, "console", items);
             if let Some(page) = m.page_mut("console") {
-                page.terminal = term;
+                page.terminal = Some(term);
             }
             if let Some((title, items)) = detail {
                 if let Some(page) = m.page_mut(DETAIL) {
                     page.title = title;
+                    page.terminal = detail_term;
                 }
                 replace_keeping_inputs(m, DETAIL, items);
             } else if m.current_page_id() == DETAIL {
