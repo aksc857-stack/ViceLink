@@ -275,6 +275,39 @@ fn screens() -> Vec<(&'static str, MpMenuController)> {
         c.handle_event(InputEvent::Char(ch));
     }
     v.push(("v16-console-terminal", c));
+    // Every console tab keeps the terminal band: Right on the empty command line steps the tabs.
+    let console_tab = |right: usize| {
+        let mut c = controller();
+        c.sync_session(&connected("Sunset Drive Free Roam", 12, false), &HostStatusSnapshot::idle(true), None);
+        c.open_console();
+        for _ in 0..right {
+            c.handle_event(InputEvent::Right);
+        }
+        c
+    };
+    let mut c = console_tab(1);
+    select(&mut c, "con_p_10");
+    v.push(("v20-console-players", c));
+    v.push(("v20-console-server", console_tab(2)));
+    let mut c = console_tab(3);
+    select(&mut c, "con_rep_text");
+    v.push(("v20-console-report", c));
+    {
+        use vicelink_mp_server::SessionEvent;
+        use vicelink_mp_server::session_events::{PlayerInfo, perm, role};
+        let all = perm::KICK | perm::BAN | perm::UNBAN | perm::MUTE | perm::SPECTATE | perm::BRING | perm::TP | perm::INVISIBLE | perm::ANNOUNCE | perm::RULES | perm::LOGS | perm::STAFF | perm::SEE_INVENTORY;
+        crate::staff::on_notice(&SessionEvent::Role { role: role::ADMIN, perms: all });
+        crate::staff::on_notice(&SessionEvent::PlayerInfo(PlayerInfo { id: 4, ping_ms: 41, secs: 3725, kills: 7, deaths: 3, money: Some((1250, 48000)), weapons: Some((5, vec![])) }));
+        for (right, name) in [(4, "v20-console-moderation"), (5, "v20-console-bans"), (6, "v20-console-staff"), (7, "v20-console-rules"), (8, "v20-console-logs")] {
+            v.push((name, console_tab(right)));
+        }
+        let mut c = console_tab(1);
+        select(&mut c, "con_p_4");
+        c.handle_event(InputEvent::Select);
+        select(&mut c, "con_mute_len");
+        v.push(("v20-console-player-detail", c));
+        crate::staff::reset();
+    }
 
     // Story Saves and Sessions (made-up saves and sessions; the real ones are read on the PC).
     let now = 1_797_280_000;

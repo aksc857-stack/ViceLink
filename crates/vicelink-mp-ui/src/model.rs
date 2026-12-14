@@ -1257,6 +1257,9 @@ pub struct TerminalView {
     /// The console's tabs and which one is shown (Left / Right on an empty line switches).
     pub tabs: Vec<String>,
     pub tab: usize,
+    /// A list tab: the page's rows (but the tab row) are drawn in the band above the newest
+    /// lines, and the `>` strip edits the selected text box (`false`: the command line).
+    pub list: bool,
 }
 
 impl MenuPage {

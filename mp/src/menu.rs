@@ -1040,8 +1040,8 @@ impl MpMenuController {
             );
             // Command replies show while the console (or a player page from it) is open.
             let chat_open = self.ui.menu.is_open() && matches!(self.ui.menu.current_page_id(), "chat" | "console" | "con_player");
-            // The console's terminal shows every line itself: no chat box under it.
-            let chat = if self.console_terminal_shown() { Vec::new() } else { crate::chat::visible_lines(std::time::Instant::now(), chat_open) };
+            // The console's band shows every line itself, on every tab: no chat box under it.
+            let chat = if self.console_band_shown() { Vec::new() } else { crate::chat::visible_lines(std::time::Instant::now(), chat_open) };
             let now = std::time::Instant::now();
             let board = self.scoreboard_held.then(|| self.build_scoreboard());
             let (accept, decline) = (
@@ -2961,7 +2961,8 @@ mod tests {
         ctrl.handle_event(InputEvent::Backspace);
         ctrl.handle_event(InputEvent::Right);
         assert_eq!(ctrl.console_tab_name(), "Players");
-        assert!(!ctrl.console_terminal_shown(), "other tabs are a normal page");
+        assert!(!ctrl.console_terminal_shown(), "no command line on the other tabs");
+        assert!(ctrl.console_band_shown(), "but the same band, its rows inside");
         assert!(ids(&ctrl, "console").contains(&"con_p_2".to_owned()) && !ids(&ctrl, "console").contains(&"con_p_1".to_owned()), "Players lists the others");
 
         // Search narrows the list.
