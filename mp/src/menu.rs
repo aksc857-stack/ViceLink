@@ -398,6 +398,7 @@ impl MpMenuController {
             if now_connected {
                 self.force_picker_if_needed();
             }
+            self.sync_browser_page(); // "You are here" follows the session
         }
         // Root cards follow the session; Host Rules only while hosting or before joining anyone
         // (0.19.0), Tools where the server allows them.
@@ -3535,7 +3536,7 @@ mod tests {
         };
         ctrl.sync_session(&connected, &HostStatusSnapshot::idle(true), None);
         // An Online session's own cards; the console and scoreboard are on the Players page.
-        assert_eq!(root_ids(&ctrl), vec!["players", "me", "switch_coop", "settings", "leave"]);
+        assert_eq!(root_ids(&ctrl), vec!["players", "me", "browser", "switch_coop", "settings", "leave"]);
         assert_eq!(ctrl.ui.menu.page("root").unwrap().title, "Tide's game");
         let players: Vec<String> = ctrl.ui.menu.page("players").unwrap().items.iter().map(|i| i.id.clone()).collect();
         assert_eq!(&players[..2], ["chat", "scoreboard"], "on top, before the players");
@@ -3637,7 +3638,7 @@ mod tests {
         // Open menu: Players is the first card of an Online session (no Tools here).
         host_ctrl.handle_event(InputEvent::ToggleOpen);
         let root: Vec<&str> = host_ctrl.ui.menu.page("root").unwrap().items.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(root, ["players", "me", "switch_coop", "host", "settings", "leave"], "hosting: Your Server too");
+        assert_eq!(root, ["players", "me", "browser", "switch_coop", "host", "settings", "leave"], "hosting: Your Server too");
         host_ctrl.handle_event(InputEvent::Select);
         assert_eq!(host_ctrl.ui.menu.current_page_id(), "players");
 
@@ -4019,6 +4020,79 @@ mod tests {
         assert_eq!(ctrl.ui.menu.current_page_id(), "online");
         select_row(&mut ctrl, "browser");
         assert!(ctrl.handle_event(InputEvent::Select).refresh_browser);
+    }
+
+    #[test]
+    fn browser_in_a_session_marks_this_server_and_asks_before_switching() {
+        let mut ctrl = test_controller();
+        ctrl.config.last_server = "https://tide-room.trycloudflare.com".into();
+        let mut session = SessionSnapshot {
+            state: SessionState::Connected,
+            local_player_id: 2,
+            server_name: "Tide's game".into(),
+            roster: vec![RosterPlayer { id: 2, name: "Alex".into(), ping_ms: 30 }],
+            ..SessionSnapshot::default()
+        };
+        ctrl.sync_session(&session, &HostStatusSnapshot::idle(true), None);
+
+        // Home -> Server Browser, straight from the session's own cards.
+        ctrl.handle_event(InputEvent::ToggleOpen);
+        select_row(&mut ctrl, "browser");
+        assert!(ctrl.handle_event(InputEvent::Select).refresh_browser);
+        assert_eq!(ctrl.ui.menu.current_page_id(), "browser");
+        ctrl.apply_browser_result(Ok(vec![
+            make_entry("01", "Tide's game", "Tide", 2, 8, MP_VERSION, "https://tide-room.trycloudflare.com"),
+            make_entry("02", "Sunset", "Kai", 1, 8, MP_VERSION, "203.0.113.5:27460"),
+        ]));
+        let here = browser_entry(&ctrl, 0);
+        assert_eq!((here.badge.as_str(), here.details.reason.as_str()), ("You are here", "You are playing on this server now"));
+        assert_ne!(browser_entry(&ctrl, 1).badge, "You are here");
+
+        // Enter on this server: nothing but a note.
+        select_row(&mut ctrl, "browser_server_0");
+        let fx = ctrl.handle_event(InputEvent::Select);
+        assert_eq!(fx.session_action, None);
+        assert!(ctrl.ui.menu.confirm_dialog.is_none());
+        assert_eq!(status(&ctrl), "You are already on this server");
+
+        // Another server asks first (Cancel by default); Cancel stays here.
+        select_row(&mut ctrl, "browser_server_1");
+        assert_eq!(ctrl.handle_event(InputEvent::Select).session_action, None);
+        let dlg = ctrl.ui.menu.confirm_dialog.as_ref().expect("asks first");
+        assert_eq!(dlg.message, "Leave Tide's game and join Sunset?");
+        assert!(!dlg.selected_confirm);
+        assert_eq!(ctrl.handle_event(InputEvent::Select).session_action, None);
+        assert!(ctrl.ui.menu.is_open());
+
+        // Confirmed: one Join (the runtime leaves this session first), menu closed.
+        ctrl.handle_event(InputEvent::Select);
+        ctrl.handle_event(InputEvent::Right);
+        let fx = ctrl.handle_event(InputEvent::Select);
+        assert_eq!(fx.session_action, Some(MenuSessionAction::Join("203.0.113.5:27460".into(), None)));
+        assert!(fx.menu_closed && !ctrl.ui.menu.is_open());
+
+        // Hosting: our own row is marked by our link, and the confirm says the server stops.
+        session.is_hosting = true;
+        let host = HostStatusSnapshot { active: true, share_link: Some("https://tide-room.trycloudflare.com".into()), ..HostStatusSnapshot::idle(true) };
+        ctrl.config.last_server = "203.0.113.5:27460".into();
+        ctrl.sync_session(&session, &host, None);
+        ctrl.handle_event(InputEvent::ToggleOpen);
+        ctrl.ui.with_menu_mut(|m| m.page_stack = vec!["root".into(), "browser".into()]);
+        ctrl.apply_browser_result(Ok(vec![
+            make_entry("01", "Tide's game", "Tide", 2, 8, MP_VERSION, "https://tide-room.trycloudflare.com"),
+            make_entry("02", "Sunset", "Kai", 1, 8, MP_VERSION, "203.0.113.5:27460"),
+        ]));
+        assert_eq!(browser_entry(&ctrl, 0).badge, "You are here");
+        select_row(&mut ctrl, "browser_server_1");
+        ctrl.handle_event(InputEvent::Select);
+        let dlg = ctrl.ui.menu.confirm_dialog.as_ref().expect("asks first");
+        assert!(dlg.message.contains("your server stops and everyone on it is disconnected"), "{}", dlg.message);
+        ctrl.handle_event(InputEvent::Right);
+        assert_eq!(ctrl.handle_event(InputEvent::Select).session_action, Some(MenuSessionAction::Join("203.0.113.5:27460".into(), None)));
+
+        // Out of the session: no mark, Enter joins straight away.
+        ctrl.sync_session(&SessionSnapshot::default(), &HostStatusSnapshot::idle(true), None);
+        assert_ne!(browser_entry(&ctrl, 0).badge, "You are here");
     }
 
     #[test]

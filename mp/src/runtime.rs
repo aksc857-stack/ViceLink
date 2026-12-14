@@ -1245,11 +1245,19 @@ fn run_ui_input_loop(
                     host_error = None;
                     match parse_join_target(&raw) {
                         Ok(target) => {
+                            // From inside a session (Server Browser): the same leave as Leave /
+                            // Stop Hosting, never blocking; the game ends the old session on the
+                            // generation change before the new one attaches.
                             if let Some(prev) = active_net.take() {
+                                logger.important("Leaving the current server to join another");
                                 prev.leave_in_background();
                             }
                             bridge.clear_connection();
+                            let was_hosting = host_mgr.is_hosting();
                             host_mgr.stop();
+                            if was_hosting {
+                                logger.important("Stopped in-process mp-server");
+                            }
 
                             let display = target.display().to_owned();
                             let net_cfg = NetConfig {

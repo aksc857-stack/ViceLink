@@ -330,6 +330,22 @@ fn screens() -> Vec<(&'static str, MpMenuController)> {
     with_list(&mut c);
     select_server(&mut c, "Garage PC");
     v.push(("v22-browser-lan-selected", c));
+    // In a session: this server marked, and the confirm before switching to another one.
+    let in_session = || {
+        let mut c = controller();
+        c.config.last_server = "https://sunset-drive.trycloudflare.com".into();
+        c.sync_session(&connected("Sunset Drive Free Roam", 12, false), &HostStatusSnapshot::idle(true), None);
+        with_list(&mut c);
+        c
+    };
+    let mut c = in_session();
+    select_server(&mut c, "Sunset Drive Free Roam");
+    v.push(("v23-browser-in-session-here", c));
+    let mut c = in_session();
+    select_server(&mut c, "Palm Grove Cruise");
+    c.handle_event(InputEvent::Select);
+    assert!(c.ui.menu.confirm_dialog.is_some(), "switching asks first");
+    v.push(("v24-browser-switch-server", c));
     v
 }
 

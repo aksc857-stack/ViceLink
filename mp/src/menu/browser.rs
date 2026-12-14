@@ -531,6 +531,8 @@ pub(super) struct BrowserState {
     lan_wanted: bool,
     /// The server Quick Join offered (its key), waiting for the confirm.
     quick: Option<String>,
+    /// In a session: the server picked to switch to (its key), waiting for the confirm.
+    switch: Option<String>,
 }
 
 /// The news is asked for at most this often (opening the list or Refresh).
@@ -538,6 +540,9 @@ pub const NEWS_EVERY: Duration = Duration::from_secs(60);
 
 /// The Quick Join confirm dialog.
 const QUICK_JOIN_ID: &str = "browser_quick_join";
+
+/// In a session: "Leave this server and join that one?".
+const SWITCH_ID: &str = "browser_switch";
 
 /// The Filters page and the password prompt of a locked server.
 pub(super) fn browser_pages() -> Vec<MenuPage> {
@@ -641,6 +646,26 @@ impl BrowserState {
 }
 
 impl MpMenuController {
+    /// The key of the server this session is on (`None` outside one): the address joined, or our
+    /// own link while hosting (the tunnel link, or the address the list saw).
+    pub(super) fn here_key(&self) -> Option<String> {
+        if !self.session.is_connected() {
+            return None;
+        }
+        let addr = if self.session.is_hosting { self.host.share_link.as_deref()? } else { self.config.last_server.as_str() };
+        Some(sanitize_server_address(addr)).filter(|k| !k.is_empty())
+    }
+
+    /// What switching to `name` costs, for the confirm: the server we leave, and ours stopping.
+    fn switch_text(&self, name: &str) -> String {
+        let here = if self.session.server_name.is_empty() { "this server" } else { self.session.server_name.as_str() };
+        let mut text = format!("Leave {here} and join {name}?");
+        if self.session.is_hosting {
+            text.push_str(" You are the host: your server stops and everyone on it is disconnected.");
+        }
+        text
+    }
+
     /// Delivers the result of a background `/v1/servers` fetch to the Server Browser page. A
     /// failed fetch keeps the rows already shown (an auto refresh must not empty the list).
     pub fn apply_browser_result(&mut self, result: Result<Vec<ListedServer>, String>) {
@@ -931,6 +956,7 @@ impl MpMenuController {
             .cloned()
             .unwrap_or_else(|| MenuItem::text_input("browser_search", format!("{}Search", ic(ui::MAP)), TextInputField::new("Server, player or tag", 32).with_value(&f.search)));
         let status = self.browser_status_text(shown.len(), now);
+        let here = self.here_key();
         let mut items = vec![
             search,
             MenuItem::action("browser_refresh", format!("{}Refresh", ic(ui::PROGRESS))),
@@ -947,12 +973,13 @@ impl MpMenuController {
         for &idx in &shown {
             let row = &self.browser.rows[idx];
             let ping_ms = ping_ms(row).unwrap_or(0);
+            let is_here = here.as_deref() == Some(row.key.as_str());
             let range = self.browser.ping_seen.get(&row.key).filter(|(lo, hi)| lo != hi).map(|(lo, hi)| format!("{lo}-{hi} ms seen")).unwrap_or_default();
             let details = ServerDetails {
                 coop: row.coop,
                 description: row.description.clone(),
                 tags: row.tags.clone(),
-                reason: row.compat.reason.clone(),
+                reason: if is_here { "You are playing on this server now".to_owned() } else { row.compat.reason.clone() },
                 uptime: row.uptime_s.map(uptime_text).unwrap_or_default(),
                 ping_note: if ping_ms == 0 { ping_text(row.ping.as_ref(), row.uses_tunnel) } else { String::new() },
                 mods_count: u16::try_from(row.mods_count).unwrap_or(u16::MAX),
@@ -975,7 +1002,7 @@ impl MpMenuController {
                 .with_mp_version(&row.mp_version)
                 .with_is_full(row.is_full)
                 .with_version_mismatch(row.version_mismatch)
-                .with_badge(&row.compat.badge, row.compat.level as u8)
+                .with_badge(if is_here { "You are here" } else { &row.compat.badge }, if is_here { Level::Green as u8 } else { row.compat.level as u8 })
                 .with_details(details);
             items.push(MenuItem::server_row_with_label(browser_server_item_id(idx), &row.label, ui_entry));
         }
@@ -1038,13 +1065,31 @@ impl MpMenuController {
         });
     }
 
-    /// Enter on a list row: join it, or ask for a locked server's password first.
+    /// Enter on a list row: join it, or ask for a locked server's password first. In a session
+    /// the server we are on does nothing, and another one asks before leaving this one.
     fn enter_row(&mut self, idx: usize, fx: &mut MenuSideEffects) {
         let Some(row) = self.browser.rows.get(idx) else { return };
         if !row.compat.can_join {
             // The detail panel already says why; nothing to do.
             return;
         }
+        if self.here_key().as_deref() == Some(row.key.as_str()) {
+            self.set_browser_note("You are already on this server");
+            return;
+        }
+        if self.session.is_connected() {
+            let (key, text) = (row.key.clone(), self.switch_text(&row.name));
+            self.browser.switch = Some(key);
+            let dlg = ConfirmDialog::new(SWITCH_ID, "Switch Server", text).with_labels("Leave and Join", "Cancel");
+            self.ui.with_menu_mut(|m| m.show_confirm(dlg));
+            return;
+        }
+        self.open_row(idx, fx);
+    }
+
+    /// Joins row `idx`, or opens the password page of a locked one.
+    fn open_row(&mut self, idx: usize, fx: &mut MenuSideEffects) {
+        let Some(row) = self.browser.rows.get(idx) else { return };
         self.browser.open = Some(idx);
         if row.password {
             self.browser.sub_page = true;
@@ -1059,7 +1104,7 @@ impl MpMenuController {
 
     fn join_open_row(&mut self, fx: &mut MenuSideEffects) {
         let Some(row) = self.browser.open.and_then(|i| self.browser.rows.get(i)).cloned() else { return };
-        if !row.compat.can_join {
+        if !row.compat.can_join || self.here_key().as_deref() == Some(row.key.as_str()) {
             return;
         }
         if row.password {
@@ -1142,10 +1187,17 @@ impl MpMenuController {
             return;
         };
         let (key, name) = (b.rows[idx].key.clone(), b.rows[idx].name.clone());
+        if self.here_key().as_deref() == Some(key.as_str()) {
+            self.set_browser_note("Quick Join: you are already on the best server");
+            return;
+        }
         self.browser.quick = Some(key.clone());
         self.select_browser_key(Some(&key));
-        let mut dlg = ConfirmDialog::new(QUICK_JOIN_ID, "Quick Join", format!("{name}: {why}")).with_labels("Join", "Cancel");
-        dlg.selected_confirm = true;
+        // In a session it says what is left behind, and Cancel is the default button.
+        let connected = self.session.is_connected();
+        let text = if connected { format!("{name}: {why}. {}", self.switch_text(&name)) } else { format!("{name}: {why}") };
+        let mut dlg = ConfirmDialog::new(QUICK_JOIN_ID, "Quick Join", text).with_labels(if connected { "Leave and Join" } else { "Join" }, "Cancel");
+        dlg.selected_confirm = !connected;
         self.ui.with_menu_mut(|m| m.show_confirm(dlg));
     }
 
@@ -1209,6 +1261,18 @@ impl MpMenuController {
             }
             UiAction::Cancelled(id) if id == QUICK_JOIN_ID => {
                 self.browser.quick = None;
+                true
+            }
+            UiAction::Confirmed(id) if id == SWITCH_ID => {
+                let key = self.browser.switch.take();
+                match key.and_then(|k| self.browser.rows.iter().position(|r| r.key == k)) {
+                    Some(idx) => self.open_row(idx, fx),
+                    None => self.set_browser_note("That server left the list"),
+                }
+                true
+            }
+            UiAction::Cancelled(id) if id == SWITCH_ID => {
+                self.browser.switch = None;
                 true
             }
             UiAction::Triggered(id) if id == "bs_join" => {
