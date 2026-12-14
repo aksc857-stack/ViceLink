@@ -4,6 +4,53 @@ This guide is for anyone who wants a Vice Link server that runs day and night, o
 
 The server is one small program, `vicelink-server`. It does not need the game or a graphics card.
 
+## Pick your way
+
+| | Best for | Runs while |
+| --- | --- | --- |
+| **A. Host from the game** | Playing with friends tonight | Your game is open |
+| **B. Your own Windows PC** | A server that stays on at home, or a Windows VPS | The PC is on |
+| **C. A Linux VPS** | A public server, day and night | Always |
+
+Everyone who plays needs Vice Link 0.20.0 (see the [README](../README.md#install)).
+
+### A. Host from the game (one click)
+
+1. Press **F11** and open **Online**, then **Host a Free Roam Game** (or **Co-op Story**, then **Host a Co-op Game**; Co-op is Experimental).
+2. Optional: **Host Rules** sets PvP, duels, the world, a password, **Public** (show it in the Server Browser) and **Cloudflare Tunnel**.
+3. Press **Start Hosting**. With the tunnel on (the default) you get a `https://…trycloudflare.com` link; your IP stays hidden and you need no router change.
+4. Press **Copy Link** and send it to your friends. They paste it on **Online → Join by Link**. If you turned on **Public**, they also find you in the **Server Browser**.
+5. While you host, **Your Server** on the home page shows the link and the status, and **Stop Hosting** ends it. The server stops when you close the game.
+
+The tunnel needs `cloudflared.exe`, which comes in the FULL zip.
+
+### B. An always-on server on your own Windows PC
+
+1. Take the `server` folder from the Vice Link FULL zip and put it somewhere fixed, for example `C:\ViceLink\server`. Copy `Setup-ViceLink-Server.cmd` and `Setup-ViceLink-Server.ps1` (from `mp-server\deploy\windows` in the source) into the same folder.
+2. Double-click `Setup-ViceLink-Server.cmd` and allow administrator rights. Answer the questions: server name, most players, owner, listed or not.
+3. It writes `server.ini` (with a strong admin password, shown once), opens **UDP 27460** in Windows Firewall, and adds the task **Vice Link Server**, which starts the server with Windows.
+4. For a listed server, give your internet address and forward **UDP 27460** in your router to this PC. Or leave the address blank: the server then uses the Cloudflare tunnel, with no router change.
+5. Send commands by writing them into `console.cmd` beside `server.ini`. Players find you in the Server Browser, or join with the line the `invite` command prints.
+
+Details: [section 4](#4-windows-spare-computer-or-windows-vps). To start it by hand instead: `vicelink-server.exe --config server.ini` (the first start writes `server.ini` with the defaults; type `help` in the window).
+
+### C. Any Linux VPS (Debian or Ubuntu)
+
+1. Rent a VPS with Debian 12 or Ubuntu 24.04 and add your SSH key when you create it.
+2. Log in and run the setup once (SSH keys only, firewall with only SSH and UDP 27460, security updates, Docker):
+
+   ```bash
+   sudo apt-get update && sudo apt-get install -y git
+   sudo git clone https://git.gtahub.st/NextMP/ViceLink.git /opt/vicelink/src
+   sudo bash /opt/vicelink/src/mp-server/deploy/setup-vps.sh
+   ```
+
+3. Put your VPS address and a name in `/opt/vicelink/src/mp-server/deploy/.env`: `PUBLIC_ADDRESS=<your VPS IP>:27460` and `SERVER_NAME=...`.
+4. Start a release: `sudo /opt/vicelink/src/mp-server/deploy/deploy.sh v0.20.0`. When it says `Deployed`, the server runs, is listed, and comes back by itself after a crash or a reboot.
+5. Later updates are the same command with the new tag: players get a countdown, and a failed update rolls back.
+
+No Docker? `setup-vps.sh --no-docker` and then `install.sh` install a ready, signed program as a systemd service ([section 3.3](#33-without-docker-systemd-one-script)). Full steps: [section 3](#3-linux-vps-recommended).
+
 ## 1. What you need
 
 | | |
@@ -25,7 +72,7 @@ The server is one small program, `vicelink-server`. It does not need the game or
 - A crowd is what costs: 200 players spread over the map need far less than 200 players in one street.
 - Building the server on the VPS (`deploy.sh`) needs about 2 GB of RAM (or swap). `install.sh` downloads a ready program instead.
 - Disk: about 10 GB free for the system, logs (14 days) and backups. Monthly traffic depends on play time: check your VPS's traffic allowance.
-- More than 64 players works on your own server, but the public server list still accepts at most 64 for now: a server with `max_players` above 64 joins by address only until the list is raised.
+- The public server list accepts servers with up to 200 players, the same limit as the server.
 
 ## 2. How players connect
 
@@ -58,7 +105,7 @@ A VPS gives a fixed address and plain UDP straight to the server, which is the s
 
    ```bash
    sudo apt-get update && sudo apt-get install -y git
-   sudo git clone <this repository URL> /opt/vicelink/src
+   sudo git clone https://git.gtahub.st/NextMP/ViceLink.git /opt/vicelink/src
    sudo bash /opt/vicelink/src/mp-server/deploy/setup-vps.sh
    ```
 

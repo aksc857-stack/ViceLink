@@ -4,23 +4,36 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
-## 0.20.0 (Vice Link, pre-release for testing) — server owners, safety and crash fixes
+## 0.20.0 (Vice Link) — Server Browser, encrypted connection, crash fixes, server owners
 
-A test version: please play it and send your logs (`/sendlogs`) before the official release. Everyone in a session needs 0.20.0 (the connection is now encrypted; older versions are told to update).
+**Everyone in a session needs 0.20.0.** The connection is now encrypted, so older versions cannot join; they are told to update.
 
-- **New menus:** Online, Co-op Story and Me on the first page, each game's own cards inside it, and a two-pane Server Browser (one list sorted from the toolbar, everything about a server on the right, Enter joins, Right copies) with a "What's new" panel.
-- **Server Browser, more:** quick chips (Has space, My version, No password, Under 80 ms), search by server, player or tag, Favourites (Left or the star) and Recent, a status line with servers up and players online that refreshes every 30 s, Quick Join (picks the nearest joinable server and says why), tiles for ping (lowest to highest seen), players (peak today), uptime, PvP, world and connection plus who is playing, and "On my network" for LAN and VPN servers. Servers answer the browser with their own status (rate-limited, never a bigger reply than the query); older servers simply show the list's data.
+**Coming from 0.17.1?** This release also includes everything in 0.19.0 and 0.19.1 (below).
 
-### Crash fixes
-- **A refused car or person model no longer closes the game.** The game's own model request stops the game for good when its queue is full; Vice Link now asks the same way without that stop, and tries again later. *Thanks to csorby.*
-- **Two host crashes in Co-op are fixed:** reading a person or a car the game was in the middle of removing. Vice Link now checks the game's own records first and skips anything being removed. *Thanks to ydior1337.*
-- **A car from the Tools menu now stands on the road** instead of appearing in the air and dropping: it is placed on the ground under you, at the height of its wheels.
-- **Anything that waits or retries now has a limit** and gives up with the reason in the log, instead of trying forever or freezing.
-- **The crash log is written only for a real crash**, not for errors the game handles itself.
+✔ = tested in game by the Vice Link team on 0.20.0. Lines without it are built and covered by automated tests; send us your logs (`/sendlogs`) if something is wrong.
 
-### Fixes from testers' logs
-- People around a Co-op area owner no longer vanish and come back each time the owner opens the pause menu. *Thanks to ydior1337.*
-- Kill-feed weapon icons now show under VODKA. *Thanks to ydior1337.*
+### Highlights
+- **A new Server Browser:** live ping (older servers too), quick filters, search, Favourites, Quick Join, servers on your own network, and you can use it while you play. ✔
+- **Encrypted connection and server keys:** nobody on the way can read or change passwords, chat or game traffic, and a fake server is refused, even on your first visit.
+- **Crash fixes** from testers' logs, and every wait or retry now has a limit instead of freezing the game.
+- **For server owners:** server rules, Scripting API 1, staff roles and console tabs, bans and reports, up to 200 players, easy setup on Linux and Windows, and a signed `update`.
+- **Co-op (Experimental):** pick Jason, Lucia or your own character from the menu; Story Saves and Sessions. ✔
+- **New menus and console:** Online, Co-op Story and Me; every console tab drawn as one terminal; a smooth mouse; a new money display. ✔
+- Also: Tune works on every slot, with slot names, Stock and Factory Look.
+
+### Server Browser
+- **One list, two panes:** the servers on the left, everything about the selected one on the right. **Enter** joins, **Right** copies its link or address, **Left** (or the star) adds a favourite. ✔
+- **Quick chips:** Has space, My version, No password, Under 80 ms. **Search** by server name, player name or tag. **Sort** from the toolbar (ping or players). ✔
+- **Favourites and Recent**, saved in `mp.ini`. ✔
+- **Quick Join** picks the nearest server you can join and says why. ✔
+- **Real ping** for every server, tunnel servers too. **Servers still on an older version now show their ping** as well (they answer in their own protocol). ✔
+- **On my network:** servers on your LAN or VPN show up by themselves. **Your own server shows once** (no double rows). ✔
+- **Use it while you play:** the browser is a card on the in-game home page. Your server's row says **You are here**. Picking another server asks "Leave … and join …?" first; if you are the host, it warns that your server stops for everyone. ✔
+- **Badges:** green joins; yellow joins, but says what will not work; red cannot join and says why (version, full, banned, password, account).
+- **Server details:** description, tags, version, players and **peak players today**, uptime, PvP, world, connection, who is playing, mods, website. A full server shows "Full" once.
+- **Status line** with servers up and players online; refreshes every 30 s.
+- A locked server asks for its password before you join (hidden as you type, never saved).
+- **What's new:** a news panel from the server list, with this version's notes when there is no news.
 
 ### Safety
 - **The connection is encrypted** (X25519 + ChaCha20-Poly1305): nobody on the way can read or change passwords, chat or game traffic. Movement keeps its full detail.
@@ -29,41 +42,73 @@ A test version: please play it and send your logs (`/sendlogs`) before the offic
 - **Your saved sign-in (`account.dat`) is protected by Windows** for your user account.
 - **Logs never hold IP addresses or your Windows user name.**
 
-### For server owners
-- **Roles:** Owner, Admin, Moderator, Helper, with permissions the owner can change (`staff.txt`). Bans with a length, a reason and undo; `/report` to staff; an audit log of every staff action.
-- **Owner controls:** `restart`, `shutdown`, `cancel`, `status`, and `mods on|off <name>`, from the server console or in game. The server saves everything and makes a backup first; under Docker, systemd or the Windows setup it comes back by itself after `restart`.
-- **Private servers:** a password only, or **server accounts** (own name and password, stored with Argon2id), with a whitelist or join requests.
-- **Server rules:** players see them on first join (and after a change) and press **I Agree**.
-- **Server scripts** (WASM) for game modes, in a sandbox with limits.
-- **`update`:** the server downloads the newest release, checks our signature, backs up, and restarts.
-- **Up to 200 players** on a strong machine: the owner sets `max_players`. How many a machine holds depends on its cores, its network and crowds; measure yours with the load test (`--remote` now works from your PC against your own server). Our own small VPS is the low end: one of its 2 cores held 50 players spread over the map smoothly ([docs/LOADTEST.md](docs/LOADTEST.md)). Easy setup on Linux (one command) and Windows.
-- **Linux fix:** IPv4 players on a Linux server now match IP bans written by hand and the per-address limits (they arrived as `::ffff:` addresses). The Docker image builds again (a new library was missing).
-- **Private reports:** `/sendlogs` makes an encrypted file only the Vice Link team can open; send it anywhere.
+### Crash fixes
+- **A refused car or person model no longer closes the game.** The game's own model request stops the game when its queue is full; Vice Link now asks the same way without that stop, and tries again later. *Thanks to csorby for the report.*
+- **Two host crashes in Co-op are fixed:** reading a person or a car the game was removing. Vice Link now checks the game's own records first and skips anything being removed. *Thanks to ydior1337 for the report.*
+- **Cars are not deleted with someone inside**, and an old character body is removed a few seconds after control comes back.
+- **Every wait and retry has a limit** and gives up with the reason in the log, instead of trying forever or freezing.
+- **The crash log is written only for a real crash**, not for errors the game handles itself.
 
-### For server owners and script makers
+### Fixes from testers' logs
+- People around a Co-op area owner no longer vanish and come back each time the owner opens the pause menu. *Thanks to ydior1337 for the report.*
+- Kill-feed weapon icons now show under VODKA. *Thanks to ydior1337 for the report.*
+
+### For server owners
+- **Roles:** Owner, Admin, Moderator, Helper, with permissions the owner can change (`staff.txt`). Bans with a length, a reason and undo; `/report` to staff; an audit log of every staff action. Every player gets a number (`17` or `No.17`) that commands accept.
+- **Owner controls:** `restart`, `shutdown`, `cancel`, `status`, and `mods on|off <name>`, from the server console or in game. The server saves everything and makes a backup first; under Docker, systemd or the Windows setup it comes back by itself after `restart`.
+- **Private servers:** a join password, or **server accounts** (the server's own names and passwords, stored with Argon2id), with a whitelist or join requests.
+- **Server rules** (`rules.txt`): players see them on first join (and after a change) and press **I Agree**.
+- **Server scripts** (WebAssembly) for your own game modes, in a sandbox with limits.
+- **`update`:** the server downloads the newest release, checks our signature, backs up, and restarts. Rolls back if the new version fails its check.
+- **Your page in the list:** description, tags, website, icon, needed mods, and the peak player count of the day.
+- **Up to 200 players** on a strong machine: the owner sets `max_players`. How many a machine holds depends on its cores, its network and crowds; measure yours with the load test (`--remote` works from your PC against your own server). Our own small VPS is the low end: one of its 2 cores held 50 players spread over the map smoothly ([docs/LOADTEST.md](docs/LOADTEST.md)).
+- **Easy setup:** one command on Linux, a setup script on Windows. See [docs/HOSTING.md](docs/HOSTING.md).
+- **Linux fix:** IPv4 players on a Linux server now match IP bans written by hand and the per-address limits. The Docker image builds again.
+- **Private reports:** `sendlogs` (console) and `/sendlogs` (game) make an encrypted file only the Vice Link team can open; send it anywhere.
+
+### For script makers
 - **Scripting API 1** (the first): events, chat, money, teleport, kick, timers, saved data. Scripts write `api = 1` in their manifest; a server too old for a script says "update the server" instead of an error.
 - **The promise:** nothing is forced and nothing is taken away. A server may stay on an older version; a script for API 1 keeps running on every later server. Each API change is listed here and in [docs/SCRIPTING.md](docs/SCRIPTING.md#updates-and-compatibility).
 - **The safety rule:** server code runs only on the server; players receive data, never code. Money and things a script gives live on the server.
 
-### Server browser
-- Each server shows its description, tags, version, players, **real ping** (tunnel servers too), uptime and connection type, with a badge: **green** joins, **yellow** joins with what will not work, **red** cannot join and why (version, full, banned, password, account).
-- **Sort** (best or worst ping, most or fewest players) and **Filters** (name search, hide full or empty, joinable only, tag). One list instead of the old 30-server limit.
-- A locked server asks for its password before joining (hidden as you type, never saved). **Copy Link / Copy Address** on every server.
-
-### In-game console
-- Tabs above the chat box (press Up): **Console, Players, Server, Report**, and for staff **Moderation, Bans, Staff, Rules, Logs**.
-- Staff tools: mute, invisible (your position is not sent), go next to a player hidden, player info.
+### Staff tools in the console
+- Tabs: **Console, Players, Server, Report** for everyone; **Moderation, Bans, Staff, Rules, Logs** for staff, each only with its permission.
+- Mute, invisible (your position is not sent), go next to a player hidden, player info.
 - `/connect <address>`, `/disconnect`, `/reconnect`, `/rules`.
 
+### Co-op (Experimental)
+- **Who plays whom:** everyone sees who plays Jason, Lucia or their own character. Pick from the menu: your own character, back to your story character, or **Jason ↔ Lucia** (Vice Link gives you the other one's body; on a mission, or if that fails, the game's character wheel is used). Two or more players may play the same story character. ✔
+- **Me → Story Saves:** your story saves by mission, slot and age. Back one up to `mods\ViceLink\save-backups\`; put one back only with the game closed. ✔
+- **Me → Sessions:** your last 30 sessions (server, when, how long, how many players you met), kept only on your PC. ✔
+- **Players on the same mission are told when one game's copy of it ends.** Each game runs its own copy, so a mission counts in your story only when you finish it in yours. See [docs/COOP.md](docs/COOP.md#does-a-mission-count-for-everyone).
+
+### Menus and screen
+- **New home pages:** Online, Co-op Story and Me, with the game's own cards inside each. Console and Scoreboard sit on top of Players. Long card names get smaller before they are cut.
+- **Console as a terminal:** every tab (Console, Players, Server, Report, the staff tabs and a player's page) is drawn inside the console, with the newest lines under it. Up/Down walk your command history, **Tab** completes a command, **PgUp/PgDn** or the wheel scroll, Left/Right on an empty line switch tabs. ✔
+- **Smooth menu mouse:** the pointer moves every frame and keeps small movements, so it no longer jumps or drifts at high resolutions. ✔
+- **New money display:** Vice-style digits under the game's own HUD, easy to read on a bright sky. It shows when the money or the weapon in your hand changes, with the change next to it, then fades. ✔
+- **Waypoint pin:** your map waypoint shows as a gold pin with its distance.
+- **Nameplates show armour** next to health (PvP on).
+- **Staff announcements** (`/announce`) show as a large card at the top.
+- The footer's **Change** hint shows its arrows (they showed as question marks).
+
+### Tools
+- **A car from Tools stands on the ground** under you, at the height of its wheels, instead of dropping from the air. ✔
+- Weapons from Tools come with full ammo.
+- Taking many weapons no longer makes the game drop and swap the weapon in your hand again and again.
+
+### Tune (Tools page)
+- **Every slot works.** Half the Tune page did nothing before: Vice Link read at most 64 fitted parts, and many cars have more. It now reads up to 256. *New in this release.*
+- **Slot names** from the game (livery, colours, wear and more); slots the game gives no name are under **More Parts**. *New in this release.*
+- **Stock** on every slot puts back what the car had at first. *New in this release.*
+- **Factory Look:** the paint and part sets the car's maker built in. *New in this release.*
+- **Save This Car keeps every part** (up to 256), and a saved car gets its parts fitted again after it spawns. *New in this release.*
+- The Tune list itself (many slots, parts that fit) was played in an earlier 0.20.0 build. ✔
+
 ### Logs
-- Every problem has a code (for example `VL-NET-003`), listed in `docs/LOG_CODES.md`.
+- Every problem has a code (for example `VL-NET-003`), listed in [docs/LOG_CODES.md](docs/LOG_CODES.md).
 - The last 5 runs are kept (`ViceLink.1.log` is the run before), with a summary at the end of each session.
 - A hang watcher writes where the game got stuck.
-
-### Co-op (Experimental): who plays whom
-- **Everyone sees who plays Jason, Lucia or their own character**, and can pick from the menu: your own character, back to your story character, and Jason ↔ Lucia (a body of the other one; on a mission, the game's character wheel) are done for you. Two or more players may play the same story character. *Needs an in-game test.*
-- **Me → Story Saves** lists your story saves by mission, slot and age, and backs one up to `mods\ViceLink\save-backups\` (putting one back is done with the game closed); **Me → Sessions** lists your last 30 sessions (server, when, how long, how many players met), kept only on your PC.
-- **Players on the same mission are told when one game's copy of it ends:** each game runs its own copy, so a mission counts in your story only when you finish it in yours. *Needs an in-game test.* See [docs/COOP.md](docs/COOP.md#does-a-mission-count-for-everyone).
 
 ### Cutscene study (for testers)
 - While a mission cutscene plays, the log notes its time and speed. `/cutscene dump`, `/cutscene rate`, `/cutscene pause` help us learn how to show the same cutscene to every player. `/cutscene off` turns it off.

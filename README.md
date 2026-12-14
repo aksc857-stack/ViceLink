@@ -3,9 +3,9 @@
 <h1 align="center">Vice Link</h1>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.20.0--pre-ff78aa">
+  <img alt="version" src="https://img.shields.io/badge/version-0.20.0-ff78aa">
   <img alt="loaders" src="https://img.shields.io/badge/runs%20on-LarpCity%20%7C%20VODKA-8a5cff">
-  <img alt="status" src="https://img.shields.io/badge/status-beta%20(testing)-ffd26e">
+  <img alt="status" src="https://img.shields.io/badge/status-beta-ffd26e">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0--or--later-lightgrey">
 </p>
 
@@ -13,7 +13,7 @@
 Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, and now the story in **Co-op** (experimental), on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** beta. Features new in 0.5.0 to 0.20.0 are **still being tested** (0.20.0 is a test version), and **Co-op is experimental**; see [Status](#status). **Want to help?** See [TESTING.md](TESTING.md) .
+> **Status:** beta. **0.20.0** is the current release; some features are still being tested and **Co-op is experimental** (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -26,16 +26,31 @@ Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, 
 
 | | |
 |---|---|
+| [New in 0.20.0](#new-in-0200) | The highlights of this release |
 | [Install](#install) | First install and updates |
 | [Controls](#controls) | Keys and controller |
 | [Features](#features) | What the mod does |
 | [Co-op (Experimental)](#-co-op-story-mode-experimental) | Play the story together |
 | [Status](#status) | What works, what is in testing, known issues |
 | [Roadmap](#roadmap) | Where Vice Link is going, on the way to 1.0 |
-| [Hosting](#hosting) | In game, dedicated server, server list |
+| [Hosting](#hosting) | In game, your own PC, a VPS |
+| [For server makers](#for-server-makers) | Rules, staff, scripts |
 | [Reporting bugs](#reporting-bugs) | How to help us test, and which logs to send |
 | [Building from source](#building-from-source) | Rust toolchain, tests |
 | [Credits & license](#credits--license) | |
+
+---
+
+## New in 0.20.0
+
+- **A new Server Browser:** live ping (older servers too), quick filters, search, Favourites, Quick Join, servers on your own network, and you can use it while you play.
+- **Encrypted connection and server keys:** nobody on the way can read or change passwords, chat or game traffic, and a fake server is refused, even on your first visit.
+- **Crash fixes** from testers' logs, and every wait or retry now has a limit instead of freezing the game.
+- **For server owners:** server rules, Scripting API 1, staff roles and console tabs, bans and reports, up to 200 players, easy setup on Linux and Windows, and a signed `update`.
+- **Co-op (Experimental):** pick Jason, Lucia or your own character from the menu; Story Saves and Sessions.
+- **New menus and console:** Online, Co-op Story and Me; every console tab drawn as one terminal; a smooth mouse; a new money display.
+
+> **Everyone on a server needs 0.20.0** (the connection is now encrypted; older versions are told to update). Coming from 0.17.1? 0.20.0 also has everything from 0.19.0 and 0.19.1. All changes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -45,10 +60,10 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 
 | File | For |
 |---|---|
-| `ViceLink-v0.20.0-pre-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
-| `ViceLink-v0.20.0-pre-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
+| `ViceLink-v0.20.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
+| `ViceLink-v0.20.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
 | `SHA256SUMS.txt` | Checksums to confirm your download is the original, unmodified file. |
-| `ViceLink-v0.20.0-pre-source.zip` | The source code of this release. |
+| `ViceLink-v0.20.0-source.zip` | The source code of this release. |
 
 ### First install (game closed)
 
@@ -70,7 +85,7 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 ### Check your download
 
 ```powershell
-Get-FileHash .\ViceLink-v0.20.0-pre-FULL.zip   # compare with SHA256SUMS.txt
+Get-FileHash .\ViceLink-v0.20.0-FULL.zip   # compare with SHA256SUMS.txt
 ```
 
 ---
@@ -110,7 +125,7 @@ Pick your own character from about 1,400 people in the game and keep your look. 
 When the host allows it (**Free Tools**, on by default), the menu has a **Tools** page:
 - **Teleport to your map waypoint** through the sky camera, so the place is loaded when you land. Your waypoint also shows on screen with its distance.
 - **Every weapon**, by group or all at once. **Save your loadout** and load it again on any server; signed in, it follows your account to any PC.
-- **Spawn any of 291 cars**, bikes, boats and aircraft, and sit in it at once. **Repair** it, **tune** it part by part, and **save it** with its paint and every part to bring it back later (with your account too).
+- **Spawn any of 291 cars**, bikes, boats and aircraft; it stands on the ground under you and you sit in it at once. **Repair** it, **tune** it slot by slot (slot names, Stock, Factory Look), and **save it** with its paint and every part to bring it back later (with your account too).
 
 ### 💰 Your money and weapons, saved
 Every server keeps your **cash, bank and weapons**. They come back each time you join, and you keep them when you die. Pay friends with `/pay`, and server admins can give or take money and weapons. Drop a weapon and the others see its name above it on the ground: the first to press `E` next to it gets it, and it can never be duplicated.
@@ -118,16 +133,16 @@ Every server keeps your **cash, bank and weapons**. They come back each time you
 ### 🎙️ Talk
 Chat, private messages, and **voice chat in stereo**: you hear your friends from where they stand.
 
-The chat key opens a **console** with tabs: Players (search, ping, time here), Server, Report, and for staff Moderation, Bans, Staff, Rules and Logs. `/connect`, `/disconnect`, `/reconnect`, `/report` and `/rules` work there.
+The chat key opens a **console** that looks and works like a terminal: command history (Up/Down), **Tab** to complete a command, **PgUp/PgDn** to scroll. Its tabs (Left/Right on an empty line): Players (search, ping, time here), Server, Report, and for staff Moderation, Bans, Staff, Rules and Logs. `/connect`, `/disconnect`, `/reconnect`, `/report` and `/rules` work there.
 
 ### 🌐 Play your way
-- Find games in the in-game **Server Browser**: description, tags, real ping, who is playing, quick filters, favourites, Quick Join, servers on your own network, and a badge that says if you can join and why not. Or host your own and share a link. Your IP stays private.
+- Find games in the in-game **Server Browser**: description, tags, real ping, who is playing, peak players today, quick filters, favourites, Quick Join, servers on your own network, and a badge that says if you can join and why not. It works while you play too: your server says **You are here**, and switching asks first. Or host your own and share a link. Your IP stays private.
 - Add friends with a code like `Name#1234`, and jump to them with `/tp`, car and passengers included.
 - See the same people **and street cars** as the friends near you: how people walk, their clothes, weapons, aim, shots and deaths, and the cars around you with the people inside. Your shots on a shared person count, and their shots hurt you.
 - Smooth movement: other players are shown about 100–150 ms behind. **Zones:** the players near you get almost all of the network; players more than 1 km away are sent only for the map, and a player farther than 600 m gets no body in your game until they come closer.
 - Your bullets on another player's car damage the real car, and everyone sees it.
 - The sky camera plays when you join or leave any server, and on every far teleport, so you never land in an unloaded world.
-- A clean, modern look: rounded glass menus, a status panel at the top (ping, players, host, session clock), and server cards with version, region, ping and signal.
+- A clean, modern look: rounded glass menus, a smooth mouse, a status panel at the top (ping, players, host, session clock), and your money in a Vice-style display under the game's own HUD.
 - Server updates are announced: a banner with the reason counts down for everyone, and you rejoin by yourself after the restart.
 - Real game icons for weapons, the menu and the kill feed, built by the mod from your own game files the first time it starts.
 
@@ -198,10 +213,14 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Weapon drop fixes (refused drops, weapon left on the ground, removed weapons), car entry, wrecked car copies | 🧪 Fixed from the 0.16.0 test session in 0.17.0, not yet played |
 | Tools page: waypoint teleport, every weapon, saved loadout, car spawner with repair, tuning and saved cars; waypoint marker on screen | 🧪 New in 0.19.0, not yet played |
 | Sky camera on every join, leave and far teleport; zones (far players map only); bullets on car copies hurt the real car; smoother duels; Host Rules hidden when joined | 🧪 New in 0.19.0, not yet played |
-| Crash fixes (refused models, people and cars being removed), limits on every retry, real-crash-only crash log | 🧪 Fixed from testers' logs in 0.20.0, not yet played |
+| Crash fixes (refused models, people and cars being removed), limits on every retry, real-crash-only crash log | 🧪 Fixed from testers' logs in 0.20.0 |
 | Encrypted connection, server keys in the list, in-game host key, protected sign-in | 🧪 New in 0.20.0, tested with real server and client on one PC, not yet played |
 | Server owners: roles, bans, reports, owner controls, rules, server accounts, scripts, signed `update`, up to 200 players on a strong machine (our small VPS: 50 spread players per core measured) | 🧪 New in 0.20.0, not yet run on a live server |
-| New menus, console tabs, staff tools, new Server Browser with news, private log reports, cutscene study | 🧪 New in 0.20.0, not yet played |
+| Server Browser (filters, favourites, Quick Join, ping also for older servers, use while connected, own server once on the LAN) | ✅ New in 0.20.0, tested in game |
+| New menus, console tabs as one terminal, smooth menu mouse, money display, Tools cars on the ground | ✅ New in 0.20.0, tested in game |
+| Co-op: Jason / Lucia / own character picker, Story Saves, Sessions | ⚗️ **Experimental**, new in 0.20.0, tested in game |
+| Tune: every slot (more than 64 parts), slot names, Stock, Factory Look, saved cars keep every part | 🧪 New in 0.20.0: the slot list was tested in game; the newest additions are covered by automated tests |
+| Staff tools, private log reports, cutscene study | 🧪 New in 0.20.0, in testing |
 
 **Known limits**
 - Only the game version that LarpCity and VODKA run (the game addresses are version-specific).
@@ -222,7 +241,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 
 ## Roadmap
 
-**Where we are:** `0.20.0` (test version). Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list, and an experimental story Co-op. Every `0.x` release is a test build that fixes what the last test session showed.
+**Where we are:** `0.20.0`. Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list, and an experimental story Co-op. Every `0.x` release is a test build that fixes what the last test session showed.
 
 **Version 1.0** comes when every step below works in real sessions, not only in tests.
 
@@ -243,11 +262,22 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 
 ## Hosting
 
-- **In game:** **Host** in the menu. With Cloudflare Tunnel on (the default) you get a link to send to friends.
+Three ways, from one click to a server that never sleeps. Step by step: **[docs/HOSTING.md](docs/HOSTING.md)**.
+
+- **From the game:** **Online → Host a Free Roam Game** (or **Co-op Story → Host a Co-op Game**), then **Start Hosting** and **Copy Link**. With Cloudflare Tunnel on (the default), friends join with the link and your IP stays hidden. Turn on **Public** in **Host Rules** to show up in the Server Browser.
+- **On your own Windows PC:** the `server` folder from the FULL zip and `Setup-ViceLink-Server.cmd`: it writes `server.ini`, opens UDP 27460 and starts the server with Windows. Or run `vicelink-server.exe --config server.ini` by hand (the first start writes `server.ini` with the defaults; type `help` in its window).
+- **On any Linux VPS:** one setup script, then `deploy.sh <tag>` (Docker) or `install.sh` (systemd, a signed ready-made program). Updates announce a countdown in game, back up first and roll back on failure.
 - **Co-op (Experimental):** tick **Co-op** on the Host page, or `coop = true` in `server.ini`. A Co-op server holds 6 players at most. See [docs/COOP.md](docs/COOP.md).
-- **Dedicated server:** run `server\vicelink-server.exe`. The first start writes `server.ini` next to it (PvP, teleport mode, spawn points, duels, admin password, voice range, log days). Type `help` in its window for the console commands; `sendlogs <note>` makes a private log report for the Vice Link team ([docs/REPORTS.md](docs/REPORTS.md)). Server rules (`rules.txt`) and the server's own accounts (`server_accounts = true`): [docs/HOSTING.md](docs/HOSTING.md); what players see: [docs/SERVER-ACCOUNTS.md](docs/SERVER-ACCOUNTS.md) · [العربية](docs/SERVER-ACCOUNTS.ar.md).
-- **Always-on server (Linux):** Docker or systemd, with a deploy script that announces the update in game, backs up, switches and rolls back on failure. Full guide: [docs/HOSTING.md](docs/HOSTING.md) · [العربية](docs/HOSTING.ar.md).
 - **Your own server list:** `vicelink-master` (`master/`) or the Cloudflare Worker in [`cloud/`](cloud/README.md).
+
+---
+
+## For server makers
+
+- **Staff and rules:** roles (Owner, Admin, Moderator, Helper), bans with a length and a reason, `/report`, an audit log, server rules (`rules.txt`), private servers and the server's own accounts: [docs/HOSTING.md](docs/HOSTING.md). What players see with server accounts: [docs/SERVER-ACCOUNTS.md](docs/SERVER-ACCOUNTS.md).
+- **Scripts:** your own game modes in a WebAssembly sandbox, Scripting API 1: [docs/SCRIPTING.md](docs/SCRIPTING.md). An example script is in `mp-server/scripts-example`. Nothing is forced: a script for API 1 keeps running on every later server, and players never receive code.
+- **How many players:** measure your machine with the load test: [docs/LOADTEST.md](docs/LOADTEST.md).
+- **Log codes:** [docs/LOG_CODES.md](docs/LOG_CODES.md).
 
 ---
 
@@ -259,7 +289,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 2. **Close the game**, then zip these files from `mods\ViceLink\` on **every** player's PC:
    ```
    ViceLink.log
-   ViceLink.old.log   (if it is there)
+   ViceLink.1.log     (the run before, if it is there)
    profile.log        (the host's is enough)
    ```
 3. Open a **[Bug report](https://git.gtahub.st/NextMP/ViceLink/issues/new)** and drag the zip into it (or send it to the person who gave you the mod).
@@ -290,13 +320,11 @@ cargo test --release --workspace -- --test-threads=1
 | `mp-server/` | Dedicated server (`vicelink-server`), tunnel bridge, Docker deploy |
 | `master/` | Server-list service (`vicelink-master`) |
 | `cloud/` | Cloudflare Worker + D1: server list, Fluxer sign-in, profiles |
-| `crates/vicelink-mp-proto` | Wire protocol v3 |
+| `crates/vicelink-mp-proto` | Wire protocol v5 (encrypted) |
 | `crates/vicelink-game` | Game memory, entities, vehicles, peds, pose |
 | `crates/vicelink-hookhub` | Shared tick, Present and skinning hooks |
 | `crates/vicelink-mp-ui` | Menu and HUD drawing |
 | `config/rvas.json` | Game addresses for the game version LarpCity and VODKA run |
-
-The crate names keep the upstream `gottwoapples-` prefix so the history stays easy to follow; the files they build are named Vice Link.
 
 ---
 
