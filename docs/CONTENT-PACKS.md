@@ -18,6 +18,10 @@ Owner-server plan, phase 6: could a server send players safe, data-only content 
 - The mod has **no way to display** a decoded image or texture today (no texture upload path), so a pack downloader would fetch files nothing can show.
 - What is safe and useful today is already covered: **text** (rules, announcements) and **blips** (better as a server setting than as files).
 
+## The safety rule (fixed)
+
+A server never sends code to players, and the mod never runs code from a server. Packs, if built, are **data only**, drawn by the mod itself with size, time and hash limits. Server-side scripts are the only place for a server's own logic. See [SCRIPTING.md](SCRIPTING.md#the-safety-rule).
+
 ## If it is built later (suggested order)
 
 1. Blips as a server setting: positions, game sprite numbers, colours, names; limits on count and name length. No files.

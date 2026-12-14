@@ -329,6 +329,16 @@ fn manifests_must_name_known_permissions() {
 }
 
 #[test]
+fn scripts_for_a_newer_api_ask_for_a_server_update() {
+    assert!(parse_manifest("api = 1\npermissions = []", "w").is_ok());
+    // Unknown things of a newer API (here after the api line or before it) say "update", not "unknown".
+    let e = parse_manifest("permissions = [\"world\"]\napi = 2", "w").unwrap_err();
+    assert!(e.contains("needs scripting API 2") && e.contains("update the server"), "{e}");
+    assert!(parse_manifest("api = 0\npermissions = []", "w").unwrap_err().contains("whole number from 1"));
+    assert!(parse_manifest("api = x\npermissions = []", "w").unwrap_err().contains("whole number from 1"));
+}
+
+#[test]
 fn kv_caps() {
     let mut kv = Kv::default();
     assert_eq!(kv.set(b"", b"x"), Err(KvError::Size));

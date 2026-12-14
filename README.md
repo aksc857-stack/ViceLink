@@ -234,6 +234,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | **4. Your things, saved online** | Money, weapons and your own cars in a garage, kept on the server so they can't be faked | 🧪 Money and weapons in `0.18.0`; saved loadout and saved cars with your account in `0.19.0`, in testing; server garage and items 📐 designed |
 | **5. Homes** | Buy a house or an apartment, see it on the map, store what you own, and come back to it every session | 📐 Designed |
 | **6. Shared trains** | The same trains for everyone, on time and in the same place | 📐 Designed |
+| **7. A home for your server's ideas** | Server owners and mod makers build their own modes on Vice Link: role play, races, homes and anything else, with a stable scripting API (things in the world, items and ownership, zones, menus) that never forces an update and never sends code to players | 🧪 Scripting API 1 in `0.20.0`; the rest 📐 being designed |
 
 **What we aim for:** a living Vice City online, where you and your friends share the same streets, keep what you earn and have a place to call home. Free, open-source and safe: when you host by link, your IP stays hidden.
 

@@ -37,8 +37,12 @@ console `backup` command copies these too.
 name = "Welcome and dice"
 version = "1.0.0"
 author = "Someone"
+api = 1
 permissions = ["chat"]
 ```
+
+`api` is the scripting API the script was written for (optional, `1` when missing). A server with
+an older API refuses the script with "update the server to run it" instead of a confusing error.
 
 `permissions` is required (`[]` for none). Known permissions:
 
@@ -84,6 +88,36 @@ Any other trap (`unreachable`, division by zero, out-of-bounds memory access, a 
 table entry) turns the script off with "crashed: ...". Actions a call asked for are only applied
 if the call finished: a call that crashed changes nothing (except what it already wrote to its
 store).
+
+## The safety rule
+
+These hold for every Vice Link version and every future API:
+
+1. **Server code stays on the server.** Scripts and game modes run only inside the server. A
+   player's game never downloads or runs code from any server, whatever the server says.
+2. **Players only receive data**: text, positions, numbers, names, and in the future markers,
+   menus or blips, all drawn by the Vice Link mod itself with size limits. A bad server can show
+   wrong text, never take over a player's PC.
+3. **Ownership lives on the server**: money, items, cars and homes a script gives are stored by the
+   server, so a player cannot fake them.
+4. A mod listed by a server (name, page, SHA-256) is **information** for players; Vice Link never
+   downloads or installs it.
+
+## Updates and compatibility
+
+- **Nothing is forced.** A server owner may stay on an older server version as long as they like;
+  `update` is their choice. Their scripts keep working.
+- **Nothing is taken away.** A new API only adds calls, events and permissions. A script written
+  for API 1 runs on every later server without changes. If something must ever change, the old
+  form keeps working next to the new one.
+- **Every change is announced** for server owners and script makers: in [CHANGELOG.md](../CHANGELOG.md)
+  under "For server owners and script makers", and in the API history below.
+
+### API history
+
+| API | Server version | Added |
+|:--|:--|:--|
+| 1 | 0.20.0 | Everything on this page. |
 
 ## The ABI
 

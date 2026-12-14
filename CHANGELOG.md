@@ -35,6 +35,11 @@ A test version: please play it and send your logs (`/sendlogs`) before the offic
 - **Up to 200 players**, with a load-test tool; easy setup on Linux (one command) and Windows.
 - **Private reports:** `/sendlogs` makes an encrypted file only the Vice Link team can open; send it anywhere.
 
+### For server owners and script makers
+- **Scripting API 1** (the first): events, chat, money, teleport, kick, timers, saved data. Scripts write `api = 1` in their manifest; a server too old for a script says "update the server" instead of an error.
+- **The promise:** nothing is forced and nothing is taken away. A server may stay on an older version; a script for API 1 keeps running on every later server. Each API change is listed here and in [docs/SCRIPTING.md](docs/SCRIPTING.md#updates-and-compatibility).
+- **The safety rule:** server code runs only on the server; players receive data, never code. Money and things a script gives live on the server.
+
 ### Server browser
 - Each server shows its description, tags, version, players, **real ping** (tunnel servers too), uptime and connection type, with a badge: **green** joins, **yellow** joins with what will not work, **red** cannot join and why (version, full, banned, password, account).
 - **Filters:** name search, lowest ping or most players, hide full or empty, joinable only, tag. Pages instead of the old 30-server limit.

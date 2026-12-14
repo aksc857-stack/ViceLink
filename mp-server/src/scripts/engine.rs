@@ -51,8 +51,23 @@ pub struct Manifest {
     pub perms: u8,
 }
 
+/// The scripting API this server offers. Raised only when something is added; nothing is ever
+/// taken away, so a script written for any earlier API keeps running on every newer server.
+pub const SCRIPT_API: u32 = 1;
+
 /// Reads the manifest: `key = "text"` and `permissions = ["chat", ...]` lines, `#` comments.
 pub fn parse_manifest(text: &str, fallback_name: &str) -> Result<Manifest, String> {
+    // A script for a newer API may use keys and permissions this server does not know:
+    // say "update the server" instead of the first unknown thing.
+    let wanted = text.lines().find_map(|l| {
+        let (k, v) = l.trim().split_once('=')?;
+        (k.trim() == "api").then(|| v.trim().parse::<u32>().ok()).flatten()
+    });
+    if let Some(n) = wanted
+        && n > SCRIPT_API
+    {
+        return Err(format!("this script needs scripting API {n}; this server has API {SCRIPT_API}: update the server to run it"));
+    }
     let mut m = Manifest { name: fallback_name.to_owned(), version: String::new(), author: String::new(), perms: 0 };
     let mut has_perms = false;
     for (n, raw) in text.lines().enumerate() {
@@ -71,6 +86,9 @@ pub fn parse_manifest(text: &str, fallback_name: &str) -> Result<Manifest, Strin
             "name" => m.name = string(v).ok_or_else(|| err("name must be \"text\""))?,
             "version" => m.version = string(v).ok_or_else(|| err("version must be \"text\""))?,
             "author" => m.author = string(v).ok_or_else(|| err("author must be \"text\""))?,
+            "api" => {
+                v.parse::<u32>().ok().filter(|n| *n >= 1).ok_or_else(|| err("api must be a whole number from 1"))?;
+            }
             "permissions" => {
                 let inner = v.strip_prefix('[').and_then(|v| v.strip_suffix(']')).ok_or_else(|| err("permissions must be [\"chat\", ...]"))?;
                 for p in inner.split(',').map(str::trim).filter(|p| !p.is_empty()) {
