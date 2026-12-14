@@ -139,11 +139,13 @@ pub mod perm {
     pub const LOGS: u32 = 1 << 14;
     /// `/update-notice`, `/update-cancel`.
     pub const UPDATE: u32 = 1 << 15;
-    pub const ALL: u32 = (1 << 16) - 1;
+    /// `/restart`, `/shutdown`, `/cancel`, `/mods` (Owner only until an owner grants it).
+    pub const SERVER_CONTROL: u32 = 1 << 16;
+    pub const ALL: u32 = (1 << 17) - 1;
     /// Names in bit order, as typed in `/staff perms <player> +ban -kick`.
-    pub const NAMES: [&str; 16] = [
+    pub const NAMES: [&str; 17] = [
         "kick", "ban", "ban_perm", "unban", "tp", "bring", "invisible", "noclip", "spectate", "economy", "see_inventory", "announce", "rules", "staff", "logs",
-        "update",
+        "update", "server_control",
     ];
 
     /// The bit called `name` (case ignored).
@@ -293,6 +295,11 @@ pub fn encode_nearby(from: u16, text: &str) -> EventPayload {
 pub fn encode_info(text: &str) -> EventPayload {
     text_event(format!("{PREFIX}I:"), text)
 }
+
+/// Start of a [`encode_update_notice`] reason for a restart (0.20.0); an update has no mark.
+pub const RESTART_NOTICE: &str = "Restarting: ";
+/// Start of a [`encode_update_notice`] reason for a shutdown: the server will not come back.
+pub const SHUTDOWN_NOTICE: &str = "Shutting down: ";
 
 /// The update countdown: restart in `secs` s (`0` = cancelled), reason shown on the banner.
 pub fn encode_update_notice(secs: u32, reason: &str) -> EventPayload {
@@ -698,12 +705,13 @@ mod tests {
     #[test]
     fn role_roundtrips_and_perm_names_parse() {
         let d = |p| decode_session_event(&server_ev(p));
-        assert_eq!(d(encode_role(role::OWNER, perm::ALL)), Some(SessionEvent::Role { role: 4, perms: 0xffff }));
+        assert_eq!(d(encode_role(role::OWNER, perm::ALL)), Some(SessionEvent::Role { role: 4, perms: 0x1ffff }));
         assert_eq!(d(encode_role(role::PLAYER, 0)), Some(SessionEvent::Role { role: 0, perms: 0 }));
         assert_eq!(d(EventPayload::Chat { text: "$VLMP:ROLE:9:1".into() }), None, "no such role");
         assert_eq!(d(EventPayload::Chat { text: "$VLMP:ROLE:1:zz".into() }), None);
         assert_eq!(perm::by_name("BAN_PERM"), Some(perm::BAN_PERM));
         assert_eq!(perm::by_name("update"), Some(perm::UPDATE));
+        assert_eq!(perm::by_name("server_control"), Some(perm::SERVER_CONTROL));
         assert_eq!(perm::by_name("fly"), None);
         assert_eq!(perm::names(perm::KICK | perm::LOGS), "kick, logs");
         assert_eq!(perm::NAMES.len(), perm::ALL.count_ones() as usize);

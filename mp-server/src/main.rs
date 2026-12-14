@@ -17,17 +17,15 @@ use vicelink_mp_server::heartbeat::{
     Heartbeat, HeartbeatConfig, IDENTITY_FILE_NAME, Identity, ListingAddress, ListingDetails, parse_master_url,
     parse_public_address, read_icon,
 };
-use vicelink_mp_server::logging::{DailyFileLog, unix_now, utc_parts};
+use vicelink_mp_server::logging::DailyFileLog;
 use vicelink_mp_server::server::CONSOLE_SERVER_COMMANDS;
-use vicelink_mp_server::{LogLevel, Logger, ServerHandle, local_addresses, start, tunnel};
+use vicelink_mp_server::{EXIT_RESTART, ExitKind, LogLevel, Logger, ServerHandle, local_addresses, start, tunnel};
 
 mod update;
 
 /// Lines written to this file (next to the INI) run as console commands, then it is deleted.
 /// Each line ends with a line break (`echo "say hi" > console.cmd`).
 const COMMAND_FILE_NAME: &str = "console.cmd";
-/// Backups kept by the `backup` command.
-const BACKUPS_KEPT: usize = 14;
 
 const USAGE: &str = "\
 vicelink-server: Vice Link dedicated server
@@ -76,15 +74,21 @@ Console (runs as the owner and can do everything, also to owners; no /login):
   player <number>   (who has that player number here, their role and ban)
   staff | staff add <player|number> <owner|admin|moderator|helper> | staff remove <player|number>
   staff perms <player|number> +ban -kick   (permissions: kick ban ban_perm unban tp bring invisible
-    noclip spectate economy see_inventory announce rules staff logs update)
+    noclip spectate economy see_inventory announce rules staff logs update server_control)
   audit [n] | undo <audit id> | reports [n]
   password <new> | password off   (join password, saved to server.ini; private = true needs one)
   money <player> | inv <player> | give/take <player> cash|bank <amount> | give/take <player> weapon <name>
   save | backup | perf   (perf: load since the last perf: packets, bytes, tick times, CPU)
   scripts | scripts reload | scripts off <name>   (owner scripts, docs/SCRIPTING.md)
   sendlogs [note]   (encrypted report for the Vice Link team in reports/; nothing is uploaded)
-  update-notice <seconds> <reason>   (countdown for every player, then a clean stop)
-  update-cancel | stop";
+  mods | mods on <name> | mods off <name>   (scripts start/stop at once; listed mods need a restart)
+  restart [seconds] [reason]   (countdown for every player, save, backup, then exit code 75:
+    Docker, systemd and run-server.cmd start it again; default 60 s, at most 3600)
+  shutdown [seconds] [reason]   (the same, then exit 0 and stay stopped; refused in Docker:
+    there use docker compose stop on the host)
+  cancel   (stops a restart, shutdown or update countdown)
+  update-notice <seconds> <reason>   (countdown for every player, then a clean restart)
+  update-cancel | stop   (stop: at once, no countdown)";
 
 /// The server-list page from `server.ini` (0.20.0). A direct server cannot hide its ip:port
 /// (players need it), so `show_address = false` without a tunnel stops the start.
@@ -212,6 +216,9 @@ fn main() {
         println!("[WARN] {}: {p} (ignored)", ini.display());
     }
 
+    // What starts this server again after `restart` (set by the compose file, the systemd unit
+    // and run-server.cmd).
+    cfg.supervisor = env("VICELINK_SUPERVISOR").unwrap_or_default();
     for (k, v) in overrides {
         if let Err(e) = cfg.set(k, &v) {
             eprintln!("Invalid option {k}: {e}");
@@ -307,14 +314,9 @@ fn main() {
         listed: cfg.public && master_url.is_some(),
         public_addr,
     };
-    let saved_files: Vec<PathBuf> = [Some(ini.clone()), cfg.bans_file.clone(), cfg.economy_file.clone(), cfg.players_file.clone(), cfg.staff_file.clone(), cfg.audit_file.clone(), cfg.reports_file.clone(), Some(data_dir.join(IDENTITY_FILE_NAME))]
-        .into_iter()
-        .flatten()
-        // Owner scripts' own stores (scripts/<name>.kv).
-        .chain(cfg.scripts_dir.iter().flat_map(|d| cfg.scripts.iter().map(move |n| d.join(format!("{n}.kv")))))
-        .collect();
-    // 0.20.0 encryption: back up the server key with the other saved files.
-    let saved_files = [saved_files, vec![data_dir.join(vicelink_mp_server::server_key::KEY_FILE_NAME)]].concat();
+    let supervisor = cfg.supervisor.clone();
+    // For `sendlogs` (`backup` runs on the server thread with the same list).
+    let saved_files = cfg.saved_files(&data_dir);
     let listing = match target {
         Some((master, address)) => {
             let identity = match Identity::load_or_create(&data_dir.join(IDENTITY_FILE_NAME)) {
@@ -372,7 +374,7 @@ fn main() {
     });
     println!("Type 'help' for commands, 'stop' to shut down.");
 
-    let console = Console { handle: &handle, log: &log, facts, lan4, data_dir: &data_dir, saved_files };
+    let console = Console { handle: &handle, facts, lan4, data_dir: &data_dir, saved_files };
     let (tx, rx) = mpsc::channel::<String>();
     let _ = std::thread::Builder::new().name("console-stdin".into()).spawn(move || {
         for line in std::io::stdin().lock().lines() {
@@ -432,6 +434,7 @@ fn main() {
         }
     }
 
+    let handle_exit = handle.exit_kind();
     log.info("Shutting down: saving, telling players, leaving the server list");
     for line in handle.console("save") {
         log.info(format!("[console] {line}"));
@@ -442,6 +445,14 @@ fn main() {
     }
     if let Some(hb) = heartbeat {
         hb.stop();
+    }
+    if exit_code == 0 && handle_exit == Some(ExitKind::Restart) {
+        exit_code = EXIT_RESTART;
+        if supervisor.is_empty() {
+            println!("Restart requested: start the server again (nothing here does it: see docs/HOSTING.md)");
+        } else {
+            log.info(format!("Restart requested: {supervisor} starts the server again (exit code {EXIT_RESTART})"));
+        }
     }
     log.info(format!("Shut down cleanly (exit code {exit_code})"));
     if let Some(f) = &file_log_poll {
@@ -558,7 +569,6 @@ enum Route {
     Players,
     Who,
     Invite,
-    Backup,
     SendLogs,
     Perf,
     Stop,
@@ -576,7 +586,6 @@ fn route(line: &str) -> Route {
         "players" | "list" => Route::Players,
         "who" => Route::Who,
         "invite" => Route::Invite,
-        "backup" => Route::Backup,
         "sendlogs" => Route::SendLogs,
         "perf" => Route::Perf,
         "stop" | "quit" | "exit" => Route::Stop,
@@ -620,7 +629,6 @@ fn take_command_file(path: &Path) -> Vec<String> {
 
 struct Console<'a> {
     handle: &'a ServerHandle,
-    log: &'a Logger,
     facts: JoinFacts,
     lan4: Option<IpAddr>,
     data_dir: &'a Path,
@@ -645,6 +653,9 @@ impl Console<'_> {
                     info.port,
                     self.handle.tunnel_status().describe()
                 ));
+                for l in self.handle.console("status") {
+                    out(&l);
+                }
             }
             Route::Players => {
                 let roster = self.handle.roster();
@@ -686,23 +697,6 @@ impl Console<'_> {
                     info.name,
                     if info.password { " (I'll tell you the password)" } else { "" }
                 ));
-            }
-            Route::Backup => {
-                for l in self.handle.console("save") {
-                    out(&l);
-                }
-                let (y, mo, d, h, mi, _) = utc_parts(unix_now());
-                let stamp = format!("{y:04}-{mo:02}-{d:02}_{h:02}{mi:02}");
-                match vicelink_mp_server::fsutil::backup(self.data_dir, &self.saved_files, &stamp, BACKUPS_KEPT) {
-                    Ok((dir, n)) => {
-                        self.log.info(format!("[console] backup: {n} files in {}", dir.display()));
-                        out(&format!("Backed up {n} files to {} (the last {BACKUPS_KEPT} are kept)", dir.display()));
-                    }
-                    Err(e) => {
-                        self.log.error(format!("[console] backup failed: {e}"));
-                        out(&format!("Backup failed: {e}"));
-                    }
-                }
             }
             Route::SendLogs => vicelink_mp_server::report::sendlogs(self.data_dir, &self.saved_files, line).iter().for_each(|l| out(l)),
             Route::Perf => match self.handle.perf() {
@@ -796,11 +790,10 @@ mod tests {
         assert_eq!(route("HELP"), Route::Help);
         assert_eq!(route("who"), Route::Who);
         assert_eq!(route("invite"), Route::Invite);
-        assert_eq!(route("backup"), Route::Backup);
         assert_eq!(route("SendLogs lag at 20"), Route::SendLogs);
         assert_eq!(route("PERF"), Route::Perf);
         assert_eq!(route("stop"), Route::Stop);
-        for cmd in ["ban Bob", "unban bob", "bans", "say hi", "announce hi", "give Bob cash 5", "take Bob bank 5", "inv Bob", "money Bob", "kick Bob", "save", "update-notice 60 New version", "update-cancel", "staff add 3 helper", "audit", "undo 4", "reports", "player 2", "password abc", "scripts", "scripts reload", "scripts off welcome"] {
+        for cmd in ["ban Bob", "unban bob", "bans", "say hi", "announce hi", "give Bob cash 5", "take Bob bank 5", "inv Bob", "money Bob", "kick Bob", "save", "update-notice 60 New version", "update-cancel", "staff add 3 helper", "audit", "undo 4", "reports", "player 2", "password abc", "scripts", "scripts reload", "scripts off welcome", "backup", "restart", "restart 30 New map", "shutdown 10", "cancel", "mods", "mods on welcome", "mods off Example Menu"] {
             assert_eq!(route(cmd), Route::Server, "{cmd}");
         }
         assert_eq!(route("w Bob hi"), Route::Unknown);

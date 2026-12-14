@@ -29,7 +29,7 @@ pub const MAX_LOGIN_FAILURES: u8 = 3;
 const HELP: &str = "/w <player> <text>   /r <text>   /me <action>   /l <text> (nearby)   /players   /tp <player>   /duel <player>   /forfeit   /accept   /deny   /money   /pay <player> <amount>   /deposit <amount>   /withdraw <amount>   /report <player> <what happened>   /whoami";
 
 /// Staff commands and the permission each needs, for a role-aware `/help`.
-const STAFF_HELP: [(u32, &str); 13] = [
+const STAFF_HELP: [(u32, &str); 14] = [
     (perm::KICK, "/kick <player> [reason]"),
     (perm::BAN, "/ban <player|number> [30m|2h|7d|2w|perm] [reason]   /bans"),
     (perm::UNBAN, "/unban <name|number|#ban id>"),
@@ -43,6 +43,7 @@ const STAFF_HELP: [(u32, &str); 13] = [
     (perm::LOGS, "/audit [n]   /reports [n]   /staff"),
     (perm::BAN | perm::UNBAN | perm::STAFF, "/undo <audit id>"),
     (perm::UPDATE, "/update-notice <seconds> <reason>   /update-cancel"),
+    (perm::SERVER_CONTROL, "/restart [seconds] [reason]   /shutdown [seconds] [reason]   /cancel   /mods   /mods on|off <name>"),
 ];
 
 /// Checks a ticket against the list service; returns the account id (`fluxer:<sub>`) and the
@@ -115,19 +116,77 @@ fn json_str_field(json: &str, key: &str) -> Option<String> {
 pub const CONSOLE_ID: u16 = 0;
 
 /// Console commands run on the server thread (the rest are handled by the executable).
-pub const CONSOLE_SERVER_COMMANDS: [&str; 19] = [
+pub const CONSOLE_SERVER_COMMANDS: [&str; 24] = [
     "ban", "unban", "bans", "announce", "say", "give", "take", "inv", "money", "player", "kick", "save", "update-notice", "update-cancel", "staff", "audit", "undo",
-    "reports", "password",
+    "reports", "password", "restart", "shutdown", "cancel", "mods", "backup",
 ];
 
 /// Seconds left at which an update countdown tells everyone.
 const NOTICE_MARKS: [u32; 8] = [60, 30, 10, 5, 4, 3, 2, 1];
 
-/// A running `update-notice` countdown.
+/// What a countdown ends in (`update-notice`, `restart`, `shutdown`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopKind {
+    Update,
+    Restart,
+    Shutdown,
+}
+
+impl StopKind {
+    /// The chat line's start: "Server restarting in 60 s: ...".
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Update => "Server update",
+            Self::Restart => "Server restarting",
+            Self::Shutdown => "Server shutting down",
+        }
+    }
+
+    /// The command and audit word.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Update => "update",
+            Self::Restart => "restart",
+            Self::Shutdown => "shutdown",
+        }
+    }
+
+    /// The banner's reason: a restart or shutdown is marked so a 0.20 mod titles the banner
+    /// right (and does not try to rejoin after a shutdown); older mods show the mark as text.
+    pub fn banner(self, reason: &str) -> String {
+        match self {
+            Self::Update => reason.to_owned(),
+            Self::Restart => format!("{}{reason}", crate::session_events::RESTART_NOTICE),
+            Self::Shutdown => format!("{}{reason}", crate::session_events::SHUTDOWN_NOTICE),
+        }
+    }
+
+    /// How the process ends: an update is a restart (with the new program).
+    pub fn exit(self) -> ExitKind {
+        if self == Self::Shutdown { ExitKind::Shutdown } else { ExitKind::Restart }
+    }
+}
+
+/// How the server should end once a countdown is over (the host reads it from
+/// [`Server::take_exit_request`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitKind {
+    /// Start again (the dedicated server exits with [`EXIT_RESTART`]; an in-game host restarts it).
+    Restart,
+    /// Stay stopped (exit code 0; an in-game host stops hosting).
+    Shutdown,
+}
+
+/// Exit code of a dedicated server that should be started again (`restart`, an update). Docker,
+/// systemd (`RestartForceExitStatus=75`) and `run-server.cmd` start it again; `shutdown` exits 0.
+pub const EXIT_RESTART: i32 = 75;
+
+/// A running `update-notice`, `restart` or `shutdown` countdown.
 #[derive(Clone, Debug)]
 pub struct RestartCountdown {
     pub ends: Instant,
     pub reason: String,
+    pub kind: StopKind,
     /// First entry of [`NOTICE_MARKS`] not told yet.
     next: usize,
 }
@@ -144,7 +203,7 @@ impl RestartCountdown {
     /// Starts at `seconds` (1..=3600); the first notice goes out at once.
     pub fn new(now: Instant, seconds: u32, reason: &str) -> Self {
         let secs = seconds.clamp(1, 3600);
-        Self { ends: now + std::time::Duration::from_secs(u64::from(secs)), reason: reason.to_owned(), next: 0 }
+        Self { ends: now + std::time::Duration::from_secs(u64::from(secs)), reason: reason.to_owned(), kind: StopKind::Update, next: 0 }
     }
 
     pub fn step(&mut self, now: Instant) -> CountdownStep {
@@ -175,9 +234,9 @@ impl RestartCountdown {
 pub struct Ops {
     /// Replies to the console command being run ([`CONSOLE_ID`]).
     console_out: Vec<String>,
-    restart: Option<RestartCountdown>,
-    /// The countdown reached 0: the executable shuts down like `stop`.
-    shutdown_requested: bool,
+    pub(super) restart: Option<RestartCountdown>,
+    /// The countdown reached 0: the host stops (and starts again for a restart).
+    pub(super) exit: Option<ExitKind>,
 }
 
 /// [`split_target`] for the other command modules.
@@ -888,11 +947,18 @@ impl Server {
                 self.audit(sender, "update-notice", "", &format!("{secs} s: {reason}"), None);
                 self.ops.restart = Some(RestartCountdown::new(now, secs, &reason));
                 out.extend(self.restart_tick(now));
-                out.extend(self.tell(sender, "Countdown started (/update-cancel stops it)", now));
+                let line = match (&self.ops.restart, &self.ops.exit) {
+                    (Some(_), _) => "Countdown started (/update-cancel stops it)",
+                    (None, Some(_)) => "Nobody is on the server: stopping for the update now",
+                    (None, None) => "Update cancelled: the data could not be saved or backed up (see the log)",
+                };
+                out.extend(self.tell(sender, line, now));
             }
             "/update-cancel" => {
-                if self.ops.restart.take().is_none() {
-                    return self.tell(sender, "No update countdown is running", now);
+                match self.ops.restart.as_ref().map(|cd| cd.kind) {
+                    None => return self.tell(sender, "No update countdown is running", now),
+                    Some(StopKind::Update) => self.ops.restart = None,
+                    Some(k) => return self.tell(sender, &format!("A {} countdown is running: /cancel stops it (needs the server_control permission)", k.word()), now),
                 }
                 self.cfg.logger.info(format!("[admin] {me} cancelled the update countdown"));
                 self.audit(sender, "update-cancel", "", "", None);
@@ -903,6 +969,13 @@ impl Server {
                 }
                 out.extend(self.tell(sender, "Update countdown cancelled", now));
             }
+            "/restart" | "/shutdown" | "/cancel" | "/mods" if perms & perm::SERVER_CONTROL == 0 => {
+                out.extend(self.tell(sender, "You can't do that (needs the server_control permission, Owner only unless an owner grants it)", now));
+            }
+            "/restart" => out.extend(self.stop_command(sender, StopKind::Restart, &rest, now)),
+            "/shutdown" => out.extend(self.stop_command(sender, StopKind::Shutdown, &rest, now)),
+            "/cancel" => out.extend(self.cancel_command(sender, now)),
+            "/mods" => out.extend(self.mods_command(sender, &rest, now)),
             _ => match self.scripts_command(sender, &cmd, &rest, now) {
                 Some(o) => out.extend(o), // an owner script's command
                 None => out.extend(self.tell(sender, &format!("Unknown command {cmd}. Type /help"), now)),
@@ -1072,13 +1145,14 @@ impl Server {
 
     /// Tells everyone a restart is coming. The single place restart notices go out (a later
     /// version may send a countdown event here instead of a chat line).
-    pub fn broadcast_restart_notice(&mut self, seconds_left: u32, reason: &str, now: Instant) -> Vec<Datagram> {
+    pub fn broadcast_restart_notice(&mut self, kind: StopKind, seconds_left: u32, reason: &str, now: Instant) -> Vec<Datagram> {
         // The banner counts down by itself; each mark re-syncs it. Chat keeps a line only at 10 s and up.
-        let text = format!("[Server] Server update in {seconds_left} s: {reason}");
+        let text = format!("[Server] {} in {seconds_left} s: {reason}", kind.label());
+        let banner = kind.banner(reason);
         let ids: Vec<u16> = self.clients.iter().map(|c| c.id).collect();
         let mut out = Vec::new();
         for id in ids {
-            out.extend(self.send_event(id, 0, encode_update_notice(seconds_left, reason), now));
+            out.extend(self.send_event(id, 0, encode_update_notice(seconds_left, &banner), now));
             if seconds_left >= 10 {
                 out.extend(self.tell(id, &text, now));
             }
@@ -1086,30 +1160,29 @@ impl Server {
         out
     }
 
-    /// Runs the update countdown (called from `tick`).
+    /// Runs the update / restart / shutdown countdown (called from `tick`). It ends early when
+    /// nobody is on the server.
     pub(super) fn restart_tick(&mut self, now: Instant) -> Vec<Datagram> {
         let Some(mut cd) = self.ops.restart.take() else { return Vec::new() };
-        match cd.step(now) {
+        let step = if self.clients.is_empty() { CountdownStep::Done } else { cd.step(now) };
+        match step {
             CountdownStep::Wait => {
                 self.ops.restart = Some(cd);
                 Vec::new()
             }
             CountdownStep::Notice(left) => {
-                let out = self.broadcast_restart_notice(left, &cd.reason, now);
+                let out = self.broadcast_restart_notice(cd.kind, left, &cd.reason, now);
                 self.ops.restart = Some(cd);
                 out
             }
-            CountdownStep::Done => {
-                self.cfg.logger.info(format!("[admin] update countdown finished, shutting down: {}", cd.reason));
-                self.ops.shutdown_requested = true;
-                Vec::new()
-            }
+            CountdownStep::Done => self.finish_countdown(cd.kind, &cd.reason, now).0,
         }
     }
 
-    /// `true` once (after an update countdown ended): the host should shut down like `stop`.
-    pub fn take_shutdown_request(&mut self) -> bool {
-        std::mem::take(&mut self.ops.shutdown_requested)
+    /// Once (after a countdown ended and the data was saved and backed up): how the host
+    /// should end.
+    pub fn take_exit_request(&mut self) -> Option<ExitKind> {
+        self.ops.exit.take()
     }
 
     /// Runs one console line (`ban Bob cheating`) as an admin. Replies come from
@@ -1122,15 +1195,33 @@ impl Server {
         };
         match cmd.as_str() {
             "save" => {
-                self.economy.ledger.save();
-                let text = match self.bans.save() {
-                    Ok(()) => format!("Saved bans and economy ({} players)", self.economy.ledger.len()),
-                    Err(e) => {
-                        self.cfg.logger.error(format!("[admin] cannot save bans: {e}"));
-                        format!("Could not save bans: {e}")
-                    }
+                let text = match self.save_all() {
+                    Ok(s) => format!("S{}", &s[1..]),
+                    Err(e) => format!("Not all saved: {e}"),
                 };
                 self.tell(CONSOLE_ID, &text, now)
+            }
+            "backup" => {
+                let mut lines = vec![match self.save_all() {
+                    Ok(s) => format!("S{}", &s[1..]),
+                    Err(e) => format!("Not all saved: {e}"),
+                }];
+                lines.push(match self.backup_now() {
+                    Ok((dir, n)) => format!("Backed up {n} files to {} (the last {} are kept)", dir.display(), crate::fsutil::BACKUPS_KEPT),
+                    Err(e) => format!("Backup failed: {}", e.trim_start_matches("backup failed: ")),
+                });
+                let mut out = Vec::new();
+                for l in lines {
+                    out.extend(self.tell(CONSOLE_ID, &l, now));
+                }
+                out
+            }
+            "status" => {
+                let mut out = Vec::new();
+                for l in self.status_lines(now) {
+                    out.extend(self.tell(CONSOLE_ID, &l, now));
+                }
+                out
             }
             "say" if !rest.is_empty() => {
                 let ids: Vec<u16> = self.clients.iter().map(|c| c.id).collect();
@@ -1250,19 +1341,11 @@ mod tests {
 
         srv.console_command("update-cancel", t0);
         assert_eq!(srv.take_console_out(), vec!["No update countdown is running".to_owned()]);
+        // Nobody is on: it stops at once (control.rs tests the countdown with players).
         srv.console_command("update-notice 2 New version", t0);
-        assert!(srv.take_console_out()[0].starts_with("Countdown started"));
-        srv.console_command("update-cancel", t0);
-        assert_eq!(srv.take_console_out(), vec!["Update countdown cancelled".to_owned()]);
-        let _ = srv.tick(t0 + std::time::Duration::from_secs(3));
-        assert!(!srv.take_shutdown_request(), "cancelled");
-
-        srv.console_command("update-notice 2 New version", t0);
-        let _ = srv.tick(t0 + std::time::Duration::from_secs(1));
-        assert!(!srv.take_shutdown_request());
-        let _ = srv.tick(t0 + std::time::Duration::from_secs(2));
-        assert!(srv.take_shutdown_request());
-        assert!(!srv.take_shutdown_request(), "only once");
+        assert_eq!(srv.take_console_out(), vec!["Nobody is on the server: stopping for the update now".to_owned()]);
+        assert_eq!(srv.take_exit_request(), Some(ExitKind::Restart));
+        assert_eq!(srv.take_exit_request(), None, "only once");
     }
 }
 

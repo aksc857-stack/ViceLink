@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use vicelink_mp_proto::{MP_VERSION, PROTO_VERSION};
 use vicelink_mp_server::{
-    Config as ServerConfig, LogLevel, Logger as ServerLogger, ServerHandle, TunnelStatus,
+    Config as ServerConfig, ExitKind, LogLevel, Logger as ServerLogger, ServerHandle, TunnelStatus,
     UpnpStatus, local_addresses, start as start_mp_server, tunnel::CLOUDFLARED_BIN_NAME,
 };
 
@@ -755,6 +755,12 @@ impl HostManager {
         }
         self.lan_display.clear();
         *LISTED_ADDRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// A restart or shutdown countdown on the in-process server ran out (its data saved): the
+    /// caller restarts hosting with the same settings, or stops hosting. Asked again until then.
+    pub fn exit_request(&self) -> Option<ExitKind> {
+        self.handle.as_ref().and_then(ServerHandle::exit_kind)
     }
 
     /// Kicks a connected player from the in-process server by `player_id` with an optional reason.

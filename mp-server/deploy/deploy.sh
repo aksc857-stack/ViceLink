@@ -74,7 +74,7 @@ log "Build done"
 
 # 2. Countdown and clean stop -------------------------------------------------------------
 if running; then
-    # Exit 0 after the countdown must not restart the old image.
+    # The exit after the countdown (code 75, "restart") must not restart the old image.
     docker update --restart=no "$CONTAINER" >/dev/null
     since="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     log "Announcing: update in $NOTICE_SECONDS s"

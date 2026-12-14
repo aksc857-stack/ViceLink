@@ -331,8 +331,12 @@ pub struct Config {
     /// Private server (0.20.0): only players with the join `password` get in; the server
     /// refuses to start without one.
     pub private: bool,
-    /// The `server.ini` this came from (dedicated server), for `password <new>`.
+    /// The `server.ini` this came from (dedicated server), for `password <new>` and `mods`.
     pub ini_file: Option<PathBuf>,
+    /// What starts the dedicated server again after a restart (`VICELINK_SUPERVISOR`: `Docker`,
+    /// `systemd`, `run-server.cmd`); empty = nothing. Docker also restarts after a shutdown,
+    /// so `shutdown` is refused there.
+    pub supervisor: String,
     /// Enable Cloudflare Tunnel hosting (`cloudflared` + loopback WebSocket bridge).
     pub tunnel: bool,
     /// Start the loopback WebSocket bridge even when `tunnel == false` (useful for tests or
@@ -414,6 +418,7 @@ impl Default for Config {
             password: String::new(),
             private: false,
             ini_file: None,
+            supervisor: String::new(),
             tunnel: false,
             ws_bridge: false,
             ws_port: 0,
@@ -1027,6 +1032,103 @@ pub fn default_ini_with(settings: &[(&str, &str)]) -> Result<String, String> {
         }
     }
     Ok(lines.join("\n") + "\n")
+}
+
+/// A `mod = name | version | page | sha256` line of `server.ini`, on (`mod = ...`) or off
+/// (commented out: `; mod = ...`); the value as checked by the list's rules, or why not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IniMod {
+    pub line: usize,
+    pub on: bool,
+    pub info: Result<vicelink_mp_proto::listing::ModInfo, String>,
+}
+
+impl IniMod {
+    /// The name as written, also for a line that does not pass the checks.
+    pub fn name(&self, text: &str) -> String {
+        let value = ini_mod_value(text.lines().nth(self.line).unwrap_or("")).map_or("", |(_, v)| v);
+        value.split('|').next().unwrap_or("").trim().to_owned()
+    }
+}
+
+/// `(on, value)` of a `mod = ...` or `; mod = ...` line.
+fn ini_mod_value(line: &str) -> Option<(bool, &str)> {
+    let t = line.trim_start();
+    let (on, body) = match t.strip_prefix(';') {
+        Some(rest) => (false, rest.trim_start_matches(';').trim_start()),
+        None => (true, t),
+    };
+    let body = body.split(';').next().unwrap_or("");
+    let (k, v) = body.split_once('=')?;
+    k.trim().eq_ignore_ascii_case("mod").then_some((on, v.trim()))
+}
+
+/// Every `mod` line of `server.ini` text, on and off.
+pub fn ini_mods(text: &str) -> Vec<IniMod> {
+    text.lines()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let (on, v) = ini_mod_value(l)?;
+            let parts: Vec<&str> = v.split('|').collect();
+            let info = match parts[..] {
+                [name, version, url, sha] => vicelink_mp_proto::listing::validate_mod(name, version, url, sha),
+                _ => Err("expected name | version | https page | sha256".to_owned()),
+            };
+            Some(IniMod { line: i, on, info })
+        })
+        .collect()
+}
+
+/// `text` with listed mod `name` (case ignored) turned on (its `; mod = ...` line uncommented) or
+/// off (its line commented out). Every other line stays as it was. `Err` says why not.
+pub fn set_ini_mod(text: &str, name: &str, on: bool) -> Result<String, String> {
+    let mods = ini_mods(text);
+    let named: Vec<&IniMod> = mods.iter().filter(|m| m.name(text).eq_ignore_ascii_case(name.trim())).collect();
+    if named.is_empty() {
+        return Err(format!("no listed mod called '{name}' in server.ini"));
+    }
+    if named.iter().any(|m| m.on) == on {
+        return Err(format!("{name} is already {}", if on { "on" } else { "off" }));
+    }
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    if on {
+        let m = named.iter().find(|m| m.info.is_ok()).or(named.first()).copied().ok_or("no such mod")?;
+        if let Err(e) = &m.info {
+            return Err(format!("its line in server.ini is not valid: {e}"));
+        }
+        if mods.iter().filter(|m| m.on).count() >= vicelink_mp_proto::listing::MAX_MODS {
+            return Err(format!("at most {} mods can be on", vicelink_mp_proto::listing::MAX_MODS));
+        }
+        let l = &lines[m.line];
+        lines[m.line] = l.trim_start().trim_start_matches(';').trim_start().to_owned();
+    } else {
+        for m in named.iter().filter(|m| m.on) {
+            lines[m.line] = format!("; {}", lines[m.line].trim_start());
+        }
+    }
+    let mut out = lines.join(eol);
+    out.push_str(eol);
+    Ok(out)
+}
+
+impl Config {
+    /// Every file worth a backup: `server.ini`, the data files next to it, `server.id` in
+    /// `data_dir`, and the owner scripts' stores (`scripts/*.kv`).
+    pub fn saved_files(&self, data_dir: &Path) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = [&self.ini_file, &self.bans_file, &self.economy_file, &self.players_file, &self.staff_file, &self.audit_file, &self.reports_file]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        files.push(data_dir.join(crate::heartbeat::IDENTITY_FILE_NAME));
+        // 0.20.0 encryption: back up the server key with the other saved files.
+        files.push(data_dir.join(crate::server_key::KEY_FILE_NAME));
+        if let Some(Ok(rd)) = self.scripts_dir.as_deref().map(std::fs::read_dir) {
+            files.extend(rd.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "kv")));
+        }
+        files
+    }
 }
 
 /// Default INI path (`vicelink-mp-server.ini` beside the executable).

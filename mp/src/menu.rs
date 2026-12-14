@@ -103,6 +103,22 @@ pub const PUBLIC_NO_TUNNEL_MESSAGE: &str =
 /// Disconnect reason sent to a player kicked by the host and shown on their Join page / HUD notice.
 pub const KICKED_BY_HOST_REASON: &str = "You were kicked by the host.";
 
+/// Banner title of a server shutdown countdown: no "Restarting" and no rejoin after it.
+const SHUTDOWN_TITLE: &str = "Server shutting down";
+
+/// The banner title and reason for a server countdown (0.20.0 servers mark a restart and a
+/// shutdown at the start of the reason; an update has no mark).
+fn notice_title(reason: &str) -> (&'static str, &str) {
+    use vicelink_mp_server::session_events::{RESTART_NOTICE, SHUTDOWN_NOTICE};
+    if let Some(r) = reason.strip_prefix(RESTART_NOTICE) {
+        ("Server restart", r)
+    } else if let Some(r) = reason.strip_prefix(SHUTDOWN_NOTICE) {
+        (SHUTDOWN_TITLE, r)
+    } else {
+        ("Server update", reason)
+    }
+}
+
 const MAX_PLAYERS_CHOICES: &[u8] = &[2, 4, 8, 12, 16, 32];
 
 
@@ -792,14 +808,15 @@ impl MpMenuController {
             if secs == 0 {
                 self.clear_server_notice();
             } else {
-                self.show_server_notice("Server update", &reason, secs);
+                let (title, reason) = notice_title(&reason);
+                self.show_server_notice(title, reason, secs);
             }
         }
-        // Back on the server after the restart: the banner's job is done.
+        // Back on the server after the restart (or a shutdown's count is over): the banner's job is done.
         let now = crate::input::monotonic_ms();
-        if self.session.is_connected()
-            && self.server_notice.as_ref().is_some_and(|n| n.phase(now) != Some(vicelink_mp_ui::NoticePhase::Countdown))
-        {
+        if self.server_notice.as_ref().is_some_and(|n| {
+            n.phase(now) != Some(vicelink_mp_ui::NoticePhase::Countdown) && (self.session.is_connected() || n.title == SHUTDOWN_TITLE)
+        }) {
             self.rejoin_tried_ms = None;
             self.clear_server_notice();
         }
@@ -849,7 +866,7 @@ impl MpMenuController {
         Some(self.config.last_server.clone())
     }
 
-    /// Removes the server-update banner (update cancelled, or back online).
+    /// Removes the server-update banner (update cancelled, back online, or shut down).
     pub fn clear_server_notice(&mut self) {
         if self.server_notice.take().is_some() {
             self.refresh_hud();
@@ -2991,6 +3008,18 @@ mod tests {
         assert_eq!(ctrl.take_rejoin(true), None);
         assert_eq!(ctrl.take_rejoin(false).as_deref(), Some("203.0.113.5:27460"));
         assert_eq!(ctrl.take_rejoin(false), None);
+
+        // 0.20.0: a restart is titled as one; a shutdown's banner goes once the count is over, with no rejoin.
+        crate::toasts::set_update_notice(30, "Restarting: New map".into());
+        ctrl.hud_clock_tick();
+        let n = ctrl.server_notice.as_ref().unwrap();
+        assert_eq!((n.title.as_str(), n.reason.as_str()), ("Server restart", "New map"));
+        ctrl.server_notice = Some(vicelink_mp_ui::ServerNotice { title: SHUTDOWN_TITLE.into(), reason: "Bye".into(), starts_at_ms: 0, ends_at_ms: 0 });
+        ctrl.hud_clock_tick();
+        assert!(ctrl.server_notice.is_none());
+        ctrl.rejoin_tried_ms = None;
+        assert_eq!(ctrl.take_rejoin(false), None, "no rejoin after a shutdown");
+        assert_eq!(notice_title("Shutting down: Bye"), (SHUTDOWN_TITLE, "Bye"));
     }
 
     #[test]

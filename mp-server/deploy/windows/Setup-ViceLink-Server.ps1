@@ -110,15 +110,59 @@ if ($DryRun) {
     Say "Windows Firewall: UDP $Port open (rule `"$RuleName`")"
 }
 
-# 4. Start-up task: runs run-server.cmd, which starts the server again after it exits
-# (crash, or the end of an update countdown) until the task is stopped.
+# 4. Start-up task: runs run-server.cmd, which starts the server again after `restart`, an
+# update countdown (exit 75) or a crash, and not after `shutdown` or `stop` (exit 0).
 if ($NoTask) { Say "-NoTask: no start-up task; start it with run-server.cmd"; }
-$runnerText = "@echo off`r`nrem Written by Setup-ViceLink-Server: keeps the server running (it exits 0 after an update).`r`ncd /d `"%~dp0`"`r`n:loop`r`n`"%~dp0vicelink-server.exe`" --config `"%~dp0server.ini`"$listArgs`r`ntimeout /t 3 /nobreak >nul`r`ngoto loop`r`n"
+$oldRunner = if (Test-Path $Runner) { Get-Content $Runner -Raw } else { "" }
+if (-not $newIni -and $oldRunner -match 'Written by Setup-ViceLink-Server' -and $oldRunner -notmatch '"75"') {
+    # A runner from an older setup loops on every exit: rewrite it, keeping its server list flags.
+    if ($oldRunner -match 'vicelink-server\.exe" --config "%~dp0server\.ini"([^\r\n]*)') { $listArgs = $Matches[1] }
+    $oldRunner = ""
+}
+$runnerText = @'
+@echo off
+rem Written by Setup-ViceLink-Server.
+rem   exit 75  `restart` or an update countdown: started again after 3 s
+rem   exit 0   `shutdown`, `stop`: stays stopped (the task ends)
+rem   exit 2   wrong settings: stays stopped (fix server.ini first)
+rem   other    a crash: started again after 3 s, but not after 5 crashes in a row
+setlocal
+cd /d "%~dp0"
+set VICELINK_SUPERVISOR=run-server.cmd
+set crashes=0
+:loop
+"%~dp0vicelink-server.exe" --config "%~dp0server.ini"LIST_ARGS
+set code=%errorlevel%
+if "%code%"=="0" goto stopped
+if "%code%"=="2" goto settings
+if "%code%"=="75" (
+    set crashes=0
+    echo [run-server] restart requested: starting the server again in 3 s
+    goto again
+)
+set /a crashes+=1
+if %crashes% geq 5 goto crashed
+echo [run-server] the server ended with code %code%: starting it again in 3 s
+:again
+rem ping waits 3 s (timeout fails without a console, as in the start-up task)
+ping -n 4 127.0.0.1 >nul
+goto loop
+:stopped
+echo [run-server] the server was shut down: not starting it again
+exit /b 0
+:settings
+echo [run-server] the settings are wrong (see above): fix server.ini, then start the task again
+exit /b 2
+:crashed
+echo [run-server] the server ended with an error 5 times in a row (last code %code%): stopped. See logs\
+exit /b 1
+'@
+$runnerText = ($runnerText -replace "`r?`n", "`r`n").Replace("LIST_ARGS", $listArgs) + "`r`n"
 if ($DryRun) {
     Say "Dry run: would write $Runner and the task `"$TaskName`" (at start-up, as $env:USERNAME)"
     exit 0
 }
-if ($newIni -or -not (Test-Path $Runner)) {
+if ($newIni -or -not $oldRunner) {
     [IO.File]::WriteAllText($Runner, $runnerText, [Text.Encoding]::ASCII)
     Say "Wrote $Runner"
 } else {
@@ -145,6 +189,6 @@ if (-not $NoTask) {
     }
 }
 Say "Logs: $Dir\logs   Console: add lines to $Dir\console.cmd (e.g. say hello)"
-Say "Stop: Stop-ScheduledTask `"$TaskName`" (then end vicelink-server.exe in Task Manager if needed)"
+Say "Stop: shutdown in console.cmd (stays stopped), or Stop-ScheduledTask `"$TaskName`" (then end vicelink-server.exe in Task Manager if needed)"
 Say "Update: `"$ServerExe`" update --config `"$Ini`""
 Say "Also forward UDP $Port on your router if players outside your network should join without the tunnel."

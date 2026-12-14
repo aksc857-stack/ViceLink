@@ -117,6 +117,19 @@ impl ScriptHost {
     pub fn take_deferred(&mut self) -> Vec<Action> {
         Vec::new()
     }
+    pub fn flush(&mut self) {}
+    pub fn enable(&mut self, _id: &str, _now: std::time::Instant) -> Result<(), String> {
+        Err("this build has no script support".to_owned())
+    }
+    pub fn disable(&mut self, _id: &str) -> bool {
+        false
+    }
+    pub fn is_running(&self, _id: &str) -> bool {
+        false
+    }
+    pub fn off_reason(&self, _id: &str) -> Option<&str> {
+        None
+    }
     pub fn console(&mut self, _args: &str, _now: std::time::Instant) -> Vec<String> {
         vec![if self.configured { "This build has no script support" } else { "No scripts" }.to_owned()]
     }

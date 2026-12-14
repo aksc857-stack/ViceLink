@@ -22,6 +22,7 @@ use crate::config::{Config, PoseRelayTier, sanitize_player_name, truncate_utf8};
 use crate::registry::EntityRegistry;
 
 mod commands;
+mod control; // restart, shutdown, cancel, mods, save, backup, status (0.20.0)
 
 /// Password check whose time does not depend on where the two first differ.
 pub(crate) fn same_secret(a: &str, b: &str) -> bool {
@@ -45,7 +46,7 @@ mod staff;
 mod script_hooks; // owner scripts (Phase 7): every hook below is one `scripts_*` call
 mod weapon_names;
 pub use bans::{BanEntry, Bans, parse_duration};
-pub use commands::{CONSOLE_ID, CONSOLE_SERVER_COMMANDS, RestartCountdown};
+pub use commands::{CONSOLE_ID, CONSOLE_SERVER_COMMANDS, EXIT_RESTART, ExitKind, RestartCountdown, StopKind};
 pub use staff::staff_key;
 use crate::session_events::{
     RosterEntry, encode_player_joined, encode_player_left, encode_roster_events,
@@ -2751,7 +2752,7 @@ mod tests {
         srv.account_checks.verifier = std::sync::Arc::new(|_: &str, _: &str| Ok(("fluxer:77".into(), "Evader".into())));
         let _ = srv.on_datagram(addr(1), &hello_bytes(1, "Boss"), t0);
         let out = srv.on_datagram(addr(1), &chat_pkt(2, 0, "/login s3cret"), t0);
-        assert_eq!(role_ev(&out, 1), Some((role::ADMIN, perm::ALL & !perm::STAFF)));
+        assert_eq!(role_ev(&out, 1), Some((role::ADMIN, perm::ALL & !perm::STAFF & !perm::SERVER_CONTROL)));
         // The account is banned; joining under a new name passes the door, then /auth kicks.
         let _ = srv.bans.add(super::bans::BanEntry { id: 0, key: "fluxer:77".into(), name: "Evader".into(), ip: None, until: 0, reason: "griefing".into(), by: "Boss".into(), at: 1 });
         let _ = srv.on_datagram(addr(2), &hello_bytes(2, "NewName"), t0);

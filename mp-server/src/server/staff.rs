@@ -18,7 +18,7 @@ pub fn role_perms(r: u8) -> u32 {
     use perm::*;
     match r {
         role::OWNER => ALL,
-        role::ADMIN => ALL & !STAFF,
+        role::ADMIN => ALL & !STAFF & !SERVER_CONTROL,
         role::MODERATOR => KICK | BAN | UNBAN | TP | BRING | SPECTATE | INVISIBLE | SEE_INVENTORY | ANNOUNCE | LOGS,
         role::HELPER => KICK | TP | SPECTATE | LOGS,
         _ => 0,
@@ -371,7 +371,7 @@ mod tests {
     #[test]
     fn roles_have_the_planned_permissions() {
         assert_eq!(role_perms(role::OWNER), perm::ALL);
-        assert_eq!(role_perms(role::ADMIN), perm::ALL & !perm::STAFF);
+        assert_eq!(role_perms(role::ADMIN), perm::ALL & !perm::STAFF & !perm::SERVER_CONTROL);
         let m = role_perms(role::MODERATOR);
         assert!(m & perm::BAN != 0 && m & perm::BAN_PERM == 0 && m & perm::ECONOMY == 0 && m & perm::NOCLIP == 0);
         assert_eq!(role_perms(role::HELPER), perm::KICK | perm::TP | perm::SPECTATE | perm::LOGS);

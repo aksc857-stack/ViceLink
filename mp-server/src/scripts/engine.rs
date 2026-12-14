@@ -120,6 +120,19 @@ struct Script {
 }
 
 impl Script {
+    fn new(id: &str, now: Instant) -> Self {
+        Self {
+            id: id.to_owned(),
+            manifest: None,
+            sha256: String::new(),
+            off: None,
+            live: None,
+            next_tick: now + Duration::from_secs(1),
+            spent: Duration::ZERO,
+            spent_since: now,
+        }
+    }
+
     fn turn_off(&mut self, why: String, logger: &Logger) {
         if let Some(live) = self.live.as_mut()
             && let Err(e) = live.store.data_mut().kv.flush()
@@ -220,19 +233,22 @@ impl ScriptHost {
         host
     }
 
+    fn ensure_linker(&mut self) -> Result<(), String> {
+        if self.linker.is_none() {
+            let mut linker = Linker::new(&self.engine);
+            api::define(&mut linker).map_err(|e| format!("the script API could not be set up ({e})"))?;
+            self.linker = Some(linker);
+        }
+        Ok(())
+    }
+
     fn load_all(&mut self, now: Instant) {
         if self.names.is_empty() {
             return;
         }
-        if self.linker.is_none() {
-            let mut linker = Linker::new(&self.engine);
-            match api::define(&mut linker) {
-                Ok(()) => self.linker = Some(linker),
-                Err(e) => {
-                    self.logger.error(format!("[scripts] the script API could not be set up ({e}); no scripts run"));
-                    return;
-                }
-            }
+        if let Err(e) = self.ensure_linker() {
+            self.logger.error(format!("[scripts] {e}; no scripts run"));
+            return;
         }
         let mut seen = Vec::new();
         for id in self.names.clone() {
@@ -240,16 +256,7 @@ impl ScriptHost {
                 continue;
             }
             seen.push(id.clone());
-            let mut script = Script {
-                id: id.clone(),
-                manifest: None,
-                sha256: String::new(),
-                off: None,
-                live: None,
-                next_tick: now + Duration::from_secs(1),
-                spent: Duration::ZERO,
-                spent_since: now,
-            };
+            let mut script = Script::new(&id, now);
             if let Err(why) = self.load_one(&mut script, now) {
                 self.logger.error(format!("[scripts] {id} not loaded: {why}"));
                 script.off = Some(why);
@@ -508,6 +515,46 @@ impl ScriptHost {
             .collect();
         lines.insert(0, format!("Scripts ({} running of {}):", self.scripts.iter().filter(|s| s.live.is_some()).count(), self.scripts.len()));
         lines
+    }
+
+    /// Starts script `id` now and adds it to the list (`mods on`). On `Err` (why it can't start)
+    /// nothing changed.
+    pub fn enable(&mut self, id: &str, now: Instant) -> Result<(), String> {
+        if self.is_running(id) {
+            return Err(format!("{id} is already running"));
+        }
+        self.ensure_linker()?;
+        let mut script = Script::new(id, now);
+        self.load_one(&mut script, now)?;
+        self.scripts.retain(|s| s.id != id);
+        self.scripts.push(script);
+        if !self.names.iter().any(|n| n == id) {
+            self.names.push(id.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Stops script `id` (its store saved) and takes it off the list (`mods off`); `false`
+    /// when it was not listed.
+    pub fn disable(&mut self, id: &str) -> bool {
+        let listed = self.names.iter().any(|n| n == id);
+        self.names.retain(|n| n != id);
+        if let Some(i) = self.scripts.iter().position(|s| s.id == id) {
+            let mut s = self.scripts.remove(i);
+            if let Some(live) = s.live.as_mut()
+                && let Err(e) = live.store.data_mut().kv.flush()
+            {
+                self.logger.error(format!("[scripts] {id}: {e}"));
+            }
+            self.logger.info(format!("[scripts] {id} stopped and taken off the list"));
+            return true;
+        }
+        listed
+    }
+
+    /// Script `id` is loaded and running.
+    pub fn is_running(&self, id: &str) -> bool {
+        self.scripts.iter().any(|s| s.id == id && s.live.is_some())
     }
 
     /// `off` reason of script `id` (`None` while it runs), for tests and callers.
