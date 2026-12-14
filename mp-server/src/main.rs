@@ -42,7 +42,8 @@ Usage:
 Options:
   --config, -c <FILE>        Path to INI config file (default: vicelink-mp-server.ini next to exe;
                              a given path is created with defaults if missing). Its folder also
-                             holds bans.txt, economy.txt, server.id, logs/ and backups/
+                             holds bans.txt, economy.txt, players.txt, staff.txt,
+                             audit.txt, reports.txt, server.id, logs/ and backups/
   --port, -p <PORT>          UDP port to listen on (default: 27460)
   --name, -n <NAME>          Public server name
   --host-name <NAME>         Fixed host player display name
@@ -64,13 +65,22 @@ Environment variables (overridden by flags): MP_NAME, MP_HOST_NAME, MP_PORT, MP_
 Console commands while running: type 'help' (also read from console.cmd next to the INI).";
 
 const CONSOLE_HELP: &str = "\
-Console (every command runs as admin, no /login):
+Console (runs as the owner and can do everything, also to owners; no /login):
   status | players | who | invite | help
   say <text> | announce <text>
-  kick <player> [reason] | ban <player|name> [reason] | unban <name> | bans
-  player <number>   (who has that player number here)
+  <player> = name, player number (17 or No.17) or #session id
+  kick <player> [reason]
+  ban <player|number|name> [30m|2h|7d|2w|perm] [reason]   (no time = permanent)
+  unban <name|number|#ban id> | bans
+  player <number>   (who has that player number here, their role and ban)
+  staff | staff add <player|number> <owner|admin|moderator|helper> | staff remove <player|number>
+  staff perms <player|number> +ban -kick   (permissions: kick ban ban_perm unban tp bring invisible
+    noclip spectate economy see_inventory announce rules staff logs update)
+  audit [n] | undo <audit id> | reports [n]
+  password <new> | password off   (join password, saved to server.ini; private = true needs one)
   money <player> | inv <player> | give/take <player> cash|bank <amount> | give/take <player> weapon <name>
   save | backup | perf   (perf: load since the last perf: packets, bytes, tick times, CPU)
+  scripts | scripts reload | scripts off <name>   (owner scripts, docs/SCRIPTING.md)
   update-notice <seconds> <reason>   (countdown for every player, then a clean stop)
   update-cancel | stop";
 
@@ -181,6 +191,11 @@ fn main() {
         );
         std::process::exit(2);
     }
+    // Phase 1 rules (a private server needs a join password), here too so --check-config sees them.
+    if let Err(e) = cfg.check_start() {
+        eprintln!("[ERROR] {}: {e}", ini.display());
+        std::process::exit(2);
+    }
     let target = listing_target(cfg.public, cfg.tunnel, master_url.as_deref(), public_address.as_deref()).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);
@@ -240,16 +255,17 @@ fn main() {
     shutdown::install();
     let public_addr = public_address.as_deref().and_then(|a| parse_public_address(a).ok());
     let facts = JoinFacts {
-        join_password: !cfg.password.is_empty(),
         admins: !cfg.admin_password.is_empty(),
         strict_version: cfg.strict_mp_version,
         accounts: !cfg.accounts_url.is_empty(),
         listed: cfg.public && master_url.is_some(),
         public_addr,
     };
-    let saved_files: Vec<PathBuf> = [Some(ini.clone()), cfg.bans_file.clone(), cfg.economy_file.clone(), cfg.players_file.clone(), Some(data_dir.join(IDENTITY_FILE_NAME))]
+    let saved_files: Vec<PathBuf> = [Some(ini.clone()), cfg.bans_file.clone(), cfg.economy_file.clone(), cfg.players_file.clone(), cfg.staff_file.clone(), cfg.audit_file.clone(), cfg.reports_file.clone(), Some(data_dir.join(IDENTITY_FILE_NAME))]
         .into_iter()
         .flatten()
+        // Owner scripts' own stores (scripts/<name>.kv).
+        .chain(cfg.scripts_dir.iter().flat_map(|d| cfg.scripts.iter().map(move |n| d.join(format!("{n}.kv")))))
         .collect();
     let listing = match target {
         Some((master, address)) => {
@@ -337,7 +353,7 @@ fn main() {
         if Instant::now() >= next_file_check {
             next_file_check = Instant::now() + Duration::from_secs(1);
             for line in take_command_file(&command_file) {
-                log.info(format!("[console] {COMMAND_FILE_NAME}: {line}"));
+                log.info(format!("[console] {COMMAND_FILE_NAME}: {}", loggable(&line)));
                 if console.run(&line, &|reply| log.info(format!("[console] {reply}"))) {
                     break 'run;
                 }
@@ -471,7 +487,6 @@ fn new_config(args: &[String]) -> i32 {
 
 /// What `who` and `invite` say, fixed at start.
 struct JoinFacts {
-    join_password: bool,
     admins: bool,
     strict_version: bool,
     accounts: bool,
@@ -508,6 +523,7 @@ fn route(line: &str) -> Route {
         "backup" => Route::Backup,
         "perf" => Route::Perf,
         "stop" | "quit" | "exit" => Route::Stop,
+        "scripts" => Route::Server,
         c if CONSOLE_SERVER_COMMANDS.contains(&c) => Route::Server,
         _ => Route::Unknown,
     }
@@ -523,6 +539,14 @@ fn invite_address(public: Option<SocketAddr>, tunnel_url: Option<String>, lan: O
         (format!("{ip}:{port}"), " (only works on your own network: set --public-address or MP_PUBLIC_ADDRESS)")
     } else {
         (format!("127.0.0.1:{port}"), " (this machine only)")
+    }
+}
+
+/// A console line as it may be logged: a new password is hidden.
+fn loggable(line: &str) -> String {
+    match line.split_once(char::is_whitespace) {
+        Some((cmd, _)) if cmd.eq_ignore_ascii_case("password") => format!("{cmd} <hidden>"),
+        _ => line.to_owned(),
     }
 }
 
@@ -579,7 +603,7 @@ impl Console<'_> {
                 let f = &self.facts;
                 out(&format!(
                     "Who can join now: {} ({}/{} players, {} free slots)",
-                    if f.join_password { "players who have the address AND the join password" } else { "anyone who has the address (no join password)" },
+                    if info.password { "players who have the address AND the join password" } else { "anyone who has the address (no join password)" },
                     info.players,
                     info.max_players,
                     info.max_players.saturating_sub(info.players)
@@ -589,7 +613,7 @@ impl Console<'_> {
                     "  Mod version: {}.",
                     if f.strict_version { format!("exactly {MP_VERSION}") } else { format!("same major version as {MP_VERSION}") }
                 ));
-                out("  Banned names and IPs are refused ('bans' lists them).");
+                out("  Banned players (by account, name or IP) are refused until their ban ends ('bans' lists them).");
                 if f.accounts {
                     out("  Fluxer sign-ins are verified; unsigned players can still join.");
                 }
@@ -603,7 +627,7 @@ impl Console<'_> {
                 out(&format!(
                     "Send this: Join my Vice Link server \"{}\": in the Vice Link menu open Join by Link and enter {addr}{}{note}",
                     info.name,
-                    if self.facts.join_password { " (I'll tell you the password)" } else { "" }
+                    if info.password { " (I'll tell you the password)" } else { "" }
                 ));
             }
             Route::Backup => {
@@ -717,11 +741,13 @@ mod tests {
         assert_eq!(route("backup"), Route::Backup);
         assert_eq!(route("PERF"), Route::Perf);
         assert_eq!(route("stop"), Route::Stop);
-        for cmd in ["ban Bob", "unban bob", "bans", "say hi", "announce hi", "give Bob cash 5", "take Bob bank 5", "inv Bob", "money Bob", "kick Bob", "save", "update-notice 60 New version", "update-cancel"] {
+        for cmd in ["ban Bob", "unban bob", "bans", "say hi", "announce hi", "give Bob cash 5", "take Bob bank 5", "inv Bob", "money Bob", "kick Bob", "save", "update-notice 60 New version", "update-cancel", "staff add 3 helper", "audit", "undo 4", "reports", "player 2", "password abc", "scripts", "scripts reload", "scripts off welcome"] {
             assert_eq!(route(cmd), Route::Server, "{cmd}");
         }
         assert_eq!(route("w Bob hi"), Route::Unknown);
         assert_eq!(route("login pw"), Route::Unknown);
+        assert_eq!(loggable("password s3cret pw"), "password <hidden>");
+        assert_eq!(loggable("say hi"), "say hi");
     }
 
     #[test]

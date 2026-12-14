@@ -476,26 +476,26 @@ mod tests {
     #[test]
     fn backup_takes_data_and_program_but_not_logs_or_old_backups() {
         let d = temp_dir("backup");
-        for f in ["server.ini", "bans.txt", "economy.txt", "players.txt", "server.id", "staff.txt", "console.cmd", "cloudflared.exe"] {
+        for f in ["server.ini", "bans.txt", "economy.txt", "players.txt", "server.id", "staff.txt", "audit.txt", "reports.txt", "console.cmd", "cloudflared.exe"] {
             std::fs::write(d.join(f), f).unwrap();
         }
         std::fs::create_dir_all(d.join("logs")).unwrap();
         std::fs::write(d.join("logs").join("a.log"), "x").unwrap();
-        std::fs::create_dir_all(d.join("audit")).unwrap();
-        std::fs::write(d.join("audit").join("2026-12.txt"), "x").unwrap();
+        std::fs::create_dir_all(d.join("scripts")).unwrap();
+        std::fs::write(d.join("scripts").join("welcome.kv"), "x").unwrap();
         std::fs::create_dir_all(d.join("backups").join("2026-12-01_0000")).unwrap();
         let exe = d.join("bin-vicelink-server");
         std::fs::write(&exe, "old program").unwrap();
         let dest = d.join("backups").join("update-x");
         let n = backup_for_update(&d, &exe, &dest).unwrap();
-        for f in ["server.ini", "bans.txt", "economy.txt", "players.txt", "server.id", "staff.txt", "bin-vicelink-server"] {
+        for f in ["server.ini", "bans.txt", "economy.txt", "players.txt", "server.id", "staff.txt", "audit.txt", "reports.txt", "bin-vicelink-server"] {
             assert!(dest.join(f).is_file(), "{f}");
         }
-        assert!(dest.join("audit").join("2026-12.txt").is_file());
+        assert!(dest.join("scripts").join("welcome.kv").is_file(), "owner scripts' stores");
         for f in ["console.cmd", "cloudflared.exe", "logs", "backups"] {
             assert!(!dest.join(f).exists(), "{f}");
         }
-        assert_eq!(n, 8);
+        assert_eq!(n, 10);
         assert!(d.join("server.ini").is_file() && d.join("economy.txt").is_file(), "originals untouched");
         let _ = std::fs::remove_dir_all(&d);
     }
