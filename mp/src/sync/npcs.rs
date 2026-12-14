@@ -505,10 +505,13 @@ impl NpcModule {
         }
         // On our own story mission, the owner's mission people are already in our game.
         let own_mission = crate::coop::sharing_mission();
+        // 0.20.0: a paused owner (pause menu) sends no people states; keep its people like its
+        // cars (vehicles.rs) instead of removing them after 3 s and remaking them on resume.
+        let owner_paused = crate::coop::player_paused(owner);
         let mut skipped_now = Vec::new();
         for (&id, c) in &mut self.copies {
             c.created.get_or_insert(now);
-            if std::mem::take(&mut c.fresh) {
+            if std::mem::take(&mut c.fresh) || (owner_paused && c.last_rx.is_some()) {
                 c.last_rx = Some(now);
             }
             let skip = own_mission && c.target.is_some_and(|t| t.extra & nflag::MISSION != 0);
@@ -1541,6 +1544,34 @@ pub(crate) mod tests {
         assert!(m.copy_entities().is_empty());
         assert!(!w.lock().unwrap().held);
         assert_eq!(w.lock().unwrap().despawned.len(), 3);
+    }
+
+    #[test]
+    fn a_paused_owners_people_stay_until_it_goes_on() {
+        crate::sync::world::clear();
+        // Own owner id: the paused list is process-wide and other tests use owner 1.
+        const OWNER: u16 = 47;
+        let w = Arc::new(Mutex::new(FakeWorld::default()));
+        let mut m = NpcModule::with_backend(Box::new(FakeBackend(w.clone())), None);
+        let q = Arc::new(NetQueues::new());
+        start(&mut m, 2, true);
+        m.on_message(&zone(OWNER, 0));
+        m.on_message(&InboundMsg::EntityAdmitted(EntityAdmitted { local_token: 0, net_id: 10, owner_id: OWNER, kind: EntityKind::Npc, model: 0x55, generation: 0 }));
+        m.on_message(&state_msg(&[10], npc(0)));
+        let t0 = Instant::now();
+        tick(&mut m, &q, t0);
+        tick(&mut m, &q, t0 + LOOKS_WAIT);
+        assert_eq!(m.copy_entities().len(), 1);
+        // The owner pauses: no states for longer than COPY_STALE, the copy stays.
+        crate::coop::set_player_paused(OWNER, true);
+        tick(&mut m, &q, t0 + COPY_STALE * 3);
+        assert_eq!(m.copy_entities().len(), 1, "kept while the owner is paused");
+        // It goes on: the copy has the full COPY_STALE again, then silence removes it as before.
+        crate::coop::set_player_paused(OWNER, false);
+        tick(&mut m, &q, t0 + COPY_STALE * 3 + Duration::from_millis(100));
+        assert_eq!(m.copy_entities().len(), 1, "not removed on the first tick after the pause");
+        tick(&mut m, &q, t0 + COPY_STALE * 4 + Duration::from_millis(100));
+        assert!(m.copy_entities().is_empty(), "silence after the pause still removes it");
     }
 
     #[test]
