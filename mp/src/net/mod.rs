@@ -12,6 +12,7 @@
 //!   (`BoundedRingQueue`) with drop-oldest backpressure on state streams.
 
 pub mod known_servers;
+pub mod probe;
 pub mod queue;
 pub mod ws_client;
 

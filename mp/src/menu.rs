@@ -8,6 +8,7 @@
 
 use vicelink_mp_proto::MP_VERSION;
 
+mod browser; // Server Browser filters, pages, ping and the server page (0.20.0)
 mod console;
 mod gate; // server rules and account prompt (0.20.0)
 mod tools;
@@ -26,77 +27,10 @@ use crate::config::{
     vk_display_name,
 };
 use crate::host::HostStatusSnapshot;
-use crate::master::{MAX_DISPLAY_CHARS, ServerEntry as MasterServerEntry, sanitize_display_text};
+use crate::master::{MAX_DISPLAY_CHARS, sanitize_display_text};
 use crate::session::{RosterPlayer, SessionSnapshot, SessionState, parse_join_target};
 
-/// Maximum number of server rows displayed in the Server Browser.
-pub const MAX_BROWSER_ROWS: usize = 30;
-
-/// One sanitized, formatted row displayed on the Server Browser page.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BrowserRow {
-    pub name: String,
-    pub host_name: String,
-    pub players: u16,
-    pub max_players: u16,
-    pub mp_version: String,
-    pub address: String,
-    pub uses_tunnel: bool,
-    pub region: String,
-    pub is_full: bool,
-    pub version_mismatch: bool,
-    pub label: String,
-    /// The server's key as the list shows it (0.20.0); joining this row expects exactly this key.
-    pub server_key: Option<[u8; 32]>,
-}
-
-/// Sanitizes untrusted server metadata from the master and formats one Server Browser row.
-pub fn format_browser_row(entry: &MasterServerEntry) -> BrowserRow {
-    let mut name = sanitize_display_text(&entry.name, MAX_DISPLAY_CHARS);
-    if name.is_empty() {
-        name = "Unnamed".to_owned();
-    }
-    let host_name = sanitize_display_text(&entry.host_name, MAX_DISPLAY_CHARS);
-    let mp_version = sanitize_display_text(&entry.mp_version, MAX_DISPLAY_CHARS);
-    let region = entry
-        .region
-        .as_deref()
-        .map(|r| sanitize_display_text(r, 16))
-        .unwrap_or_default();
-    let is_full = entry.max_players == 0 || entry.players >= entry.max_players;
-    let version_mismatch = !mp_version.is_empty() && mp_version != MP_VERSION;
-
-    let mut label = if host_name.is_empty() {
-        format!("{name}   {}/{}", entry.players, entry.max_players)
-    } else {
-        format!("{name}   {}/{}   {host_name}", entry.players, entry.max_players)
-    };
-    if entry.coop {
-        label.push_str("   Co-op");
-    }
-    if is_full {
-        label.push_str(" (full)");
-    }
-    if version_mismatch {
-        let ver = mp_version.trim_start_matches(['v', 'V']);
-        label.push_str(&format!(" (v{ver})"));
-    }
-
-    BrowserRow {
-        name,
-        host_name,
-        players: entry.players,
-        max_players: entry.max_players,
-        mp_version,
-        address: entry.address.clone(),
-        uses_tunnel: entry.uses_tunnel,
-        region,
-        is_full,
-        version_mismatch,
-        label,
-        server_key: entry.server_key.as_deref().and_then(vicelink_mp_proto::secure::from_hex32),
-    }
-}
+pub use browser::{BrowserRow, Compat, Level as CompatLevel, PAGE_SIZE as BROWSER_PAGE_SIZE, format_browser_row};
 
 /// Confirm dialog ID shown when turning `Public` on while `Cloudflare Tunnel` is off.
 pub const CONFIRM_PUBLIC_NO_TUNNEL_ID: &str = "confirm_public_no_tunnel";
@@ -164,6 +98,8 @@ pub enum MenuSessionAction {
     SendChat(String),
     /// Make a private log report for the Vice Link team, with this note (0.20.0).
     SendLogs(String),
+    /// Copy a listed server's address or tunnel link (Server Browser, 0.20.0).
+    CopyAddress(String),
 }
 
 /// Side effects requested by [`MpMenuController`] after processing input events.
@@ -268,12 +204,8 @@ pub struct MpMenuController {
     moving: Option<(i8, i8)>,
     /// Waiting for a key press to rebind the menu or chat key.
     binding: Option<BindTarget>,
-    /// Sanitized public servers currently shown on the Server Browser page (capped at 30).
-    browser_rows: Vec<BrowserRow>,
-    /// True while a background `/v1/servers` fetch is in flight.
-    browser_loading: bool,
-    /// Last server-list fetch error, if any.
-    browser_error: Option<String>,
+    /// Server Browser: the list, its filters and page, pings (0.20.0).
+    browser: browser::BrowserState,
     /// Character picker: category shown, character being tried, last Try (rate limit).
     pick_category: usize,
     /// Tools pages (0.19.0): weapon group and car type shown, free-tools state last drawn.
@@ -320,9 +252,7 @@ impl MpMenuController {
             quick_chat: false,
             moving: None,
             binding: None,
-            browser_rows: Vec::new(),
-            browser_loading: false,
-            browser_error: None,
+            browser: Default::default(),
             pick_category: 0,
             weap_class: 0,
             car_cat: 0,
@@ -476,6 +406,10 @@ impl MpMenuController {
                 }
                 SessionState::Disconnected { reason } => reason.clone(),
             };
+            if let SessionState::Disconnected { reason } = &self.session.state {
+                let reason = reason.clone();
+                self.note_refusal(&reason);
+            }
             self.set_label_value("join", "join_status", &status_text);
         }
 
@@ -492,38 +426,6 @@ impl MpMenuController {
     /// Shows a plain-text error on the Join page status line.
     pub fn set_join_status(&mut self, msg: &str) {
         self.set_label_value("join", "join_status", msg);
-    }
-
-    /// Delivers the result of a background `/v1/servers` fetch to the Server Browser page.
-    pub fn apply_browser_result(&mut self, result: Result<Vec<MasterServerEntry>, String>) {
-        self.browser_loading = false;
-        match result {
-            Ok(entries) => {
-                self.browser_error = None;
-                self.browser_rows = entries
-                    .into_iter()
-                    .take(MAX_BROWSER_ROWS)
-                    .map(|e| format_browser_row(&e))
-                    .collect();
-                // Friends' servers first, marked with "*" (matched by host name: listings carry no ids).
-                for row in &mut self.browser_rows {
-                    if crate::friends::is_friend_name(&row.host_name) {
-                        row.label.insert_str(0, "* ");
-                    }
-                }
-                self.browser_rows.sort_by_key(|r| !crate::friends::is_friend_name(&r.host_name));
-            }
-            Err(reason) => {
-                self.browser_rows.clear();
-                self.browser_error = Some(sanitize_display_text(&reason, 96));
-            }
-        }
-        self.sync_browser_page();
-    }
-
-    /// Current formatted rows on the Server Browser page (up to [`MAX_BROWSER_ROWS`]).
-    pub fn browser_rows(&self) -> &[BrowserRow] {
-        &self.browser_rows
     }
 
     /// Steps held digital input (`PressTimer`) and applies all resulting actions.
@@ -1015,7 +917,7 @@ impl MpMenuController {
 
     fn apply_action(&mut self, action: UiAction, fx: &mut MenuSideEffects) {
         // The join gate first: while the server holds us nothing else takes the input.
-        if self.gate_action(&action, fx) || self.tools_action(&action) || self.console_action(&action, fx) {
+        if self.gate_action(&action, fx) || self.tools_action(&action) || self.console_action(&action, fx) || self.browser_action(&action, fx) {
             return;
         }
         match action {
@@ -1048,8 +950,6 @@ impl MpMenuController {
                     self.sync_about_labels();
                 } else if page_id == "host" {
                     self.sync_host_page();
-                } else if page_id == "browser" {
-                    self.begin_browser_refresh(fx);
                 } else if page_id == "friends" {
                     self.sync_friends_page();
                 } else if page_id == "players" {
@@ -1283,14 +1183,7 @@ impl MpMenuController {
                         });
                     }
                 }
-                other => {
-                    if let Some(idx) = parse_browser_server_item_id(other)
-                        && let Some(row) = self.browser_rows.get(idx).cloned()
-                        && !row.is_full
-                    {
-                        self.join_browser_address(&row.address, row.server_key, fx);
-                    }
-                }
+                _ => {}
             },
             UiAction::TextSubmitted { id, value } if id == "friends_add" => {
                 let msg = match crate::friends::parse_code(&value) {
@@ -1562,30 +1455,8 @@ impl MpMenuController {
                     self.set_toggle_value("host_settings", "settings_public", false);
                 }
             }
-            UiAction::ServerSelected(entry) => {
-                if !entry.is_full {
-                    // The row this entry was drawn from (several entries may name one address).
-                    let key = self
-                        .browser_rows
-                        .iter()
-                        .find(|r| r.address == entry.address && r.name == entry.name)
-                        .and_then(|r| r.server_key);
-                    self.join_browser_address(&entry.address, key, fx);
-                }
-            }
-        }
-    }
-
-    fn join_browser_address(&mut self, address: &str, key: Option<[u8; 32]>, fx: &mut MenuSideEffects) {
-        match self.request_join_address(address, key, fx) {
-            Ok(()) => {
-                self.ui.with_menu_mut(Menu::close_menu);
-                fx.menu_closed = true;
-            }
-            Err(err) => {
-                self.browser_error = Some(err);
-                self.sync_browser_page();
-            }
+            // Server rows open their page (`browser_action`).
+            UiAction::ServerSelected(_) => {}
         }
     }
 
@@ -1618,74 +1489,6 @@ impl MpMenuController {
         }
     }
 
-    fn begin_browser_refresh(&mut self, fx: &mut MenuSideEffects) {
-        self.browser_loading = true;
-        self.browser_error = None;
-        self.sync_browser_page();
-        fx.refresh_browser = true;
-    }
-
-    fn browser_status_text(&self) -> String {
-        if self.browser_loading {
-            "Loading".to_owned()
-        } else if let Some(ref reason) = self.browser_error {
-            format!("Couldn't reach the server list: {reason}")
-        } else if self.browser_rows.is_empty() {
-            "No public servers right now".to_owned()
-        } else if self.browser_rows.len() == 1 {
-            "1 server".to_owned()
-        } else {
-            format!("{} servers", self.browser_rows.len())
-        }
-    }
-
-    fn sync_browser_page(&mut self) {
-        let status_text = self.browser_status_text();
-        let mut items = Vec::with_capacity(2 + self.browser_rows.len());
-        items.push(MenuItem::action("browser_refresh", "Refresh"));
-        items.push(MenuItem::label("browser_status", status_text, ""));
-        for (idx, row) in self.browser_rows.iter().enumerate() {
-            let ui_entry = UiServerEntry::new(
-                &row.name,
-                &row.address,
-                row.players,
-                row.max_players,
-                0,
-            )
-            .with_host_name(&row.host_name)
-            .with_region(&row.region)
-            .with_uses_tunnel(row.uses_tunnel)
-            .with_mp_version(&row.mp_version)
-            .with_is_full(row.is_full)
-            .with_version_mismatch(row.version_mismatch);
-            items.push(
-                MenuItem::server_row_with_label(
-                    browser_server_item_id(idx),
-                    &row.label,
-                    ui_entry,
-                )
-                .with_enabled(!row.is_full),
-            );
-        }
-
-        self.ui.with_menu_mut(|m| {
-            if let Some(page) = m.page_mut("browser") {
-                let prev_selected_id = page.selected_item().map(|i| i.id.clone());
-                page.items = items;
-                if let Some(prev_id) = prev_selected_id
-                    && let Some(idx) = page
-                        .items
-                        .iter()
-                        .position(|i| i.id == prev_id && i.is_selectable())
-                {
-                    page.selected = idx;
-                } else {
-                    page.select_first_selectable();
-                }
-                page.sync_scroll();
-            }
-        });
-    }
 
     /// Another player in the session (opens the Player page: friend actions, Kick for the host).
     fn can_open_player(&self, player_id: u16) -> bool {
@@ -2797,6 +2600,7 @@ fn build_mp_menu(
         about_page,
     ];
     pages.extend(tools::tools_pages());
+    pages.extend(browser::browser_pages());
     pages.push(console::detail_page());
     pages.extend(gate::gate_pages());
     Menu::new(pages).with_placement(config.menu_placement())
@@ -2823,9 +2627,15 @@ mod tests {
 
     use super::*;
     use crate::host::DIRECT_HOST_NOTE;
+    use crate::master::{ListedServer, ServerEntry as MasterServerEntry};
     use vicelink_mp_ui::{FontAtlas, build_layout};
 
+    /// A new controller sets the live toggles (`apply_live_toggles`); a test that flips one holds
+    /// this so no other test's controller resets it in between.
+    static LIVE_TOGGLES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn test_controller_with_tunnel(use_tunnel: bool) -> MpMenuController {
+        let _g = LIVE_TOGGLES.lock().unwrap_or_else(|e| e.into_inner());
         let mut cfg = MpConfig::default();
         cfg.player_name = "Tide".into();
         cfg.use_tunnel = use_tunnel;
@@ -3466,6 +3276,7 @@ mod tests {
     #[test]
     fn empty_world_toggle_defaults_on_saves_and_updates_live_flag() {
         let mut ctrl = test_controller();
+        let _g = LIVE_TOGGLES.lock().unwrap_or_else(|e| e.into_inner());
         assert!(ctrl.config.empty_world);
         assert!(crate::config::live_empty_world());
 
@@ -3621,6 +3432,8 @@ mod tests {
 
     #[test]
     fn players_page_host_can_kick_others_not_self_and_non_host_is_read_only() {
+        // The staff badge is global: another test changing it would redraw this one's menu.
+        let _g = crate::staff::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 1. Host view: self marked (you) (host) & non-selectable, others offer Kick.
         let mut host_ctrl = test_controller();
         let host_snap = HostStatusSnapshot {
@@ -3786,17 +3599,46 @@ mod tests {
 
     #[test]
     fn coop_servers_say_so_in_the_list() {
-        let mut e: MasterServerEntry = serde_json::from_str(
+        let mut e: ListedServer = serde_json::from_str(
             r#"{"server_id":"a","name":"Story","host_name":"H","players":1,"max_players":4,"mp_version":"x","proto_version":3,"address":"1.2.3.4:1","uses_tunnel":false}"#,
         )
         .unwrap();
-        assert!(!format_browser_row(&e).label.contains("Co-op"));
-        e.coop = true;
-        assert!(format_browser_row(&e).label.contains("Co-op"));
+        assert!(!format_browser_row(&e, None).label.contains("Co-op"));
+        e.entry.coop = true;
+        assert!(format_browser_row(&e, None).label.contains("Co-op"));
+    }
+
+    fn make_entry(id: &str, name: &str, host: &str, players: u16, max: u16, ver: &str, addr: &str) -> ListedServer {
+        ListedServer {
+            entry: MasterServerEntry {
+                server_id: id.into(),
+                name: name.into(),
+                host_name: host.into(),
+                players,
+                max_players: max,
+                mp_version: ver.into(),
+                proto_version: u32::from(vicelink_mp_proto::PROTO_VERSION),
+                address: addr.into(),
+                uses_tunnel: addr.starts_with("https://"),
+                coop: false,
+                region: None,
+                last_seen: 1_700_000_000,
+                server_key: None,
+            },
+            listing: Default::default(),
+        }
+    }
+
+    fn browser_entry(ctrl: &MpMenuController, idx: usize) -> UiServerEntry {
+        let page = ctrl.ui.menu.page("browser").unwrap();
+        match &page.items.iter().find(|i| i.id == format!("browser_server_{idx}")).expect("row shown").kind {
+            MenuItemKind::ServerRow(e) => e.clone(),
+            other => panic!("not a server row: {other:?}"),
+        }
     }
 
     #[test]
-    fn browser_rows_format_sanitise_full_version_mismatch_cap_and_join() {
+    fn browser_rows_status_server_page_copy_and_join() {
         let mut ctrl = test_controller();
         ctrl.handle_event(InputEvent::ToggleOpen);
 
@@ -3807,140 +3649,204 @@ mod tests {
         assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[0].label, "Refresh");
         assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[1].label, "Loading");
 
-        // Empty list -> "No public servers right now".
         ctrl.apply_browser_result(Ok(vec![]));
-        assert_eq!(
-            ctrl.ui.menu.page("browser").unwrap().items[1].label,
-            "No public servers right now"
-        );
-
-        // Error -> "Couldn't reach the server list: <reason>".
+        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[1].label, "No public servers right now");
+        assert!(ctrl.take_ping_targets().unwrap().1.is_empty());
         ctrl.apply_browser_result(Err("timed out".into()));
-        assert_eq!(
-            ctrl.ui.menu.page("browser").unwrap().items[1].label,
-            "Couldn't reach the server list: timed out"
-        );
+        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[1].label, "Couldn't reach the server list: timed out");
+        assert!(ctrl.take_ping_targets().is_none(), "nothing to ping after an error");
 
         // Pressing Refresh triggers another fetch.
         let fx_ref = ctrl.handle_event(InputEvent::Select);
         assert!(fx_ref.refresh_browser);
         assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[1].label, "Loading");
 
-        // Deliver servers: normal, full, version mismatch, dirty untrusted name.
-        let make_entry = |id: &str, name: &str, host: &str, players: u16, max: u16, ver: &str, addr: &str| {
-            MasterServerEntry {
-                server_id: id.into(),
-                name: name.into(),
-                host_name: host.into(),
-                players,
-                max_players: max,
-                mp_version: ver.into(),
-                proto_version: 3,
-                address: addr.into(),
-                uses_tunnel: addr.starts_with("https://"),
-                coop: false,
-                region: None,
-                last_seen: 1_700_000_000,
-                server_key: None,
-            }
-        };
-
+        let older = "0.1.0"; // same major as ours: it joins, with a reason
         let mut servers = vec![
-            make_entry(
-                "01",
-                "Full Lobby",
-                "Alice",
-                8,
-                8,
-                MP_VERSION,
-                "https://full-room.trycloudflare.com",
-            ),
-            make_entry(
-                "02",
-                "Tide's\n\x00 session",
-                "Tide\u{202E}",
-                3,
-                8,
-                MP_VERSION,
-                "https://tide-room.trycloudflare.com",
-            ),
-            make_entry(
-                "03",
-                "Older Build",
-                "Bob",
-                2,
-                8,
-                "1.0.0",
-                "203.0.113.5:27460",
-            ),
+            make_entry("01", "Full Lobby", "Alice", 8, 8, MP_VERSION, "https://full-room.trycloudflare.com"),
+            make_entry("02", "Tide's\n\x00 session", "Tide\u{202E}", 3, 8, MP_VERSION, "https://tide-room.trycloudflare.com"),
+            make_entry("03", "Older Build", "Bob", 2, 8, older, "203.0.113.5:27460"),
         ];
-        servers[1].server_key = Some("ab".repeat(32));
+        servers[1].entry.server_key = Some("ab".repeat(32));
         ctrl.apply_browser_result(Ok(servers));
 
         let page = ctrl.ui.menu.page("browser").unwrap();
         assert_eq!(page.items[1].label, "3 servers");
-        assert_eq!(page.items[2].label, "Full Lobby   8/8   Alice (full)");
-        assert!(!page.items[2].is_selectable(), "full server must not be selectable");
-        assert_eq!(page.items[3].label, "Tide's session   3/8   Tide");
-        assert!(page.items[3].is_selectable());
-        assert_eq!(page.items[4].label, "Older Build   2/8   Bob (v1.0.0)");
-        assert!(page.items[4].is_selectable());
+        assert_eq!(page.items[2].label, "Filters: none");
+        assert_eq!(page.items[3].label, "Full Lobby   8/8   Alice (full)");
+        assert_eq!(page.items[4].label, "Tide's session   3/8   Tide");
+        assert_eq!(page.items[5].label, format!("Older Build   2/8   Bob (v{older})"));
+        assert!(page.items[3..].iter().all(MenuItem::is_selectable), "every server opens its page, a full one too");
+        assert_eq!(page.items.len(), 6, "one page: no page switch");
+        let full = browser_entry(&ctrl, 0);
+        assert_eq!((full.badge.as_str(), full.badge_level), ("Full", 2));
+        assert_eq!((browser_entry(&ctrl, 2).badge.as_str(), browser_entry(&ctrl, 2).badge_level), ("Older server", 1));
+        assert_eq!(browser_entry(&ctrl, 1).ping_ms, 0, "not measured yet");
 
-        // Down from Refresh skips Status label AND skips Full Lobby, landing on Tide's session!
-        ctrl.handle_event(InputEvent::Down);
-        assert_eq!(ctrl.ui.menu.page("browser").unwrap().selected, 3);
+        // Every listed server is pinged once per list.
+        let (round, targets) = ctrl.take_ping_targets().expect("ping round");
+        assert_eq!(targets.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert!(ctrl.take_ping_targets().is_none());
+        ctrl.apply_ping(round, 1, crate::net::probe::Ping::Ms(42));
+        ctrl.apply_ping(round.wrapping_sub(1), 2, crate::net::probe::Ping::Ms(9));
+        assert_eq!(browser_entry(&ctrl, 1).ping_ms, 42);
+        assert_eq!(ctrl.browser_rows()[2].ping, None, "an older round's answer is dropped");
 
-        // Selecting Tide's session joins via the exact Join by Link path, updates last_server,
-        // and closes the menu for a fluid transition.
+        // Selecting Tide's session opens its page; Join there joins with the listed key.
+        select_row(&mut ctrl, "browser_server_1");
+        let fx = ctrl.handle_event(InputEvent::Select);
+        assert_eq!(fx.session_action, None);
+        assert_eq!(ctrl.ui.menu.current_page_id(), "browser_server");
+        let sp = ctrl.ui.menu.page("browser_server").unwrap();
+        assert_eq!(sp.title, "Tide's session");
+        let value = |id: &str| match &sp.items.iter().find(|i| i.id == id).unwrap().kind {
+            MenuItemKind::Label { value } => value.clone(),
+            _ => panic!("{id} is not a label"),
+        };
+        assert_eq!(sp.items[0].label, "Can join");
+        assert_eq!(value("bs_ping"), "42 ms");
+        assert_eq!(value("bs_connection"), "Cloudflare tunnel (IP hidden)");
+        assert_eq!(sp.items.iter().find(|i| i.id == "bs_copy").unwrap().label, "Copy Link");
+        assert_eq!(sp.selected_item().unwrap().id, "bs_join");
         let fx_join = ctrl.handle_event(InputEvent::Select);
         assert_eq!(
             fx_join.session_action,
-            Some(MenuSessionAction::Join(
-                "https://tide-room.trycloudflare.com".into(),
-                Some([0xab; 32])
-            ))
+            Some(MenuSessionAction::Join("https://tide-room.trycloudflare.com".into(), Some([0xab; 32])))
         );
-        assert!(fx_join.save_config);
-        assert!(fx_join.menu_closed);
-        assert!(!ctrl.ui.menu.is_open());
-        assert_eq!(
-            ctrl.config.last_server,
-            "https://tide-room.trycloudflare.com"
-        );
+        assert!(fx_join.save_config && fx_join.menu_closed && !ctrl.ui.menu.is_open());
+        assert_eq!(ctrl.config.last_server, "https://tide-room.trycloudflare.com");
 
-        // Reopen menu, move down to Older Build, and select -> joins direct IP:port and closes.
+        // Back from a server page keeps the list (no new fetch, pings kept).
         ctrl.handle_event(InputEvent::ToggleOpen);
-        ctrl.handle_event(InputEvent::Down);
-        let fx_direct = ctrl.handle_event(InputEvent::Select);
-        assert_eq!(
-            fx_direct.session_action,
-            Some(MenuSessionAction::Join("203.0.113.5:27460".into(), None)),
-            "an older server without a listed key: trust on first use"
-        );
-        assert!(fx_direct.menu_closed);
-        assert!(!ctrl.ui.menu.is_open());
+        let fx_back = ctrl.handle_event(InputEvent::Back);
+        assert_eq!(ctrl.ui.menu.current_page_id(), "browser");
+        assert!(!fx_back.refresh_browser);
+        assert_eq!(browser_entry(&ctrl, 1).ping_ms, 42);
 
-        // Cap at 30 rows while preserving master's exact order.
-        let many: Vec<MasterServerEntry> = (0..45)
-            .map(|i| {
-                make_entry(
-                    &format!("{i:032x}"),
-                    &format!("Room #{i:02}"),
-                    "Host",
-                    1,
-                    8,
-                    MP_VERSION,
-                    "203.0.113.10:27460",
-                )
-            })
+        // A full server: its page says why, no Join; Copy Address still works.
+        select_row(&mut ctrl, "browser_server_0");
+        ctrl.handle_event(InputEvent::Select);
+        let sp = ctrl.ui.menu.page("browser_server").unwrap();
+        assert_eq!((sp.items[0].label.as_str(), sp.items[1].label.as_str()), ("Can't join", "Server is full (8/8)"));
+        assert!(!sp.items.iter().find(|i| i.id == "bs_join").unwrap().is_selectable());
+        select_row(&mut ctrl, "bs_copy");
+        let fx_copy = ctrl.handle_event(InputEvent::Select);
+        assert_eq!(fx_copy.session_action, Some(MenuSessionAction::CopyAddress("https://full-room.trycloudflare.com".into())));
+        ctrl.set_browser_note("Copied");
+
+        // The older direct server joins without a listed key (trust on first use).
+        ctrl.handle_event(InputEvent::Back);
+        select_row(&mut ctrl, "browser_server_2");
+        ctrl.handle_event(InputEvent::Select);
+        let sp = ctrl.ui.menu.page("browser_server").unwrap();
+        assert_eq!(sp.items[0].label, "Joins, but");
+        assert_eq!(sp.items.iter().find(|i| i.id == "bs_copy").unwrap().label, "Copy Address");
+        let fx_direct = ctrl.handle_event(InputEvent::Select);
+        assert_eq!(fx_direct.session_action, Some(MenuSessionAction::Join("203.0.113.5:27460".into(), None)));
+
+        // Leaving the list another way: the next visit fetches it again.
+        ctrl.handle_event(InputEvent::ToggleOpen);
+        ctrl.handle_event(InputEvent::Back);
+        ctrl.handle_event(InputEvent::Back);
+        assert_eq!(ctrl.ui.menu.current_page_id(), "root");
+        select_row(&mut ctrl, "server_browser");
+        assert!(ctrl.handle_event(InputEvent::Select).refresh_browser);
+    }
+
+    #[test]
+    fn browser_pages_filters_and_sort() {
+        let mut ctrl = test_controller();
+        ctrl.handle_event(InputEvent::ToggleOpen);
+        ctrl.handle_event(InputEvent::Select);
+        let many: Vec<ListedServer> = (0..45)
+            .map(|i| make_entry(&format!("{i:032x}"), &format!("Room #{i:02}"), "Host", (i % 5) as u16, 8, MP_VERSION, "203.0.113.10:27460"))
             .collect();
         ctrl.apply_browser_result(Ok(many));
+        assert_eq!(ctrl.browser_rows().len(), 45, "no cap: pages instead");
+        let ids = |ctrl: &MpMenuController| ctrl.ui.menu.page("browser").unwrap().items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
         let page = ctrl.ui.menu.page("browser").unwrap();
-        assert_eq!(ctrl.browser_rows().len(), MAX_BROWSER_ROWS);
-        assert_eq!(page.items.len(), 2 + MAX_BROWSER_ROWS);
-        assert_eq!(page.items[1].label, "30 servers");
-        assert!(page.items[2].label.starts_with("Room #00"));
-        assert!(page.items[31].label.starts_with("Room #29"));
+        assert_eq!(page.items.len(), 3 + BROWSER_PAGE_SIZE + 1);
+        assert!(page.items[3].label.starts_with("Room #00"));
+        assert_eq!(page.items.last().unwrap().label, "Page 1 of 8: next page");
+
+        // The page switch steps through every page and wraps.
+        select_row(&mut ctrl, "browser_page");
+        ctrl.handle_event(InputEvent::Select);
+        assert_eq!(ids(&ctrl)[3], "browser_server_6");
+        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items.last().unwrap().label, "Page 2 of 8: next page");
+        for _ in 0..7 {
+            ctrl.handle_event(InputEvent::Select);
+        }
+        assert_eq!(ids(&ctrl)[3], "browser_server_0");
+
+        // Pinged: only the first MAX_TARGETS; the rest say why.
+        let (round, targets) = ctrl.take_ping_targets().unwrap();
+        assert_eq!(targets.len(), 45.min(crate::net::probe::MAX_TARGETS));
+        ctrl.apply_ping(round, 4, crate::net::probe::Ping::Ms(15));
+        ctrl.apply_ping(round, 9, crate::net::probe::Ping::Ms(30));
+
+        // Filters page: search, sort, hide, joinable only, tag.
+        let mut fx = MenuSideEffects::default();
+        ctrl.apply_action(UiAction::TextSubmitted { id: "bf_search".into(), value: "room #4".into() }, &mut fx);
+        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[1].label, "5 of 45 servers match the filters");
+        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[2].label, "Filters: \"room #4\"");
+        assert!(!ids(&ctrl).contains(&"browser_page".to_owned()), "one page left");
+        ctrl.apply_action(UiAction::TextSubmitted { id: "bf_search".into(), value: String::new() }, &mut fx);
+        ctrl.apply_action(UiAction::ChoiceChanged { id: "bf_sort".into(), index: 1, value: "Lowest ping".into() }, &mut fx);
+        assert_eq!(&ids(&ctrl)[3..5], ["browser_server_4", "browser_server_9"]);
+        ctrl.apply_action(UiAction::ToggleChanged { id: "bf_hide_empty".into(), value: true }, &mut fx);
+        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[1].label, "36 of 45 servers match the filters");
+        ctrl.apply_action(UiAction::ChoiceChanged { id: "bf_tag".into(), index: 1, value: "roleplay".into() }, &mut fx);
+        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[1].label, "0 of 45 servers match the filters");
+        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[2].label, "Filters: Lowest ping, roleplay, no empty");
+        assert!(fx.session_action.is_none() && !fx.refresh_browser);
+    }
+
+    #[test]
+    fn locked_server_asks_for_the_password_and_a_ban_is_remembered() {
+        let mut ctrl = test_controller();
+        ctrl.handle_event(InputEvent::ToggleOpen);
+        ctrl.handle_event(InputEvent::Select);
+        let mut locked = make_entry("01", "Locked", "Kim", 1, 8, MP_VERSION, "203.0.113.7:27460");
+        locked.listing.password = true;
+        ctrl.apply_browser_result(Ok(vec![locked.clone()]));
+        assert_eq!(browser_entry(&ctrl, 0).badge, "Password");
+
+        select_row(&mut ctrl, "browser_server_0");
+        ctrl.handle_event(InputEvent::Select);
+        let sp = ctrl.ui.menu.page("browser_server").unwrap();
+        assert_eq!(sp.items[0].label, "Can't join as is");
+        assert_eq!(sp.selected_item().unwrap().id, "bs_pw", "lands on the password field");
+        assert!(matches!(&sp.selected_item().unwrap().kind, MenuItemKind::TextInput(f) if f.masked));
+
+        // Join with no password: told to type it, nothing sent.
+        select_row(&mut ctrl, "bs_join");
+        let fx = ctrl.handle_event(InputEvent::Select);
+        assert_eq!(fx.session_action, None);
+        let note = |ctrl: &MpMenuController| match &ctrl.ui.menu.page("browser_server").unwrap().items.iter().find(|i| i.id == "bs_note").unwrap().kind {
+            MenuItemKind::Label { value } => value.clone(),
+            _ => unreachable!(),
+        };
+        assert_eq!(note(&ctrl), "Type the server's password first");
+
+        // Typed, then Enter in the field: joins with it; mp.ini's join password is untouched.
+        ctrl.set_text_field("browser_server", "bs_pw", "hunter22");
+        let mut fx = MenuSideEffects::default();
+        ctrl.apply_action(UiAction::TextSubmitted { id: "bs_pw".into(), value: "hunter22".into() }, &mut fx);
+        assert_eq!(fx.session_action, Some(MenuSessionAction::Join("203.0.113.7:27460".into(), None)));
+        assert_eq!(ctrl.join_password_for("203.0.113.7:27460"), "hunter22");
+        assert_eq!(ctrl.join_password_for("198.51.100.1:27460"), ctrl.config.join_password);
+        assert!(ctrl.config.join_password.is_empty(), "never saved");
+        assert_eq!(ctrl.read_text_field("browser_server", "bs_pw").as_deref(), Some(""), "field cleared");
+
+        // The server refuses with a ban: the row turns red with what it said, this run only.
+        let host = HostStatusSnapshot::idle(false);
+        let reason = "Banned until 2026-12-21 14:00 UTC - cheating".to_owned();
+        ctrl.sync_session(&SessionSnapshot { state: SessionState::Disconnected { reason }, ..Default::default() }, &host, None);
+        ctrl.apply_browser_result(Ok(vec![locked]));
+        let row = &ctrl.browser_rows()[0];
+        assert_eq!((row.compat.badge.as_str(), row.compat.can_join), ("Banned", false));
+        assert!(row.compat.reason.starts_with("Banned until 2026-12-21 14:00 UTC - cheating"));
     }
 
     #[test]
@@ -4088,43 +3994,28 @@ mod tests {
         ctrl.handle_event(InputEvent::Select);
         assert_eq!(ctrl.ui.menu.current_page_id(), "browser");
 
-        ctrl.apply_browser_result(Ok(vec![
-            MasterServerEntry {
-                server_id: "01".into(),
-                name: "Vice City RP".into(),
-                host_name: "Tide".into(),
-                players: 14,
-                max_players: 32,
-                mp_version: MP_VERSION.into(),
-                proto_version: 3,
-                address: "https://vice-rp.trycloudflare.com".into(),
-                uses_tunnel: true,
-                coop: false,
-                region: Some("NA".into()),
-                last_seen: 1_700_000_000,
-                server_key: None,
-            },
-            MasterServerEntry {
-                server_id: "02".into(),
-                name: "Free Roam EU".into(),
-                host_name: "Alex".into(),
-                players: 8,
-                max_players: 8,
-                mp_version: MP_VERSION.into(),
-                proto_version: 3,
-                address: "203.0.113.9:27460".into(),
-                uses_tunnel: false,
-                coop: true,
-                region: Some("EU".into()),
-                last_seen: 1_700_000_000,
-                server_key: None,
-            },
-        ]));
+        let mut rp = make_entry("01", "Vice City RP", "Tide", 14, 32, MP_VERSION, "https://vice-rp.trycloudflare.com");
+        rp.entry.region = Some("NA".into());
+        rp.listing.password = true;
+        let mut eu = make_entry("02", "Free Roam EU", "Alex", 8, 8, MP_VERSION, "203.0.113.9:27460");
+        eu.entry.coop = true;
+        eu.entry.region = Some("EU".into());
+        let many = (0..20).map(|i| make_entry("03", &format!("Room {i}"), "Kim", 1, 8, MP_VERSION, "203.0.113.10:27460"));
+        ctrl.apply_browser_result(Ok([rp, eu].into_iter().chain(many).collect()));
 
         let atlas = FontAtlas::builtin();
         let out = build_layout(&ctrl.ui, &atlas, 1920, 1080);
         let panel = out.menu_panel.expect("browser panel");
         assert!(panel.w >= 700.0);
         assert!(out.quads.len() <= vicelink_mp_ui::MAX_QUADS);
+        // The server page and the Filters page draw too.
+        select_row(&mut ctrl, "browser_server_0");
+        ctrl.handle_event(InputEvent::Select);
+        assert!(build_layout(&ctrl.ui, &atlas, 1280, 720).quads.len() <= vicelink_mp_ui::MAX_QUADS);
+        ctrl.handle_event(InputEvent::Back);
+        select_row(&mut ctrl, "browser_filters");
+        ctrl.handle_event(InputEvent::Select);
+        assert_eq!(ctrl.ui.menu.current_page_id(), "browser_filters");
+        assert!(build_layout(&ctrl.ui, &atlas, 1280, 720).menu_panel.is_some());
     }
 }

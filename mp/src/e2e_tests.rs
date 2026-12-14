@@ -386,6 +386,37 @@ fn listed_key_mismatch_is_refused_and_a_match_connects() {
     server.stop().expect("stop server");
 }
 
+/// 0.20.0 Server Browser ping: `InfoRequest` gets an answer over UDP and through the WebSocket
+/// bridge a Cloudflare tunnel ends in (the encrypted server answers it plainly).
+#[cfg(windows)]
+#[test]
+fn browser_ping_answers_over_udp_and_through_the_tunnel_bridge() {
+    use crate::net::probe::{Ping, probe};
+    let server = start_server(ServerConfig {
+        name: "Ping Lab".into(),
+        port: alloc_test_port(),
+        ws_bridge: true,
+        ws_port: alloc_test_port(),
+        tunnel: false,
+        ..ServerConfig::default()
+    })
+    .expect("start server");
+    let udp = probe(&format!("127.0.0.1:{}", server.port()));
+    assert!(matches!(udp, Ping::Ms(ms) if ms < 1500), "{udp:?}");
+    let ws = probe(&format!("ws://127.0.0.1:{}", server.ws_port().expect("WS bridge")));
+    assert!(matches!(ws, Ping::Ms(ms) if ms < 1500), "{ws:?}");
+    server.stop().expect("stop server");
+    // Nobody there any more: one bounded try, a reason, no hang.
+    let gone = probe(&format!("127.0.0.1:{}", server_port_closed()));
+    assert!(matches!(gone, Ping::NotAvailable(_)), "{gone:?}");
+}
+
+/// A UDP port nothing listens on.
+#[cfg(windows)]
+fn server_port_closed() -> u16 {
+    std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
 #[test]
 fn version_mismatch_surfaces_server_reject_message() {
     let port = alloc_test_port();

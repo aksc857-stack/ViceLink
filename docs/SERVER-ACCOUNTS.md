@@ -22,6 +22,23 @@ A server can have its own accounts: a name and a password **that exist only on t
 - Change your password: `/account password <old> <new>` in chat (the line is sent to the server only, not shown).
 - Forgot it? Ask the server's staff to remove the account (`accounts remove <name>`), then make it again. Your money and player number on that server stay with the old account number, so ask them how they handle it.
 
+## The Server Browser (0.20.0)
+
+**Play Online** lists the public servers, 6 per page (the last row goes to the next page). Each card shows the name with its first letter (server pictures are not drawn in the game yet), the version, the players, the ping and a badge:
+
+- **Green (Compatible):** joins, and everything works.
+- **Yellow:** joins, but something is missing, for example "Server is older (v0.18.0): voice, duels do not work", or the server is newer than your game.
+- **Red:** you can't get in as you are: your version is older or newer, the server is full, it banned you (what it said when you tried, remembered until you close the game), it needs an account on that server, or a password.
+
+Pick a card to open its page: the reason, the description, tags, players, ping, how long it has been up, how many mods it asks for, the connection and its website. Then:
+
+- **Copy Address** / **Copy Link** copies what you would type in Join by Link. A tunnel server gives its tunnel link, never an IP; a direct server's address is the one its owner chose to publish.
+- **Join.** A locked server shows a **Password** field first (it shows `*`). That password goes only to that server and is not saved in `mp.ini`. An account server asks you to sign in after you join (above).
+
+**Ping** is measured from your PC: one small question per server, for the first 60 servers, 6 at a time, waiting at most 1.5 seconds for the answer (a tunnel gets 4 more seconds to open), never repeated. Tunnel servers are asked through their tunnel, so it is the ping you will play with. No answer: the page says "n/a" and why.
+
+**Filters:** search by name, sort by lowest ping or most players, hide full or empty servers, Joinable Only (hides the red ones), and a tag. There is no region filter: no server sends a region yet.
+
 ## Your Fluxer sign-in on this PC
 
 `mods\ViceLink\account.dat` holds your Fluxer sign-in. From 0.20.0 it is locked with Windows' own protection (DPAPI) to your Windows account: a copy on another PC or another Windows user can't be opened. An older plain file is locked the first time 0.20.0 starts. If the file can't be opened (for example after moving to a new PC) the game says so and you just sign in again; nothing breaks.

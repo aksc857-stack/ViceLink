@@ -13,7 +13,7 @@ pub(super) fn gate_pages() -> Vec<MenuPage> {
 }
 
 /// `line` cut into rows of at most [`ROW_CHARS`] characters, at spaces where it can.
-fn wrap(line: &str) -> Vec<String> {
+pub(super) fn wrap(line: &str) -> Vec<String> {
     let mut rows = Vec::new();
     let mut row = String::new();
     for word in line.split(' ') {

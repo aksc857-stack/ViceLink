@@ -873,7 +873,12 @@ fn layout_server_browser_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Men
         .items
         .iter()
         .enumerate()
-        .filter(|(_, item)| matches!(item.kind, MenuItemKind::ServerRow(_)) || item.id.starts_with("browser_server_") || item.id.starts_with("server_"))
+        // Server cards, plus the list's own rows drawn as cards (Filters, the page switch).
+        .filter(|(_, item)| {
+            matches!(item.kind, MenuItemKind::ServerRow(_))
+                || item.id.starts_with("server_")
+                || (item.id.starts_with("browser_") && !matches!(item.id.as_str(), "browser_refresh" | "browser_status" | "browser_empty"))
+        })
         .map(|(i, _)| i)
         .collect();
 
@@ -884,8 +889,8 @@ fn layout_server_browser_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Men
     let rows_area_h = if server_indices.is_empty() { empty_h } else { vis_server_count as f32 * (row_h + row_gap) };
 
     let (full, panel) = menu_frame(b, menu, panel_w, fixed_h + rows_area_h, vw, vh, scale);
-    let readout = if server_indices.is_empty() { String::new() } else { format!("{} servers online", server_indices.len()) };
-    draw_header(b, panel, pad_x, page, &readout, scale);
+    // The list's count is the status text in the toolbar (it knows about filters and pages).
+    draw_header(b, panel, pad_x, page, "", scale);
 
     let mut cy = panel.y + header_h;
     let inner_w = (panel.w - pad_x * 2.0).max(100.0);
@@ -1006,12 +1011,15 @@ fn draw_revamp_server_row(b: &mut QuadBuilder<'_>, name_col_x: f32, players_col_
     });
     let chip_h = (18.0 * scale).round();
     let ver_w = ver_tag.as_deref().map_or(0.0, |tag| t::chip_width(b, sub_px, tag, scale) + (10.0 * scale).round());
-    let title = b.atlas.truncate_to_width(name_px, &entry.name, (name_max_w - ver_w).max(60.0));
     let line1_y = y + (9.0 * scale).round();
-    b.push_text(name_col_x, line1_y, name_px, &title, primary_col, false);
+    // Server icons are not drawn (the mod has no image decoder): a chip with the name's initial instead.
+    let initial = entry.name.chars().find(char::is_ascii_alphanumeric).map_or('#', |c| c.to_ascii_uppercase()).to_string();
+    let name_x = name_col_x + t::chip(b, name_col_x, line1_y + (1.0 * scale).round(), chip_h, sub_px, &initial, t::TEXT2, scale) + (8.0 * scale).round();
+    let title = b.atlas.truncate_to_width(name_px, &entry.name, (name_max_w - ver_w - (name_x - name_col_x)).max(60.0));
+    b.push_text(name_x, line1_y, name_px, &title, primary_col, false);
     if let Some(tag) = ver_tag.as_deref() {
         let col = if entry.version_mismatch { t::BAD } else { t::GOOD };
-        let tx = name_col_x + b.atlas.measure_text(name_px, &title).width + (10.0 * scale).round();
+        let tx = name_x + b.atlas.measure_text(name_px, &title).width + (10.0 * scale).round();
         t::chip(b, tx, line1_y + (1.0 * scale).round(), chip_h, sub_px, tag, col, scale);
     }
 
@@ -1026,7 +1034,11 @@ fn draw_revamp_server_row(b: &mut QuadBuilder<'_>, name_col_x: f32, players_col_
         b.push_text_with_icons(x, line2_y + ((chip_h - ext_h) * 0.5).round(), sub_px, &host, t::TEXT2);
         x += b.measure_with_icons(sub_px, &host) + (10.0 * scale).round();
     }
-    let mut chips: Vec<(&str, Rgba)> = vec![if entry.uses_tunnel { ("IP hidden", t::INFO) } else { ("Direct", t::MUTED) }];
+    let mut chips: Vec<(&str, Rgba)> = Vec::new();
+    if !entry.badge.is_empty() {
+        chips.push((entry.badge.as_str(), match entry.badge_level { 0 => t::GOOD, 1 => t::WARN, _ => t::BAD }));
+    }
+    chips.push(if entry.uses_tunnel { ("IP hidden", t::INFO) } else { ("Direct", t::MUTED) });
     if !entry.region.is_empty() {
         chips.push((entry.region.as_str(), t::MUTED));
     }

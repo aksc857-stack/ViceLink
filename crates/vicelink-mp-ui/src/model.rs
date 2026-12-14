@@ -541,6 +541,10 @@ pub struct ServerEntry {
     pub mp_version: String,
     pub is_full: bool,
     pub version_mismatch: bool,
+    /// Compatibility chip shown first on the second line (empty: none).
+    pub badge: String,
+    /// The chip's colour: 0 green (joins), 1 yellow (joins with limits), 2 red (can't join as is).
+    pub badge_level: u8,
 }
 
 impl ServerEntry {
@@ -563,7 +567,15 @@ impl ServerEntry {
             mp_version: String::new(),
             is_full: false,
             version_mismatch: false,
+            badge: String::new(),
+            badge_level: 0,
         }
+    }
+
+    pub fn with_badge(mut self, badge: impl Into<String>, level: u8) -> Self {
+        self.badge = badge.into();
+        self.badge_level = level;
+        self
     }
 
     pub fn with_host_name(mut self, host_name: impl Into<String>) -> Self {
