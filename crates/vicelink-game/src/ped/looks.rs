@@ -59,8 +59,10 @@ const DEFAULT_METAPED_PART_CAT_OFF: u64 = 0x54;
 
 /// Base-body categories that ARE sent (0.10.0): hair, hair colour, head, eyes, brows, lashes,
 /// teeth and upper/lower body (JOAAT of the category names). 0.9.0 sent none of them, so copies
-/// kept the random hair and face of their spawn.
-pub const SENT_BASE_CATS: [u32; 9] = [
+/// kept the random hair and face of their spawn. 0.21.0: beard, beard colour and body hair too
+/// (barber changes never reached the others; these five hashes are in the 0.20.0 logs' "base
+/// body not sent" lists).
+pub const SENT_BASE_CATS: [u32; 14] = [
     0x864b_03ae, // hair
     0x83bc_550a, // haircolor
     0x378a_d10c, // heads
@@ -70,6 +72,11 @@ pub const SENT_BASE_CATS: [u32; 9] = [
     0x96ed_ae5c, // teeth
     0x3817_131d, // bodyuppers
     0x4492_5bfd, // bodylowers
+    0x44d2_709f, // beard
+    0x435c_1aa9, // beardcolor
+    0x7751_84b7, // chesthair
+    0xa228_cc57, // bodyhair
+    0x904b_b7ce, // leghair
 ];
 
 /// One worn MetaPed item (other base body parts than [`SENT_BASE_CATS`] excluded).
@@ -1449,6 +1456,19 @@ pub fn step_metaped_item_queue(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sent_base_cats_are_the_named_categories() {
+        use crate::ped::pose::joaat_lower_const as j;
+        let names = [
+            "hair", "haircolor", "heads", "eyes", "brows", "lashes", "teeth", "bodyuppers", "bodylowers", "beard",
+            "beardcolor", "chesthair", "bodyhair", "leghair",
+        ];
+        assert_eq!(SENT_BASE_CATS.len(), names.len());
+        for (cat, name) in SENT_BASE_CATS.iter().zip(names) {
+            assert_eq!(*cat, j(name.as_bytes()), "{name}");
+        }
+    }
+
     #[test]
     fn base_parts_are_swapped_never_stripped() {
         let it = |item, cat| WornItem { item_hash: item, var_hash: 0, category_hash: cat };

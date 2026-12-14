@@ -148,7 +148,7 @@ The chat key opens a **console** that looks and works like a terminal: command h
 
 ### 🤝 Co-op story mode (Experimental)
 Play the GTA VI story together: one player is **Jason**, one is **Lucia**, and up to 4 friends join them (6 players at most). Early in the story (chapter 1) there is only Jason: two players can both be Jason (new in 0.19.1), or play their own characters and help. Tick **Co-op** on the Host page; the server list shows **Co-op** next to the server.
-- The story world stays: police, random events, trains and traffic work like in the story.
+- The story world stays: random events, trains and traffic work like in the story. Police follow `police` in `mp.ini` (off by default), and are on during a story mission.
 - Missions are shared: the people of a mission (enemies and crew) are shown in full to every player near it, the helpers too, and everyone's shots count.
 - **Together, not one after the other:** cutscenes and mission buttons (doors, windows, knocking) wait on their first frame until the other story player gets there too, then play for both.
 - **Votes:** skip a cutscene when everyone presses skip; dialogue choices (talk, insult, accept, decline...) go to the most chosen option.

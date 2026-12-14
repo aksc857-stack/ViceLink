@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Co-op sessions (0.17.0, `caps::COOP`, host setting `coop`): while the server granted it, the
-//! story world stays on whatever `mp.ini` says (no Empty World, police, random events and
-//! trains on, no mission lock, no forced character picker), and `ViceLink-coop-*.log` records
+//! story world stays on whatever `mp.ini` says (no Empty World, random events and trains on,
+//! police per `mp.ini` except on a story mission, no mission lock, no forced character picker), and `ViceLink-coop-*.log` records
 //! the whole session.
 
 #[cfg(not(test))]

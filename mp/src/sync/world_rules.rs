@@ -83,6 +83,13 @@ fn encounter_name(hash: u32) -> Option<&'static str> {
     ENCOUNTER_SCRIPTS.iter().copied().find(|n| joaat(n.as_bytes()) == hash)
 }
 
+/// Police in this session: `police` from `mp.ini`, and always during a co-op story mission (its
+/// script sets the wanted levels it needs). Co-op free roam follows `mp.ini` too: police are not
+/// shared yet, so one player's cops were invisible to the others (0.20.0 report).
+fn police_wanted(police_setting: bool, coop_story_mission: bool) -> bool {
+    police_setting || coop_story_mission
+}
+
 const EVENT_SCAN_INTERVAL: Duration = Duration::from_millis(500);
 const POLICE_INTERVAL: Duration = Duration::from_secs(1);
 /// The max wanted level is re-applied this often (missions set it back to 3 or 5).
@@ -149,7 +156,7 @@ impl WorldRulesModule {
     }
 
     fn tick_police(&mut self, ctx: &TickCtx<'_>) {
-        let police_on = POLICE_LIVE.load(Ordering::Acquire) || crate::coop::active();
+        let police_on = police_wanted(POLICE_LIVE.load(Ordering::Acquire), crate::coop::sharing_mission());
         if police_on {
             if self.police_applied {
                 self.log(ctx.logger, "[world] police enabled again: max wanted level 5, random cops on".into());
@@ -296,5 +303,12 @@ mod tests {
         for keep in [0x9866_AF61u32 /* worldshops */, 0x77ED_AB43 /* gunnut */, 0xF226_8CED /* bank */, 0x5B5E_EFFE /* story000 */, 0x52C3_C328 /* bankfleecatequesta */] {
             assert_eq!(encounter_name(keep), None);
         }
+    }
+
+    #[test]
+    fn police_follow_mp_ini_except_on_a_coop_story_mission() {
+        assert!(!police_wanted(false, false), "police = false: off, co-op free roam included");
+        assert!(police_wanted(false, true), "co-op story mission: on");
+        assert!(police_wanted(true, false));
     }
 }

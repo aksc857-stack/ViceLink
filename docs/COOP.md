@@ -13,7 +13,7 @@ Play the GTA VI story together on one server:
 - **One player is Jason, one is Lucia.** The first player on each character keeps it.
 - **Early in the story (chapter 1) there is only Jason.** Two players can both be Jason (0.19.1), or the others help with their own characters.
 - **Up to 4 more friends** join with characters of their own (6 players at most).
-- The story world stays as in the story: police, random events, trains and traffic.
+- The story world stays as in the story: random events, trains and traffic. Police follow `police` in your `mp.ini` (off by default), and are always on during a story mission.
 
 ## How to start
 
@@ -68,7 +68,7 @@ Helpers who are **not** on the mission (their own character, or a story characte
 |---|---|---|
 | Co-op in the server list | **Co-op** next to the server's name; 6 players at most | ✅ Live |
 | Jason and Lucia, shared if needed | A second Jason or Lucia is told once who plays it, and pointed to the free one if their story can switch. Nobody is kicked or made to change body (chapter 1 needs Jason in every save). Thanks to LimeColobus | 🧪 Changed in 0.19.1 |
-| Story world kept | Police, random events, trains, traffic; no empty world, no mission lock | 🧪 Played in tests |
+| Story world kept | Random events, trains, traffic; no empty world, no mission lock. Police follow `police` in `mp.ini`, on during a story mission (police are not shared yet) | 🧪 Police rule changed in 0.21.0 |
 | Shared missions | The player on a mission owns the area; its people (enemies included) are shown to the players near it | 🧪 Played in tests |
 | Mission people in full, for helpers too | The mission's people are shown with their clothes, weapons, aim, shots and deaths to every player in the area, the helpers who did not start the mission included. Your shots on them count, and theirs hurt you | 🧪 New in 0.18.0 |
 | One mission car for everyone (0.19.1) | Each game runs its own copy of a mission, so its car, boat, plane or helicopter was there twice. Now the area owner's is the one everyone sees; a player on the same mission hides their own (kept alive on the shared one), and it is wrecked with it, so their mission goes on. Thanks to LimeColobus | 🧪 New in 0.19.1, not yet played |

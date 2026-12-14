@@ -90,6 +90,19 @@ pub fn proto_to_game_looks(looks: &PedLooksState) -> PedLooks {
     .canonicalized()
 }
 
+/// What changed in the base-body parts that are not sent (`(category, item)`), as a log text;
+/// `None` on the first reading or when nothing changed. Tattoos never reached the others
+/// (0.20.0 report) and no log showed which category they are: this line names it.
+pub fn base_not_sent_change(old: &[(u32, u32)], new: &[(u32, u32)]) -> Option<String> {
+    let fmt = |v: Vec<&(u32, u32)>| v.iter().map(|(c, i)| format!("{c:#x}/{i:#x}")).collect::<Vec<_>>().join(" ");
+    let added: Vec<_> = new.iter().filter(|p| !old.contains(p)).collect();
+    let removed: Vec<_> = old.iter().filter(|p| !new.contains(p)).collect();
+    if old.is_empty() || (added.is_empty() && removed.is_empty()) {
+        return None;
+    }
+    Some(format!("added [{}] removed [{}]", fmt(added), fmt(removed)))
+}
+
 // ---------------------------------------------------------------------------
 // 1. Local looks polling, change detection & debounce
 // ---------------------------------------------------------------------------
@@ -1060,6 +1073,17 @@ mod tests {
         assert_eq!(
             ctrl.poll_action(ped, false, t_verify + Duration::from_secs(60)),
             RemoteLooksAction::None
+        );
+    }
+
+    #[test]
+    fn base_not_sent_change_names_what_changed() {
+        let a = [(1, 10), (2, 20)];
+        assert_eq!(base_not_sent_change(&[], &a), None, "first reading");
+        assert_eq!(base_not_sent_change(&a, &[(2, 20), (1, 10)]), None, "same parts, other order");
+        assert_eq!(
+            base_not_sent_change(&a, &[(1, 10), (2, 21), (3, 30)]).as_deref(),
+            Some("added [0x2/0x15 0x3/0x1e] removed [0x2/0x14]")
         );
     }
 }

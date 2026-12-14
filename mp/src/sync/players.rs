@@ -498,6 +498,8 @@ pub struct PlayerSyncModule {
     send_cadence: SendCadence,
     last_local_jump_flags: Option<LocalJumpFlagsSnapshot>,
     local_looks: LocalLooksTracker,
+    /// Base-body parts left out of the last local looks reading (to log their changes).
+    local_base_not_sent: Vec<(u32, u32)>,
     // Local player networked pose capture & sparse encoder
     local_pose_cache: Option<SkeletonCache>,
     local_pose_bone_set: Option<Part0BoneSet>,
@@ -566,6 +568,7 @@ impl PlayerSyncModule {
             send_cadence: SendCadence::new(DEFAULT_PLAYER_TICK_HZ),
             last_local_jump_flags: None,
             local_looks: LocalLooksTracker::default(),
+            local_base_not_sent: Vec::new(),
             local_pose_cache: None,
             local_pose_bone_set: None,
             local_pose_obj_scratch: Vec::new(),
@@ -951,6 +954,7 @@ impl SyncModule for PlayerSyncModule {
         self.send_cadence.reset(info.player_tick_hz);
         self.last_local_jump_flags = None;
         self.local_looks.reset();
+        self.local_base_not_sent.clear();
         self.local_pose_cache = None;
         self.local_pose_bone_set = None;
         self.pose_sender.reset();
@@ -1047,6 +1051,7 @@ impl SyncModule for PlayerSyncModule {
         self.pending_poses.clear();
         self.looks_queue.clear();
         self.local_looks.reset();
+        self.local_base_not_sent.clear();
         self.local_pose_cache = None;
         self.local_pose_bone_set = None;
         self.pose_sender.reset();
@@ -1530,12 +1535,17 @@ impl SyncModule for PlayerSyncModule {
                                     ),
                                 );
                             }
-                        } else if let Some(reading) = read_ped_looks(gt, &ped_ctx, local.entity)
-                            && let Some(wire) = self.local_looks.observe(ctx.now, &reading)
-                            && ctx
-                                .outbound
-                                .send_reliable_event(EventPayload::PedLooks(wire.clone()))
-                        {
+                        } else if let Some(reading) = read_ped_looks(gt, &ped_ctx, local.entity) {
+                            let base = vicelink_game::ped::looks::last_base_skipped();
+                            if let Some(change) = looks::base_not_sent_change(&self.local_base_not_sent, &base) {
+                                self.log_info(ctx.logger, format!("[players] base body changed (not sent to others): {change}"));
+                            }
+                            self.local_base_not_sent = base;
+                            if let Some(wire) = self.local_looks.observe(ctx.now, &reading)
+                                && ctx
+                                    .outbound
+                                    .send_reliable_event(EventPayload::PedLooks(wire.clone()))
+                            {
                             self.log_info(
                                 ctx.logger,
                                 format!(
@@ -1551,6 +1561,7 @@ impl SyncModule for PlayerSyncModule {
                                         .join(" ")
                                 ),
                             );
+                            }
                         }
                     }
                 }
