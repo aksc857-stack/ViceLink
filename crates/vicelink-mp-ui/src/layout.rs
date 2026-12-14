@@ -639,7 +639,7 @@ fn revamp_footer_keys(menu: &Menu, page: &MenuPage) -> Vec<(&'static str, String
         return vec![("Enter", "Done".into()), ("Ctrl+V", "Paste".into()), ("Esc", "Cancel".into())];
     }
     let enter = match page.selected_item().map(|i| &i.kind) {
-        Some(MenuItemKind::Choice { .. }) => return vec![("\u{2190} \u{2192}", "Change".into()), ("Esc", back)],
+        Some(MenuItemKind::Choice { .. }) => return vec![("\u{2039} \u{203A}", "Change".into()), ("Esc", back)],
         Some(MenuItemKind::Toggle { .. }) => "Switch".to_owned(),
         Some(MenuItemKind::ServerRow(_)) => "Join".to_owned(),
         Some(MenuItemKind::Submenu { .. }) => "Open".to_owned(),
