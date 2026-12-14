@@ -31,7 +31,7 @@ use vicelink_mp_proto::math::vec3_dist;
 
 use super::weapon_names;
 use super::{Datagram, Server};
-use crate::session_events::{
+use crate::session_events::{perm, 
     MORE_KEYS_PER_LINE, encode_balance, encode_drop_gone, encode_drop_spawn, encode_give_weapon, encode_more_keys, encode_take_weapon,
     parse_hex_list,
 };
@@ -394,7 +394,8 @@ impl Server {
     }
 
     /// Economy chat commands; `None` when `cmd` is not one of them.
-    pub(super) fn econ_command(&mut self, sender: u16, cmd: &str, rest: &str, admin: bool, now: Instant) -> Option<Vec<Datagram>> {
+    /// `perms`: the sender's staff permissions (`/give` `/take` need economy, `/inv` see_inventory).
+    pub(super) fn econ_command(&mut self, sender: u16, cmd: &str, rest: &str, perms: u32, now: Instant) -> Option<Vec<Datagram>> {
         let words: Vec<&str> = rest.split_whitespace().collect();
         Some(match cmd {
             "/money" | "/balance" | "/bank" => {
@@ -443,8 +444,8 @@ impl Server {
                 out.extend(self.send_balance(sender, now));
                 out
             }
-            "/give" | "/take" if admin => self.admin_give_take(sender, cmd == "/give", rest, now),
-            "/inv" if admin => {
+            "/give" | "/take" if perms & perm::ECONOMY != 0 => self.admin_give_take(sender, cmd == "/give", rest, now),
+            "/inv" if perms & perm::SEE_INVENTORY != 0 => {
                 let (who, _) = super::commands::split_target_pub(rest);
                 let Some(id) = self.find_player(&who) else {
                     return Some(self.tell(sender, &format!("No player called '{who}' here"), now));
@@ -454,7 +455,8 @@ impl Server {
                 let line = format!("{}: cash {}, bank {}, weapons: {}", self.name_of(id), money(a.cash), money(a.bank), if weapons.is_empty() { "none".into() } else { weapons.join(", ") });
                 self.tell(sender, &line, now)
             }
-            "/give" | "/take" | "/inv" => self.tell(sender, "Admins only (/login <password>)", now),
+            "/give" | "/take" => self.tell(sender, "You can't do that (needs the economy permission)", now),
+            "/inv" => self.tell(sender, "You can't do that (needs the see_inventory permission)", now),
             "/dropkeys" => {
                 // Keys for the `/drop` that follows (a weapon with more than 15 attachments).
                 if let Some(c) = self.clients.iter_mut().find(|c| c.id == sender)
@@ -483,6 +485,11 @@ impl Server {
         };
         let them = self.name_of(id);
         let me = self.name_of(sender);
+        // Taking is acting on someone: only from a lower rank (giving is fine, also to yourself).
+        if !give && id != sender && !super::staff::outranks(self.actor_rank(sender), self.role_of(id).0) {
+            return self.tell(sender, &format!("{them} has the same rank as you or higher"), now);
+        }
+        let target = self.label_of(id);
         match what.to_lowercase().as_str() {
             "cash" | "money" | "bank" => {
                 let Some(n) = parse_amount(arg) else { return self.tell(sender, &usage, now) };
@@ -494,6 +501,7 @@ impl Server {
                 });
                 let place = if bank { "bank" } else { "cash" };
                 self.cfg.logger.info(format!("[economy] admin {me} {cmd} {them} {place} {n}"));
+                self.audit(sender, &cmd[1..], &target, &format!("{place} {n}"), None);
                 let mut out = self.tell(sender, &format!("{} {them} {} {place}", if give { "Gave" } else { "Took from" }, money(n)), now);
                 if id != sender {
                     out.extend(self.tell(id, &format!("An admin {} {} {place}", if give { "gave you" } else { "took" }, money(n)), now));
@@ -508,6 +516,7 @@ impl Server {
                 if !give && arg.eq_ignore_ascii_case("all") {
                     self.update_account(id, |a| a.weapons.clear());
                     self.cfg.logger.info(format!("[economy] admin {me} took every weapon from {them}"));
+                self.audit(sender, "take", &target, "every weapon", None);
                     let mut out = self.send_event(id, 0, encode_take_weapon(0), now);
                     out.extend(self.tell(sender, &format!("Took every weapon from {them}"), now));
                     return out;
@@ -518,6 +527,7 @@ impl Server {
                 };
                 let name = weapon_names::name(w);
                 self.cfg.logger.info(format!("[economy] admin {me} {cmd} {them} weapon {name}"));
+                self.audit(sender, &cmd[1..], &target, &format!("weapon {name}"), None);
                 let mut out = if give {
                     self.update_account(id, |a| {
                         if !a.weapons.iter().any(|(s, _)| *s == w) {

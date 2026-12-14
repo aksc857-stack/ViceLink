@@ -29,12 +29,18 @@ pub(crate) fn same_secret(a: &str, b: &str) -> bool {
     let diff = a.iter().zip(b.iter()).fold(a.len() ^ b.len(), |d, (x, y)| d | usize::from(x ^ y));
     diff == 0
 }
+mod audit;
+mod bans;
 mod duel;
 mod economy;
+mod guard;
 mod npc;
 mod numbers;
+mod staff;
 mod weapon_names;
-pub use commands::{Bans, CONSOLE_ID, CONSOLE_SERVER_COMMANDS, RestartCountdown};
+pub use bans::{BanEntry, Bans, parse_duration};
+pub use commands::{CONSOLE_ID, CONSOLE_SERVER_COMMANDS, RestartCountdown};
+pub use staff::staff_key;
 use crate::session_events::{
     RosterEntry, encode_player_joined, encode_player_left, encode_roster_events,
 };
@@ -122,6 +128,8 @@ pub struct Client {
     /// This player's number on this server and the key it is kept under ([`numbers`]).
     pub number: Option<u32>,
     pub number_key: Option<String>,
+    /// When this player last used `/report` (0.20.0, one a minute).
+    pub last_report: Option<Instant>,
     pub reliable: ReliableChannel,
     pub needs_reliable_ack: bool,
     /// Smoothed round-trip time in milliseconds (`0` until first sample).
@@ -162,8 +170,15 @@ pub struct Server {
     vehicle_looks: HashMap<u32, (u16, VehicleLooksState)>,
     /// Current driver of each vehicle `net_id` and when its last `VehicleState` arrived.
     vehicle_owners: HashMap<u32, (u16, Instant)>,
-    /// Names/IPs refused at the door (`bans.txt`, 0.5.0).
+    /// Bans (`bans.txt`; v2 with time, reason and account in 0.20.0).
     pub bans: Bans,
+    /// Staff roles (`staff.txt`), staff actions (`audit.txt`), reports (`reports.txt`), 0.20.0.
+    staff: staff::StaffBook,
+    audit_log: audit::AuditLog,
+    reports: audit::Reports,
+    /// Wrong join and `/login` passwords per IP and name (memory only, 0.20.0).
+    join_tries: guard::TryGuard,
+    login_tries: guard::TryGuard,
     /// `/auth` checks running on their own threads: `(player id, name at ask time, result)`.
     account_checks: commands::AccountChecks,
     /// Console replies and the update countdown (`commands.rs`).
@@ -219,7 +234,22 @@ impl Server {
         if players.len() > 0 {
             cfg.logger.info(format!("[players] {} numbered players loaded", players.len()));
         }
+        let staff = staff::StaffBook::load(cfg.staff_file.clone());
+        if staff.len() > 0 || !cfg.owners.is_empty() {
+            cfg.logger.info(format!("[staff] {} owners in the settings, {} staff members loaded", cfg.owners.len(), staff.len()));
+        }
+        if staff.bad_lines > 0 {
+            cfg.logger.warn(format!("[staff] {} lines of staff.txt could not be read (skipped)", staff.bad_lines));
+        }
+        if cfg.accounts_url.is_empty() && (staff.iter().next().is_some() || !cfg.owners.is_empty()) {
+            cfg.logger.warn("[staff] this server checks no accounts: staff are known by name only, and anyone using that name gets the role");
+        }
         Self {
+            staff,
+            audit_log: audit::AuditLog::load(cfg.audit_file.clone()),
+            reports: audit::Reports::load(cfg.reports_file.clone()),
+            join_tries: guard::TryGuard::default(),
+            login_tries: guard::TryGuard::default(),
             economy,
             players,
             bans,
@@ -555,19 +585,38 @@ impl Server {
             return self.refuse_simple(src, RefuseReason::VersionMismatch, msg, now);
         }
 
-        if !self.cfg.password.is_empty() && !same_secret(&hello.password, &self.cfg.password) {
-            let msg = if hello.password.is_empty() {
-                "This server needs a password (Join page -> Password).".to_owned()
-            } else {
-                RefuseReason::PasswordInvalid.default_message().to_owned()
-            };
-            self.cfg.logger.warn(format!("Refused {src} ('{}'): wrong or missing password", hello.player_name));
-            return self.refuse_simple(src, RefuseReason::PasswordInvalid, msg, now);
+        if self.cfg.needs_password() {
+            let keys = guard::try_keys(src.ip(), &sanitize_player_name(&hello.player_name));
+            if let Some(wait) = self.join_tries.locked(&keys, now) {
+                let msg = format!("Too many wrong passwords: try again in {}", guard::wait_text(wait));
+                return self.refuse_simple(src, RefuseReason::PasswordInvalid, msg, now);
+            }
+            // `private` with no password set can't start; refuse everyone if it happens anyway.
+            if self.cfg.password.is_empty() || !same_secret(&hello.password, &self.cfg.password) {
+                let msg = if hello.password.is_empty() {
+                    "This server needs a password (Join page -> Password).".to_owned()
+                } else {
+                    RefuseReason::PasswordInvalid.default_message().to_owned()
+                };
+                self.cfg.logger.warn(format!("Refused {src} ('{}'): wrong or missing password", hello.player_name));
+                // A missing password is a forgotten one, not a guess.
+                if !hello.password.is_empty() && self.join_tries.fail(&keys, now) {
+                    self.cfg.logger.warn(format!(
+                        "[security] {} wrong join passwords from <ip> as '{}': that address and name wait {}",
+                        guard::MAX_TRIES,
+                        hello.player_name,
+                        guard::wait_text(guard::LOCKOUT)
+                    ));
+                }
+                return self.refuse_simple(src, RefuseReason::PasswordInvalid, msg, now);
+            }
+            self.join_tries.success(&keys);
         }
 
-        if self.bans.is_banned(&hello.player_name, src.ip()) {
-            self.cfg.logger.warn(format!("Refused {src} ('{}'): banned", hello.player_name));
-            return self.refuse_simple(src, RefuseReason::Banned, "You are banned from this server.".to_owned(), now);
+        let name_key = format!("name:{}", sanitize_player_name(&hello.player_name).to_lowercase());
+        if let Some(ban) = self.bans.find(&[&name_key], Some(src.ip()), crate::logging::unix_now()) {
+            self.cfg.logger.warn(format!("Refused {src} ('{}'): ban #{} {}", hello.player_name, ban.id, ban.how_long()));
+            return self.refuse_simple(src, RefuseReason::Banned, ban.refusal(), now);
         }
 
         let now_ms = self.server_time_ms_u64(now);
@@ -657,6 +706,7 @@ impl Server {
             account_id: None,
             number: None,
             number_key: None,
+            last_report: None,
             reliable,
             needs_reliable_ack: false,
             ping_ms: 0,
@@ -759,6 +809,7 @@ impl Server {
         }
         out.extend(self.econ_attach(id, now));
         out.extend(self.number_attach(id, now));
+        out.extend(self.send_role(id, now));
 
         out
     }
@@ -2488,6 +2539,264 @@ mod tests {
         // A client without the cap sends "/w x" as plain chat: relayed as typed (its own choice).
         let out = srv.on_datagram(addr(2), &chat_pkt(2, 0, "/w New hi"), t0);
         assert_eq!(events_for(&out, addr(1)).len(), 1);
+    }
+
+    /// Info lines `out` carries to `n`.
+    fn infos(out: &[Datagram], n: u8) -> Vec<String> {
+        events_for(out, addr(n))
+            .iter()
+            .filter_map(decode_session_event)
+            .filter_map(|e| match e {
+                SessionEvent::Info { text } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn role_ev(out: &[Datagram], n: u8) -> Option<(u8, u32)> {
+        events_for(out, addr(n)).iter().filter_map(decode_session_event).find_map(|e| match e {
+            SessionEvent::Role { role, perms } => Some((role, perms)),
+            _ => None,
+        })
+    }
+
+    fn refusal(out: &[Datagram], n: u8) -> Option<String> {
+        decode_for(out, addr(n)).into_iter().find_map(|p| match p.payload {
+            Payload::Refuse(Refuse { message, .. }) => Some(message),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn roles_ranks_numbers_bans_undo_and_reports() {
+        use crate::session_events::{perm, role};
+        let t0 = Instant::now();
+        let cfg = Config { owners: vec!["name:olga".into()], ..Config::default() };
+        let mut srv = Server::new(cfg, t0);
+        // Numbers 1..4 in join order; session ids 1..4 too, so No.2 vs #2 is tested after a rejoin.
+        let out = srv.on_datagram(addr(1), &hello_bytes(1, "Olga"), t0);
+        assert_eq!(role_ev(&out, 1), Some((role::OWNER, perm::ALL)), "owner from server.ini, told at join");
+        let out = srv.on_datagram(addr(2), &hello_bytes(2, "Mod"), t0);
+        assert_eq!(role_ev(&out, 2), Some((role::PLAYER, 0)));
+        for (n, name) in [(3u8, "Pat"), (4, "Ann")] {
+            let _ = srv.on_datagram(addr(n), &hello_bytes(u32::from(n), name), t0);
+        }
+        // Reliable event numbers run per connection (a rejoin starts again at 0).
+        let mut seqs: HashMap<SocketAddr, (u32, u16)> = HashMap::new();
+        let mut say = |srv: &mut Server, n: u8, text: &str| {
+            let token = srv.clients.iter().find(|c| c.addr == addr(n)).map_or(0, |c| c.session_token);
+            let s = seqs.entry(addr(n)).or_insert((token, 0));
+            if s.0 != token {
+                *s = (token, 0);
+            }
+            s.1 += 1;
+            srv.on_datagram(addr(n), &chat_pkt(s.1 + 1, s.1 - 1, text), t0)
+        };
+
+        // The console makes Mod a moderator, by player number; Mod is told at once.
+        srv.console_command("staff add 2 moderator", t0);
+        assert_eq!(srv.take_console_out(), vec!["Mod is now Moderator".to_owned()]);
+        assert_eq!(srv.role_of(srv.clients[1].id), (role::MODERATOR, super::staff::role_perms(role::MODERATOR)));
+
+        // Rank rules: a moderator kicks a player but not the owner, and not without a time for a ban.
+        let out = say(&mut srv, 2, "/kick Olga");
+        assert_eq!(infos(&out, 2), vec!["Olga is an owner: only the server console can do that".to_owned()]);
+        let out = say(&mut srv, 2, "/ban Pat cheating");
+        assert!(infos(&out, 2)[0].starts_with("You can ban for up to 30 days"));
+        let out = say(&mut srv, 2, "/ban 3 7d cheating");
+        assert!(refusal(&out, 3).is_some_and(|m| m.starts_with("Banned until ") && m.ends_with(" UTC - cheating")), "{:?}", refusal(&out, 3));
+        assert_eq!(srv.clients.len(), 3);
+        assert!(infos(&out, 2).iter().any(|l| l.starts_with("Ban #1: Pat (No.3) until ")));
+        // Pat is refused at the door with the end time and reason.
+        let out = srv.on_datagram(addr(3), &hello_bytes(33, "pat"), t0);
+        assert!(refusal(&out, 3).is_some_and(|m| m.starts_with("Banned until ") && m.ends_with("cheating")));
+        // A helper can't touch a moderator; nobody can make someone their own rank.
+        srv.console_command("staff add Ann helper", t0);
+        let _ = srv.take_console_out();
+        let out = say(&mut srv, 4, "/kick Mod");
+        assert_eq!(infos(&out, 4), vec!["Mod has the same rank as you or higher".to_owned()]);
+        let out = say(&mut srv, 1, "/staff add Ann owner");
+        assert_eq!(infos(&out, 1), vec!["You can only give roles below yours (Owner)".to_owned()]);
+        let out = say(&mut srv, 2, "/staff add Ann admin");
+        assert!(infos(&out, 2)[0].contains("needs the staff permission"));
+
+        // Undo: the ban (needs unban), then the unban, through the owner; a kick can't be undone.
+        let ban_aid = srv.audit_log.last(50).iter().find(|e| e.action == "ban").unwrap().id;
+        let out = say(&mut srv, 1, &format!("/undo {ban_aid}"));
+        assert_eq!(infos(&out, 1), vec!["Undone: Pat can join again (ban #1 removed)".to_owned()]);
+        assert!(srv.bans.is_empty());
+        let out = say(&mut srv, 1, &format!("/undo #{ban_aid}"));
+        assert!(infos(&out, 1)[0].starts_with(&format!("#{ban_aid} was already undone")));
+        let undo_id = srv.audit_log.last(1)[0].id;
+        let _ = say(&mut srv, 1, &format!("/undo {undo_id}"));
+        assert_eq!(srv.bans.len(), 1, "undoing the undo bans again");
+        let out = say(&mut srv, 2, "/kick Ann bye");
+        assert!(out.iter().any(|(a, _)| *a == addr(4)));
+        let kick_id = srv.audit_log.last(1)[0].id;
+        let out = say(&mut srv, 1, &format!("/undo {kick_id}"));
+        assert_eq!(infos(&out, 1), vec!["A kick cannot be undone (the player can simply join again)".to_owned()]);
+
+        // Staff changes undo too, and the player's role event follows.
+        let out = say(&mut srv, 1, "/staff perms Mod +economy -kick");
+        assert!(infos(&out, 1)[0].contains("can now:"));
+        let mod_perms = role_ev(&out, 2).unwrap().1;
+        assert!(mod_perms & perm::ECONOMY != 0 && mod_perms & perm::KICK == 0);
+        let last = srv.audit_log.last(1)[0].id;
+        let out = say(&mut srv, 1, &format!("/undo {last}"));
+        assert_eq!(role_ev(&out, 2), Some((role::MODERATOR, super::staff::role_perms(role::MODERATOR))));
+
+        // Numbers beat session ids; '#' means the session id. Pat rejoined? No: banned. Ann left.
+        // Rejoin Ann: number 4 stays, session id is new (5).
+        let _ = srv.on_datagram(addr(4), &hello_bytes(44, "Ann"), t0);
+        let ann = srv.clients.iter().find(|c| c.name == "Ann").unwrap();
+        assert_eq!((ann.number, ann.id), (Some(4), 5));
+        assert_eq!(srv.find_player("4"), Some(5));
+        assert_eq!(srv.find_player("No.4"), Some(5));
+        assert_eq!(srv.find_player("#4"), None, "#4 is a session id nobody has now");
+        assert_eq!(srv.find_player("5"), Some(5), "no number 5 online: the session id");
+        assert_eq!(srv.resolve_target("3").map(|t| (t.online, t.name)), Some((None, "Pat".into())), "offline by number");
+
+        // Reports reach staff who read logs, once a minute per player.
+        let out = say(&mut srv, 4, "/report Mod spawn killing");
+        assert!(infos(&out, 1).iter().any(|l| l.starts_with("[Report #1] Ann (No.4) reported Mod (No.2): spawn killing")));
+        assert!(infos(&out, 2).is_empty(), "the reported one is not told");
+        let out = say(&mut srv, 4, "/report Mod again");
+        assert!(infos(&out, 4)[0].starts_with("Please wait"));
+
+        // /help shows only what the role may do.
+        let _ = srv.on_datagram(addr(6), &hello_bytes(6, "Zed"), t0);
+        let out = say(&mut srv, 6, "/help");
+        assert_eq!(infos(&out, 6).len(), 1, "a player sees only the player commands");
+        let out = say(&mut srv, 4, "/help");
+        assert!(infos(&out, 4).join(" ").contains("Helper commands"), "Ann is still a helper after rejoining");
+        let out = say(&mut srv, 2, "/help");
+        let help = infos(&out, 2).join(" ");
+        assert!(help.starts_with("/w ") && help.contains("Moderator commands") && help.contains("/ban ") && !help.contains("/staff add"));
+
+        // Unban by player number removes the whole entry; the console acts on owners.
+        let out = say(&mut srv, 2, "/unban 3");
+        assert_eq!(infos(&out, 2), vec!["Pat can join again (ban #1 removed)".to_owned()], "an undone unban brings the same ban id back");
+        srv.console_command("kick Olga", t0);
+        assert!(srv.clients.iter().all(|c| c.name != "Olga"));
+        let entries: Vec<String> = srv.audit_log.last(50).iter().map(|e| e.action.clone()).collect();
+        assert!(entries.contains(&"staff add".to_owned()) && entries.contains(&"unban".to_owned()) && entries.contains(&"kick".to_owned()));
+    }
+
+    #[test]
+    fn login_admin_gets_role_and_account_bans_hold_after_auth() {
+        use crate::session_events::{perm, role};
+        let t0 = Instant::now();
+        let cfg = Config { admin_password: "s3cret".into(), accounts_url: "https://list.example.workers.dev".into(), ..Config::default() };
+        let mut srv = Server::new(cfg, t0);
+        srv.account_checks.verifier = std::sync::Arc::new(|_: &str, _: &str| Ok(("fluxer:77".into(), "Evader".into())));
+        let _ = srv.on_datagram(addr(1), &hello_bytes(1, "Boss"), t0);
+        let out = srv.on_datagram(addr(1), &chat_pkt(2, 0, "/login s3cret"), t0);
+        assert_eq!(role_ev(&out, 1), Some((role::ADMIN, perm::ALL & !perm::STAFF)));
+        // The account is banned; joining under a new name passes the door, then /auth kicks.
+        let _ = srv.bans.add(super::bans::BanEntry { id: 0, key: "fluxer:77".into(), name: "Evader".into(), ip: None, until: 0, reason: "griefing".into(), by: "Boss".into(), at: 1 });
+        let _ = srv.on_datagram(addr(2), &hello_bytes(2, "NewName"), t0);
+        assert_eq!(srv.clients.len(), 2);
+        let _ = srv.on_datagram(addr(2), &chat_pkt(2, 0, &format!("/auth {}", "a".repeat(32))), t0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut msg = None;
+        while msg.is_none() && Instant::now() < deadline {
+            msg = refusal(&srv.tick(t0), 2);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(msg.as_deref(), Some("Banned permanently - griefing"));
+        assert_eq!(srv.clients.len(), 1);
+        // An unverified player has no key, so no staff role by name on an account server.
+        let _ = srv.on_datagram(addr(3), &hello_bytes(3, "Boss2"), t0);
+        srv.console_command("staff add Boss2 helper", t0);
+        assert_eq!(srv.take_console_out(), vec!["Boss2 has no saved identity yet (they must sign in with their account first)".to_owned()]);
+    }
+
+    fn hello_pw(nonce: u32, name: &str, pw: &str) -> Vec<u8> {
+        Packet::new(1, 0, 0, 10, Payload::Hello(Hello { nonce, mp_version: MP_VERSION.into(), player_name: name.into(), caps: caps::ALL_V3, password: pw.into() }))
+            .encode()
+            .unwrap()
+    }
+
+    #[test]
+    fn private_server_locks_out_password_guessers_and_owner_changes_it_live() {
+        let t0 = Instant::now();
+        let dir = std::env::temp_dir().join(format!("g2mp_private_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let ini = dir.join("server.ini");
+        std::fs::write(&ini, "; my server\nname = Mine\nprivate = true\npassword = old-pw ; keep this note\n[network]\nupnp = false\n").unwrap();
+        let (cfg, problems) = Config::load_or_create(&ini);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(cfg.check_start().is_ok());
+        assert!(Config { private: true, ..Config::default() }.check_start().is_err(), "private without a password can't start");
+        let mut srv = Server::new(cfg, t0);
+        // A guesser from one address: 5 wrong tries, then even the right password waits.
+        let guesser = SocketAddr::from(([203, 0, 113, 9], 4000));
+        let tries = |srv: &mut Server, pw: &str, at: Instant| refusal_at(&srv.on_datagram(guesser, &hello_pw(1, "Guess", pw), at), guesser);
+        assert!(tries(&mut srv, "", t0).unwrap().contains("needs a password"));
+        for i in 0..5 {
+            assert_eq!(tries(&mut srv, &format!("nope{i}"), t0).as_deref(), Some(RefuseReason::PasswordInvalid.default_message()), "try {i}");
+        }
+        assert_eq!(tries(&mut srv, "old-pw", t0).as_deref(), Some("Too many wrong passwords: try again in 15 min"));
+        // Same address, another name: still locked. Not a ban: nothing in bans.
+        let other = refusal_at(&srv.on_datagram(guesser, &hello_pw(2, "Other", "old-pw"), t0), guesser);
+        assert!(other.unwrap().starts_with("Too many wrong passwords"));
+        assert!(srv.bans.is_empty());
+        // After 15 minutes the right password gets in.
+        let later = t0 + guard::LOCKOUT + Duration::from_secs(1);
+        assert_eq!(tries(&mut srv, "old-pw", later), None);
+        assert_eq!(srv.clients.len(), 1);
+
+        // Only an owner or the console changes it; it is saved with the comments and never shown.
+        let out = srv.on_datagram(guesser, &chat_pkt(2, 0, "/password hacked"), later);
+        let said: Vec<String> = events_for(&out, guesser).iter().filter_map(decode_session_event).filter_map(|e| match e { SessionEvent::Info { text } => Some(text), _ => None }).collect();
+        assert_eq!(said, vec!["Only an owner or the server console can change the join password".to_owned()]);
+        assert_eq!(srv.cfg.password, "old-pw");
+        srv.console_command("password off", later);
+        assert!(srv.take_console_out()[0].starts_with("This server is private"));
+        srv.console_command("password n3w;pw", later);
+        assert!(srv.take_console_out()[0].contains("no ;"));
+        srv.console_command("password brand-new-pw", later);
+        let reply = srv.take_console_out();
+        assert_eq!(reply, vec!["Join password set (12 characters). Players already here stay".to_owned()]);
+        assert_eq!(srv.cfg.password, "brand-new-pw");
+        let text = std::fs::read_to_string(&ini).unwrap();
+        assert_eq!(text, "; my server\nname = Mine\nprivate = true\npassword = brand-new-pw ; keep this note\n[network]\nupnp = false\n");
+        assert_eq!(srv.audit_log.last(1)[0].details, "set (12 characters)");
+        let audit = std::fs::read_to_string(dir.join("audit.txt")).unwrap();
+        assert!(audit.contains("\tpassword\t") && !audit.contains("brand-new-pw"), "audited, never the password");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn login_guesses_are_limited_across_rejoins() {
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config { admin_password: "s3cret".into(), ..Config::default() }, t0);
+        let a = SocketAddr::from(([203, 0, 113, 7], 4000));
+        let mut nonce = 0;
+        let mut seq = 0u16;
+        // Kicked after 3, rejoins, 2 more: the address and name are locked for 15 minutes.
+        for i in 0..5 {
+            if !srv.clients.iter().any(|c| c.addr == a) {
+                nonce += 1;
+                let _ = srv.on_datagram(a, &hello_pw(nonce, "Guess", ""), t0);
+                seq = 0;
+            }
+            seq += 1;
+            let _ = srv.on_datagram(a, &chat_pkt(seq + 1, seq - 1, &format!("/login wrong{i}")), t0);
+        }
+        nonce += 1;
+        let _ = srv.on_datagram(a, &hello_pw(nonce, "Guess", ""), t0);
+        let out = srv.on_datagram(a, &chat_pkt(2, 0, "/login s3cret"), t0);
+        let said: Vec<String> = events_for(&out, a).iter().filter_map(decode_session_event).filter_map(|e| match e { SessionEvent::Info { text } => Some(text), _ => None }).collect();
+        assert_eq!(said, vec!["Too many wrong admin passwords: try again in 15 min".to_owned()]);
+        assert!(!srv.clients.iter().any(|c| c.is_admin));
+    }
+
+    fn refusal_at(out: &[Datagram], to: SocketAddr) -> Option<String> {
+        decode_for(out, to).into_iter().find_map(|p| match p.payload {
+            Payload::Refuse(Refuse { message, .. }) => Some(message),
+            _ => None,
+        })
     }
 
     #[test]
