@@ -975,6 +975,7 @@ fn run_ui_input_loop(
                                         & !vicelink_mp_proto::caps::PED_POSE
                                 },
                                 password: ctrl.config.server_password.clone(),
+                                host_key: host_mgr.host_key(),
                                 ..NetConfig::default()
                             };
                             match NetClient::connect(
@@ -1048,6 +1049,7 @@ fn run_ui_input_loop(
                                         & !vicelink_mp_proto::caps::PED_POSE
                                 },
                                 password: ctrl.config.join_password.clone(),
+                                known_servers: Some(paths.data_dir.join(crate::net::known_servers::FILE_NAME)),
                                 ..NetConfig::default()
                             };
                             match NetClient::connect(

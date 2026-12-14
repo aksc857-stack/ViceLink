@@ -29,6 +29,11 @@ pub(crate) fn same_secret(a: &str, b: &str) -> bool {
     let diff = a.iter().zip(b.iter()).fold(a.len() ^ b.len(), |d, (x, y)| d | usize::from(x ^ y));
     diff == 0
 }
+
+/// [`same_secret`] for fixed-size keys.
+fn same_key(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
 mod audit;
 mod bans;
 mod duel;
@@ -86,6 +91,8 @@ pub struct Client {
     pub id: u16,
     pub session_token: u32,
     pub hello_nonce: u32,
+    /// Proved with [`Config::host_key`] in its HELLO that it is the in-game host (owner).
+    pub is_host: bool,
     pub name: String,
     pub addr: SocketAddr,
     pub caps: u32,
@@ -312,8 +319,13 @@ impl Server {
             .unwrap_or_default()
     }
 
-    /// Connected player ID of the effective session host, if currently connected.
+    /// Connected player ID of the effective session host, if currently connected. An in-game
+    /// host's server knows its host only by key (0.20.0): never by name or join order, which
+    /// anyone can copy.
     pub fn host_player_id(&self) -> Option<u16> {
+        if self.cfg.host_key.is_some() {
+            return self.clients.iter().find(|c| c.is_host).map(|c| c.id);
+        }
         if let Some(ref configured) = self.cfg.host_name {
             let trimmed = configured.trim();
             if !trimmed.is_empty() {
@@ -616,6 +628,17 @@ impl Server {
             self.join_tries.success(&keys);
         }
 
+        // In-game host key (0.20.0): only our own host's client has it; anything else that sends
+        // one is refused, never silently made a normal player.
+        let is_host = match hello.host_key {
+            None => false,
+            Some(k) if self.cfg.host_key.is_some_and(|h| same_key(&h.0, &k)) => true,
+            Some(_) => {
+                self.cfg.logger.warn(format!("[security] Refused {src} ('{}'): host key mismatch", hello.player_name));
+                return self.refuse_simple(src, RefuseReason::Unknown, "host key mismatch".into(), now);
+            }
+        };
+
         let name_key = format!("name:{}", sanitize_player_name(&hello.player_name).to_lowercase());
         if let Some(ban) = self.bans.find(&[&name_key], Some(src.ip()), crate::logging::unix_now()) {
             self.cfg.logger.warn(format!("Refused {src} ('{}'): ban #{} {}", hello.player_name, ban.id, ban.how_long()));
@@ -682,6 +705,7 @@ impl Server {
             id,
             session_token,
             hello_nonce: hello.nonce,
+            is_host,
             name: name.clone(),
             addr: src,
             caps: negotiated_caps,
@@ -1931,6 +1955,7 @@ mod tests {
                 player_name: name.into(),
                 caps: caps::ALL_V3,
                 password: String::new(),
+                host_key: None,
             }),
         )
         .encode()
@@ -2155,6 +2180,7 @@ mod tests {
                 player_name: format!("P{nonce}"),
                 caps: caps::ALL_V3,
                 password: pw.into(),
+                host_key: None,
             }))
             .encode()
             .unwrap()
@@ -2529,6 +2555,7 @@ mod tests {
             player_name: "Old".into(),
             caps: caps::ALL_V3 & !caps::SERVER_EXTRAS,
             password: String::new(),
+            host_key: None,
         }))
         .encode()
         .unwrap();
@@ -2715,9 +2742,43 @@ mod tests {
     }
 
     fn hello_pw(nonce: u32, name: &str, pw: &str) -> Vec<u8> {
-        Packet::new(1, 0, 0, 10, Payload::Hello(Hello { nonce, mp_version: MP_VERSION.into(), player_name: name.into(), caps: caps::ALL_V3, password: pw.into() }))
+        Packet::new(1, 0, 0, 10, Payload::Hello(Hello { nonce, mp_version: MP_VERSION.into(), player_name: name.into(), caps: caps::ALL_V3, password: pw.into(), host_key: None }))
             .encode()
             .unwrap()
+    }
+
+    #[test]
+    fn in_game_host_is_known_by_key_not_by_name_address_or_join_order() {
+        use crate::session_events::{perm, role};
+        let t0 = Instant::now();
+        let key = [7u8; 32];
+        let cfg = Config { host_key: Some(crate::config::HostKey(key)), host_name: Some("Host".into()), ..Config::default() };
+        let mut srv = Server::new(cfg, t0);
+        let with_key = |nonce: u32, name: &str, k: [u8; 32]| {
+            Packet::new(1, 0, 0, 10, Payload::Hello(Hello { nonce, mp_version: MP_VERSION.into(), player_name: name.into(), caps: caps::ALL_V3, password: String::new(), host_key: Some(k) }))
+                .encode()
+                .unwrap()
+        };
+        // A same-name impostor joining first from this PC's address (as tunnel/LAN players do).
+        let tunnel = SocketAddr::from(([127, 0, 0, 1], 40000));
+        let _ = srv.on_datagram(tunnel, &hello_bytes(1, "Host"), t0);
+        let impostor = srv.clients[0].id;
+        assert_eq!(srv.host_player_id(), None);
+        assert_eq!(srv.role_of(impostor).0, role::PLAYER);
+        // A wrong key is refused and logged, never a normal join.
+        let out = srv.on_datagram(addr(2), &with_key(2, "Host", [8u8; 32]), t0);
+        assert_eq!(refusal(&out, 2).as_deref(), Some("host key mismatch"));
+        assert_eq!(srv.clients.len(), 1);
+        // The real host proves it with the key and is the owner.
+        let out = srv.on_datagram(addr(3), &with_key(3, "Host", key), t0);
+        assert_eq!(role_ev(&out, 3), Some((role::OWNER, perm::ALL)));
+        let host = srv.clients.iter().find(|c| c.addr == addr(3)).unwrap().id;
+        assert_eq!(srv.host_player_id(), Some(host));
+        assert_eq!(srv.role_of(impostor).0, role::PLAYER);
+        // A dedicated server (no host key) refuses any key: only the in-game host has one.
+        let mut dedicated = Server::new(Config::default(), t0);
+        let out = dedicated.on_datagram(addr(4), &with_key(4, "Host", key), t0);
+        assert_eq!(refusal(&out, 4).as_deref(), Some("host key mismatch"));
     }
 
     #[test]
@@ -3227,6 +3288,7 @@ mod tests {
                 player_name: "LegacyBob".into(),
                 caps: legacy_caps,
                 password: String::new(),
+                host_key: None,
             }),
         )
         .encode()
@@ -3354,6 +3416,7 @@ mod tests {
                 player_name: "LegacyEve".into(),
                 caps: legacy_caps,
                 password: String::new(),
+                host_key: None,
             }),
         )
         .encode()
@@ -3415,6 +3478,7 @@ mod tests {
                 player_name: "LegacyBob".into(),
                 caps: legacy_caps,
                 password: String::new(),
+                host_key: None,
             }),
         )
         .encode()
@@ -3550,6 +3614,7 @@ mod tests {
                 player_name: "LegacyEve".into(),
                 caps: legacy_caps,
                 password: String::new(),
+                host_key: None,
             }),
         )
         .encode()
@@ -3613,6 +3678,7 @@ mod tests {
                 player_name: "LegacyBob".into(),
                 caps: legacy_caps,
                 password: String::new(),
+                host_key: None,
             }),
         )
         .encode()

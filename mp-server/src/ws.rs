@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use vicelink_mp_proto::MAX_PACKET_SIZE;
-use vicelink_mp_proto::outbox::{PopError, SharedOutbox, stream_key};
+use vicelink_mp_proto::MAX_DATAGRAM_SIZE;
+use vicelink_mp_proto::outbox::{PopError, SharedOutbox};
 
 /// Minimum datagram bytes forwarded to the server (enough for `peek_version` on legacy/bad packets).
 const MIN_WIRE_BYTES: usize = 5;
@@ -107,13 +107,15 @@ impl WsHub {
     }
 
     /// Returns `true` if `addr` belongs to a connected WebSocket peer (and queues `bytes` for it).
-    pub fn send(&self, addr: SocketAddr, bytes: &[u8]) -> bool {
+    /// `key` is the packet's latest-wins state stream ([`vicelink_mp_proto::outbox::stream_key`]
+    /// of the plain packet: sealed bytes hide it), `None` for frames that must all arrive.
+    pub fn send(&self, addr: SocketAddr, key: Option<u64>, bytes: &[u8]) -> bool {
         let tx = {
             let map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
             map.get(&addr).cloned()
         };
         if let Some(tx) = tx {
-            let _ = tx.push(stream_key(bytes), WsOut::Binary(bytes.to_vec()));
+            let _ = tx.push(key, WsOut::Binary(bytes.to_vec()));
             true
         } else {
             false
@@ -267,7 +269,7 @@ fn handle_connection(
                 // Binary data frame
                 0x2 => {
                     if fin && !in_frag {
-                        if (MIN_WIRE_BYTES..=MAX_PACKET_SIZE).contains(&payload.len())
+                        if (MIN_WIRE_BYTES..=MAX_DATAGRAM_SIZE).contains(&payload.len())
                             && pkt_tx.send((virtual_addr, payload)).is_err()
                         {
                             break;
@@ -282,14 +284,14 @@ fn handle_connection(
                 }
                 // Continuation frame
                 0x0 => {
-                    if !in_frag || frag_buf.len() + payload.len() > MAX_PACKET_SIZE {
+                    if !in_frag || frag_buf.len() + payload.len() > MAX_DATAGRAM_SIZE {
                         break;
                     }
                     frag_buf.extend_from_slice(&payload);
                     if fin {
                         let full = std::mem::take(&mut frag_buf);
                         in_frag = false;
-                        if (MIN_WIRE_BYTES..=MAX_PACKET_SIZE).contains(&full.len())
+                        if (MIN_WIRE_BYTES..=MAX_DATAGRAM_SIZE).contains(&full.len())
                             && pkt_tx.send((virtual_addr, full)).is_err()
                         {
                             break;
@@ -399,7 +401,7 @@ fn read_client_frame(stream: &mut TcpStream) -> io::Result<Option<(bool, u8, Vec
         }
     };
 
-    let max_len = if opcode >= 0x8 { 125 } else { MAX_PACKET_SIZE };
+    let max_len = if opcode >= 0x8 { 125 } else { MAX_DATAGRAM_SIZE };
     if len > max_len {
         return Err(io::Error::new(ErrorKind::InvalidData, "payload exceeds limit"));
     }

@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 
 use vicelink_mp_proto::{
     Bye, ByeReason, CompactCarState, CompactEntityState, EntityAdmitRequest, EntityStateEntry,
-    EntityStateMsg, EventPayload, Header, Hello, InfoRequest, LEGACY_V2_MAGIC, MAX_PACKET_SIZE,
+    EntityStateMsg, EventPayload, Header, Hello, InfoRequest, LEGACY_V2_MAGIC, MAX_DATAGRAM_SIZE,
     MP_VERSION, PROTO_VERSION, Packet, PacketType, Payload, PlayerState, PlayerStateMsg, Pong,
     RefuseReason, ReliableChannel, ReliableEvent, VehicleClass, VehicleControls,
-    VehicleState, Welcome, caps,
+    VehicleState, Welcome, caps, peek_version,
 };
+use vicelink_mp_proto::secure::{ClientHandshake, ClientStep, Session};
 use vicelink_mp_server::{
     Config, DEFAULT_TIMEOUT_SECS, RosterAssembler, SessionEvent, TunnelStatus, UpnpStatus,
     decode_session_event, start,
@@ -41,10 +42,12 @@ fn alloc_test_port() -> u16 {
     base + offset
 }
 
-/// Tiny protocol v3 UDP test client built directly on `vicelink-mp-proto`.
+/// Tiny protocol v5 UDP test client built directly on `vicelink-mp-proto`: it does the secure
+/// handshake on creation, then seals what it sends and opens what it receives.
 struct TestClient {
     sock: UdpSocket,
     server: SocketAddr,
+    session: Option<Session>,
     started: Instant,
     channel: ReliableChannel,
     pub player_id: u16,
@@ -57,23 +60,31 @@ impl TestClient {
         let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind test client UDP");
         sock.set_read_timeout(Some(Duration::from_millis(50)))
             .unwrap();
-        Self {
+        let mut c = Self {
             sock,
             server: SocketAddr::from((Ipv4Addr::LOCALHOST, server_port)),
+            session: None,
             started: Instant::now(),
             channel: ReliableChannel::new(),
             player_id: 0,
             session_token: 0,
             welcome: None,
-        }
+        };
+        c.session = Some(secure_handshake(&c.sock, c.server));
+        c
     }
 
     fn now_ms(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
     }
 
-    fn send_raw(&self, bytes: &[u8]) {
-        self.sock.send_to(bytes, self.server).expect("udp send_to");
+    /// Sends a plain v5 packet sealed; anything else (other versions) exactly as given.
+    fn send_raw(&mut self, bytes: &[u8]) {
+        let wire = match self.session.as_mut() {
+            Some(s) if peek_version(bytes) == Some(PROTO_VERSION) => s.seal(bytes).expect("seal"),
+            _ => bytes.to_vec(),
+        };
+        self.sock.send_to(&wire, self.server).expect("udp send_to");
     }
 
     fn send_packet(&mut self, payload: Payload) -> u16 {
@@ -85,14 +96,18 @@ impl TestClient {
         seq
     }
 
-    fn recv_one(&self, timeout: Duration) -> Option<Packet> {
+    fn recv_one(&mut self, timeout: Duration) -> Option<Packet> {
         let deadline = Instant::now() + timeout;
-        let mut buf = [0u8; MAX_PACKET_SIZE + 1];
+        let mut buf = [0u8; MAX_DATAGRAM_SIZE + 1];
         while Instant::now() < deadline {
-            if let Ok((n, _)) = self.sock.recv_from(&mut buf)
-                && let Ok(pkt) = Packet::decode(&buf[..n])
-            {
-                return Some(pkt);
+            if let Ok((n, _)) = self.sock.recv_from(&mut buf) {
+                let plain = match self.session.as_mut().map(|s| s.open(&buf[..n])) {
+                    Some(Ok(p)) => p,
+                    _ => buf[..n].to_vec(), // unencrypted refusals
+                };
+                if let Ok(pkt) = Packet::decode(&plain) {
+                    return Some(pkt);
+                }
             }
         }
         None
@@ -105,6 +120,7 @@ impl TestClient {
             player_name: name.into(),
             caps: client_caps,
             password: String::new(),
+            host_key: None,
         }));
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
@@ -179,6 +195,29 @@ impl TestClient {
     }
 }
 
+/// Runs the protocol v5 secure handshake over `sock` (Init, Retry, Init with cookie, Accept).
+fn secure_handshake(sock: &UdpSocket, server: SocketAddr) -> Session {
+    let mut hs = ClientHandshake::new().unwrap();
+    let mut buf = [0u8; MAX_DATAGRAM_SIZE + 1];
+    let deadline = Instant::now() + Duration::from_secs(3);
+    sock.send_to(&hs.init_packet(), server).unwrap();
+    while Instant::now() < deadline {
+        let Ok((n, _)) = sock.recv_from(&mut buf) else {
+            sock.send_to(&hs.init_packet(), server).unwrap();
+            continue;
+        };
+        match hs.on_datagram(&buf[..n]) {
+            ClientStep::Resend => {
+                sock.send_to(&hs.init_packet(), server).unwrap();
+            }
+            ClientStep::Done { session, .. } => return session,
+            ClientStep::Refused(r) => panic!("secure handshake refused: {r}"),
+            ClientStep::Nothing => {}
+        }
+    }
+    panic!("secure handshake timed out");
+}
+
 fn ws_handshake(port: u16) -> TcpStream {
     let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect ws");
     s.set_nodelay(true).unwrap();
@@ -223,6 +262,25 @@ fn ws_send_masked(s: &mut TcpStream, opcode: u8, payload: &[u8]) {
     s.write_all(&masked).unwrap();
 }
 
+/// The protocol v5 secure handshake over a WebSocket (binary frames).
+fn ws_secure_handshake(ws: &mut TcpStream) -> Session {
+    let mut hs = ClientHandshake::new().unwrap();
+    ws_send_masked(ws, 0x2, &hs.init_packet());
+    for _ in 0..8 {
+        let (op, bytes) = ws_recv_frame(ws);
+        if op != 0x2 {
+            continue;
+        }
+        match hs.on_datagram(&bytes) {
+            ClientStep::Resend => ws_send_masked(ws, 0x2, &hs.init_packet()),
+            ClientStep::Done { session, .. } => return session,
+            ClientStep::Refused(r) => panic!("secure handshake refused: {r}"),
+            ClientStep::Nothing => {}
+        }
+    }
+    panic!("no secure handshake over WS");
+}
+
 fn ws_recv_frame(s: &mut TcpStream) -> (u8, Vec<u8>) {
     let mut hdr = [0u8; 2];
     s.read_exact(&mut hdr).unwrap();
@@ -257,7 +315,7 @@ fn handshake_ok_and_version_mismatch_reject() {
     .expect("start server");
 
     // 1. Legacy v2 MYCP datagram -> RefuseReason::VersionMismatch with clear proto message.
-    let raw_peer = TestClient::new(handle.port());
+    let mut raw_peer = TestClient::new(handle.port());
     let mut legacy_v2 = Vec::new();
     legacy_v2.extend_from_slice(&LEGACY_V2_MAGIC);
     legacy_v2.push(2); // v2
@@ -271,7 +329,7 @@ fn handshake_ok_and_version_mismatch_reject() {
         Payload::Refuse(r) => {
             assert_eq!(r.reason, RefuseReason::VersionMismatch);
             assert!(
-                r.display_message().contains("v2") && r.display_message().contains("v4"),
+                r.display_message().contains("v2") && r.display_message().contains("v5"),
                 "unexpected message: {}",
                 r.display_message()
             );
@@ -279,8 +337,42 @@ fn handshake_ok_and_version_mismatch_reject() {
         other => panic!("expected Refuse, got {other:?}"),
     }
 
+    // 1b. A Vice Link older than 0.20.0 (protocol v4) gets a refusal in its own version that
+    //     names the release it needs; an unencrypted v5 Hello is ignored.
+    let old = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    old.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let mut old_hello = Packet::new(
+        1,
+        0,
+        0,
+        0,
+        Payload::Hello(Hello {
+            nonce: 1,
+            mp_version: "0.19.1".into(),
+            player_name: "Old".into(),
+            caps: caps::ALL_V3,
+            password: String::new(),
+            host_key: None,
+        }),
+    )
+    .encode()
+    .unwrap();
+    old.send_to(&old_hello, (Ipv4Addr::LOCALHOST, handle.port())).unwrap();
+    let mut buf = [0u8; MAX_DATAGRAM_SIZE];
+    assert!(old.recv_from(&mut buf).is_err(), "plain v5 Hello must get no answer");
+    old_hello[4] = 4;
+    old.send_to(&old_hello, (Ipv4Addr::LOCALHOST, handle.port())).unwrap();
+    let (n, _) = old.recv_from(&mut buf).expect("v4 refusal");
+    assert_eq!(buf[4], 4, "readable by the old client");
+    buf[4] = PROTO_VERSION;
+    match Packet::decode(&buf[..n]).unwrap().payload {
+        Payload::Refuse(r) => assert!(r.message.contains("0.20.0 or newer"), "{}", r.message),
+        other => panic!("expected Refuse, got {other:?}"),
+    }
+    assert_eq!(handle.roster().len(), 0);
+
     // 2. Wrong VLMP wire version (v9) -> RefuseReason::VersionMismatch.
-    let raw_peer2 = TestClient::new(handle.port());
+    let mut raw_peer2 = TestClient::new(handle.port());
     let mut bad_v9 = Packet::new(
         1,
         0,
@@ -292,6 +384,7 @@ fn handshake_ok_and_version_mismatch_reject() {
             player_name: "Future".into(),
             caps: caps::ALL_V3,
             password: String::new(),
+            host_key: None,
         }),
     )
     .encode()
@@ -317,6 +410,7 @@ fn handshake_ok_and_version_mismatch_reject() {
         player_name: "WrongVer".into(),
         caps: caps::ALL_V3,
         password: String::new(),
+        host_key: None,
     }));
     let refuse_mp = bad_ver
         .recv_one(Duration::from_secs(1))
@@ -334,6 +428,7 @@ fn handshake_ok_and_version_mismatch_reject() {
         player_name: "NoCaps".into(),
         caps: 0,
         password: String::new(),
+        host_key: None,
     }));
     let refuse_caps = bad_caps
         .recv_one(Duration::from_secs(1))
@@ -372,6 +467,7 @@ fn handshake_ok_and_version_mismatch_reject() {
         player_name: "Third".into(),
         caps: caps::ALL_V3,
         password: String::new(),
+        host_key: None,
     }));
     let full = c3.recv_one(Duration::from_secs(1)).expect("refuse full");
     assert!(matches!(
@@ -728,7 +824,7 @@ fn unconnected_info_query_returns_accurate_metadata() {
         .encode()
         .unwrap();
     query_sock.send_to(&req1, srv_addr).unwrap();
-    let mut buf = [0u8; MAX_PACKET_SIZE];
+    let mut buf = [0u8; MAX_DATAGRAM_SIZE];
     let (n, _) = query_sock.recv_from(&mut buf).unwrap();
     let pkt1 = Packet::decode(&buf[..n]).unwrap();
     assert_eq!(pkt1.header.version, PROTO_VERSION);
@@ -976,10 +1072,10 @@ fn wss_bridge_connects_ws_and_udp_clients_in_same_session() {
         assert!(out.contains("Vice Link"), "{out}");
     }
 
-    // 2. Oversized WS binary frame (> MAX_PACKET_SIZE) disconnects safely without crashing server.
+    // 2. Oversized WS binary frame (> MAX_DATAGRAM_SIZE) disconnects safely without crashing server.
     {
         let mut bad = ws_handshake(ws_port);
-        let big = vec![0xABu8; MAX_PACKET_SIZE + 64];
+        let big = vec![0xABu8; MAX_DATAGRAM_SIZE + 64];
         ws_send_masked(&mut bad, 0x2, &big);
         let mut probe = [0u8; 16];
         let _ = bad.read(&mut probe);
@@ -990,6 +1086,7 @@ fn wss_bridge_connects_ws_and_udp_clients_in_same_session() {
     let w_udp = udp_client.join(101, "HostUDP", caps::ALL_V3);
 
     let mut ws = ws_handshake(ws_port);
+    let mut ws_session = ws_secure_handshake(&mut ws);
     let ws_hello = Packet::new(
         1,
         0,
@@ -1001,17 +1098,19 @@ fn wss_bridge_connects_ws_and_udp_clients_in_same_session() {
             player_name: "FriendWS".into(),
             caps: caps::ALL_V3,
             password: String::new(),
+            host_key: None,
         }),
     )
     .encode()
     .unwrap();
-    ws_send_masked(&mut ws, 0x2, &ws_hello);
+    ws_send_masked(&mut ws, 0x2, &ws_session.seal(&ws_hello).unwrap());
 
     let mut w_ws: Option<Welcome> = None;
     for _ in 0..8 {
         let (op, bytes) = ws_recv_frame(&mut ws);
         if op == 0x2
-            && let Ok(pkt) = Packet::decode(&bytes)
+            && let Ok(plain) = ws_session.open(&bytes)
+            && let Ok(pkt) = Packet::decode(&plain)
             && let Payload::Welcome(w) = pkt.payload
         {
             w_ws = Some(w);
@@ -1032,7 +1131,7 @@ fn wss_bridge_connects_ws_and_udp_clients_in_same_session() {
     }
     .encode()
     .unwrap();
-    ws_send_masked(&mut ws, 0x2, &ws_state);
+    ws_send_masked(&mut ws, 0x2, &ws_session.seal(&ws_state).unwrap());
 
     let mut udp_saw_ws = false;
     let d1 = Instant::now() + Duration::from_secs(2);
@@ -1066,7 +1165,8 @@ fn wss_bridge_connects_ws_and_udp_clients_in_same_session() {
     while Instant::now() < d2 && !ws_saw_udp {
         let (op, bytes) = ws_recv_frame(&mut ws);
         if op == 0x2
-            && let Ok(pkt) = Packet::decode(&bytes)
+            && let Ok(plain) = ws_session.open(&bytes)
+            && let Ok(pkt) = Packet::decode(&plain)
             && let Payload::PlayerState(msg) = pkt.payload
             && msg.player_id == w_udp.player_id
         {

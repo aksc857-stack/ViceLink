@@ -3,17 +3,21 @@
 //!
 //! Per `docs/research/mp2/s5-perf.md` §4:
 //! - Owns the UDP socket or WinHTTP WebSocket (`WsClient`) exclusively on the `mp-net` thread.
-//! - Performs DNS resolution, `HELLO`/`WELCOME`/`REFUSE` handshake, `ReliableChannel` ack/resend/
+//! - Performs DNS resolution, the secure handshake (protocol v5: every packet after it is sealed,
+//!   see [`vicelink_mp_proto::secure`]; the server's key is checked against [`known_servers`]),
+//!   `HELLO`/`WELCOME`/`REFUSE` handshake, `ReliableChannel` ack/resend/
 //!   reordering, NTP-style `PING`/`PONG` RTT measurement, roster reassembly, and packet encode/
 //!   decode completely off the game and UI threads.
 //! - Exchanges decoded messages with the game thread exclusively via bounded non-blocking queues
 //!   (`BoundedRingQueue`) with drop-oldest backpressure on state streams.
 
+pub mod known_servers;
 pub mod queue;
 pub mod ws_client;
 
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
@@ -22,10 +26,12 @@ use std::time::{Duration, Instant};
 
 use vicelink_mp_proto::{
     Bye, ByeReason, DecodeError, EntityAdmitRequest, EntityAdmitted, EntityDespawn,
-    EntityListDigest, EntityOwnerChange, EntityStateMsg, EventPayload, Hello, MAX_PACKET_SIZE,
+    EntityListDigest, EntityOwnerChange, EntityStateMsg, EventPayload, Hello, MAX_DATAGRAM_SIZE,
     MP_VERSION, Packet, Payload, Ping, PlayerPoseMsg, PlayerState, PlayerStateMsg, Pong,
     ReliableChannel, ReliableEvent, VehicleState, caps, version_mismatch_message,
 };
+use vicelink_mp_proto::outbox::stream_key;
+use vicelink_mp_proto::secure::{ClientHandshake, ClientStep, SECURE_SINCE, SecureError, Session};
 use vicelink_mp_server::{RosterAssembler, SessionEvent, decode_session_event};
 
 use crate::logger::LogHandle;
@@ -438,6 +444,11 @@ pub struct NetConfig {
     /// Server password sent in `HELLO` (empty = none).
     pub password: String,
     pub queues: Option<Arc<NetQueues>>,
+    /// Server keys remembered on first visit ([`known_servers`]); `None` = do not remember.
+    pub known_servers: Option<PathBuf>,
+    /// In-game host joining its own server: the key that server was started with
+    /// ([`crate::host::HostManager::host_key`]); sent only inside the encrypted HELLO.
+    pub host_key: Option<[u8; 32]>,
 }
 
 impl Default for NetConfig {
@@ -450,6 +461,8 @@ impl Default for NetConfig {
             mp_version: MP_VERSION.to_owned(),
             password: String::new(),
             queues: None,
+            known_servers: None,
+            host_key: None,
         }
     }
 }
@@ -580,7 +593,7 @@ impl Drop for NetClient {
 // Transport abstraction owned strictly by `mp-net`
 // ---------------------------------------------------------------------------
 
-enum Transport {
+enum Wire {
     Udp {
         sock: UdpSocket,
         remote: SocketAddr,
@@ -590,6 +603,14 @@ enum Transport {
         rx: Receiver<WsEvent>,
         ready: bool,
     },
+}
+
+/// The wire plus the secure session (protocol v5): game packets leave only sealed.
+struct Transport {
+    wire: Wire,
+    secure: Option<Session>,
+    /// The session sent [`vicelink_mp_proto::secure::MAX_MESSAGES_PER_KEY`] packets.
+    keys_used_up: bool,
 }
 
 impl Transport {
@@ -605,7 +626,7 @@ impl Transport {
                     .map_err(|e| format!("UDP socket bind failed: {e}"))?;
                 sock.set_nonblocking(true)
                     .map_err(|e| format!("UDP non-blocking setup failed: {e}"))?;
-                Ok(Self::Udp { sock, remote })
+                Ok(Self { wire: Wire::Udp { sock, remote }, secure: None, keys_used_up: false })
             }
             JoinTarget::Ws(ws_url) => {
                 let timeout_ms = cfg
@@ -616,30 +637,39 @@ impl Transport {
                 let (client, rx) = WsClient::connect(ws_url.clone(), timeout_ms, move || {
                     q_wake.wake_net();
                 })?;
-                Ok(Self::Ws {
-                    client,
-                    rx,
-                    ready: false,
-                })
+                Ok(Self { wire: Wire::Ws { client, rx, ready: false }, secure: None, keys_used_up: false })
             }
         }
     }
 
     fn is_ready(&self) -> bool {
-        match self {
-            Self::Udp { .. } => true,
-            Self::Ws { ready, .. } => *ready,
+        match &self.wire {
+            Wire::Udp { .. } => true,
+            Wire::Ws { ready, .. } => *ready,
         }
     }
 
     fn is_udp(&self) -> bool {
-        matches!(self, Self::Udp { .. })
+        matches!(self.wire, Wire::Udp { .. })
     }
 
-    fn send(&self, bytes: &[u8], queues: &NetQueues) -> bool {
-        let ok = match self {
-            Self::Udp { sock, remote } => sock.send_to(bytes, remote).is_ok(),
-            Self::Ws { client, ready, .. } => *ready && client.try_send(bytes),
+    /// Seals an encoded plain packet and sends it; nothing leaves before the secure handshake.
+    fn send(&mut self, bytes: &[u8], queues: &NetQueues) -> bool {
+        let Some(session) = self.secure.as_mut() else { return false };
+        match session.seal(bytes) {
+            Ok(sealed) => self.send_wire(stream_key(bytes), &sealed, queues),
+            Err(e) => {
+                self.keys_used_up |= e == SecureError::KeysUsedUp;
+                false
+            }
+        }
+    }
+
+    /// Sends bytes exactly as given (handshake packets, or already sealed).
+    fn send_wire(&self, key: Option<u64>, bytes: &[u8], queues: &NetQueues) -> bool {
+        let ok = match &self.wire {
+            Wire::Udp { sock, remote } => sock.send_to(bytes, remote).is_ok(),
+            Wire::Ws { client, ready, .. } => *ready && client.try_send(key, bytes),
         };
         if ok {
             queues.record_tx(bytes.len());
@@ -648,13 +678,19 @@ impl Transport {
     }
 
     fn shutdown(self) {
-        if let Self::Ws { client, .. } = self {
+        if let Wire::Ws { client, .. } = self.wire {
             client.shutdown(true);
         }
     }
 }
 
 enum Phase {
+    /// Secure handshake (protocol v5) before anything else is sent.
+    Securing {
+        started: Instant,
+        next_init: Instant,
+        hs: ClientHandshake,
+    },
     Connecting {
         started: Instant,
         next_hello: Instant,
@@ -717,20 +753,27 @@ fn run_net_thread(
     let mut next_ping_nonce = 1u32;
 
     let now = Instant::now();
-    let mut phase = Phase::Connecting {
-        started: now,
-        next_hello: now,
-        nonce: next_nonce(),
+    let mut phase = match ClientHandshake::new() {
+        Ok(hs) => Phase::Securing { started: now, next_init: now, hs },
+        Err(e) => {
+            let reason = format!("Could not start a secure connection: {e}.");
+            if let Some(ref log) = logger {
+                log.warn(format!("mp-net {reason}"));
+            }
+            let _ = queues.inbound_events.try_push(NetEvent::Disconnected(reason));
+            transport.shutdown();
+            return;
+        }
     };
     let mut next_maint = now + MAINTENANCE_INTERVAL;
 
-    let mut udp_buf = [0u8; MAX_PACKET_SIZE + 1];
+    let mut udp_buf = [0u8; MAX_DATAGRAM_SIZE + 1];
     let mut out_ev_scratch: Vec<OutboundEvent> = Vec::with_capacity(32);
     let mut out_st_scratch: Vec<OutboundState> = Vec::with_capacity(32);
 
     let now_ms_of = |t: Instant| t.saturating_duration_since(epoch).as_millis() as u64;
 
-    let send_packet = |transport: &Transport,
+    let send_packet = |transport: &mut Transport,
                        reliable: &mut ReliableChannel,
                        payload: Payload,
                        now: Instant,
@@ -800,7 +843,7 @@ fn run_net_thread(
                             ref mut last_tx, ..
                         } = phase
                             && send_packet(
-                                &transport,
+                                &mut transport,
                                 &mut reliable,
                                 Payload::EntityAdmitRequest(req),
                                 now,
@@ -815,7 +858,7 @@ fn run_net_thread(
                         if let Phase::Connected {
                             ref mut last_tx, ..
                         } = phase
-                            && send_packet(&transport, &mut reliable, Payload::EntityDespawn(d), now, &queues)
+                            && send_packet(&mut transport, &mut reliable, Payload::EntityDespawn(d), now, &queues)
                                 .is_some()
                         {
                             *last_tx = now;
@@ -833,7 +876,7 @@ fn run_net_thread(
                 });
                 let repeats = if transport.is_udp() { 2 } else { 1 };
                 for _ in 0..repeats {
-                    let _ = send_packet(&transport, &mut reliable, bye.clone(), now, &queues);
+                    let _ = send_packet(&mut transport, &mut reliable, bye.clone(), now, &queues);
                 }
             }
             if let Some(ref log) = logger {
@@ -866,7 +909,7 @@ fn run_net_thread(
                         OutboundState::PlayerState(state) => {
                             let payload =
                                 Payload::PlayerState(PlayerStateMsg { player_id, state });
-                            if send_packet(&transport, &mut reliable, payload, now, &queues)
+                            if send_packet(&mut transport, &mut reliable, payload, now, &queues)
                                 .is_some()
                             {
                                 *last_tx = now;
@@ -879,7 +922,7 @@ fn run_net_thread(
                             }
                             pose.player_id = player_id;
                             if let Some(sent_bytes) = send_packet(
-                                &transport,
+                                &mut transport,
                                 &mut reliable,
                                 Payload::PlayerPose(pose),
                                 now,
@@ -892,7 +935,7 @@ fn run_net_thread(
                         OutboundState::VehicleState(mut vstate) => {
                             vstate.owner_id = player_id;
                             if send_packet(
-                                &transport,
+                                &mut transport,
                                 &mut reliable,
                                 Payload::VehicleState(vstate),
                                 now,
@@ -905,7 +948,7 @@ fn run_net_thread(
                         }
                         OutboundState::EntityState(msg) => {
                             if send_packet(
-                                &transport,
+                                &mut transport,
                                 &mut reliable,
                                 Payload::EntityState(msg),
                                 now,
@@ -923,11 +966,44 @@ fn run_net_thread(
             if (negotiated_caps & caps::VOICE) != 0 {
                 while let Some(v) = crate::voice::take_outgoing() {
                     did_work = true;
-                    if send_packet(&transport, &mut reliable, Payload::Voice(v), now, &queues).is_some() {
+                    if send_packet(&mut transport, &mut reliable, Payload::Voice(v), now, &queues).is_some() {
                         *last_tx = now;
                     }
                 }
             }
+        }
+
+        // 3a. Secure handshake (protocol v5) before HELLO: Init until the server answers.
+        if let Phase::Securing {
+            started,
+            ref mut next_init,
+            ref hs,
+        } = phase
+        {
+            if now.saturating_duration_since(started) >= cfg.connect_timeout {
+                let secs = cfg.connect_timeout.as_secs().max(1);
+                let reason = match hs.forged_replies() {
+                    0 => format!(
+                        "Secure connection timed out (no answer after {secs} s). The server may be offline, \
+                         blocked by a firewall, or run a Vice Link older than {SECURE_SINCE}."
+                    ),
+                    n => format!(
+                        "Could not connect securely: {n} answer(s) claiming to be the server failed verification. \
+                         Someone may be tampering with the connection."
+                    ),
+                };
+                disconnect_and_exit(reason, true);
+                break;
+            }
+            if transport.is_ready() && now >= *next_init {
+                did_work = true;
+                transport.send_wire(None, &hs.init_packet(), &queues);
+                *next_init = now + HELLO_RESEND_INTERVAL;
+            }
+        }
+        if transport.keys_used_up {
+            disconnect_and_exit("The secure session used up its keys. Join again.".into(), true);
+            break;
         }
 
         // 3. Handshake HELLO transmissions while Connecting.
@@ -953,8 +1029,9 @@ fn run_net_thread(
                     player_name: player_name.clone(),
                     caps: cfg.caps,
                     password: cfg.password.clone(),
+                    host_key: cfg.host_key,
                 });
-                let _ = send_packet(&transport, &mut reliable, hello, now, &queues);
+                let _ = send_packet(&mut transport, &mut reliable, hello, now, &queues);
                 *next_hello = now + HELLO_RESEND_INTERVAL;
             }
         }
@@ -963,11 +1040,11 @@ fn run_net_thread(
         let mut terminal_disconnect: Option<String> = None;
 
         for _ in 0..128 {
-            let maybe_datagram: Option<(Instant, Vec<u8>)> = match &mut transport {
-                Transport::Udp { sock, remote } => match sock.recv_from(&mut udp_buf) {
+            let maybe_datagram: Option<(Instant, Vec<u8>)> = match &mut transport.wire {
+                Wire::Udp { sock, remote } => match sock.recv_from(&mut udp_buf) {
                     Ok((n, src)) => {
                         // Accept only packets from the server endpoint (allow unspecified/loopback match).
-                        if src == *remote && n <= MAX_PACKET_SIZE {
+                        if src == *remote && n <= MAX_DATAGRAM_SIZE {
                             Some((Instant::now(), udp_buf[..n].to_vec()))
                         } else {
                             continue;
@@ -980,16 +1057,16 @@ fn run_net_thread(
                     }
                     Err(_) => None,
                 },
-                Transport::Ws { rx, ready, .. } => match rx.try_recv() {
+                Wire::Ws { rx, ready, .. } => match rx.try_recv() {
                     Ok(WsEvent::Connected) => {
                         *ready = true;
                         did_work = true;
-                        if let Phase::Connecting {
-                            ref mut next_hello, ..
+                        if let Phase::Securing {
+                            ref mut next_init, ..
                         } = phase
                         {
-                            // Trigger immediate HELLO right after HTTP 101 upgrade.
-                            *next_hello = Instant::now();
+                            // Start the secure handshake right after the HTTP 101 upgrade.
+                            *next_init = Instant::now();
                         }
                         continue;
                     }
@@ -1011,6 +1088,45 @@ fn run_net_thread(
             };
             did_work = true;
             queues.record_rx(raw.len());
+
+            // Protocol v5: only sealed packets of our session are read; before the session exists
+            // only the secure handshake listens.
+            let raw = match transport.secure.as_mut() {
+                Some(session) => match session.open(&raw) {
+                    Ok(plain) => plain,
+                    Err(_) => continue,
+                },
+                None => {
+                    if let Phase::Securing { started, ref mut hs, .. } = phase {
+                        match hs.on_datagram(&raw) {
+                            ClientStep::Nothing => {}
+                            ClientStep::Resend => {
+                                transport.send_wire(None, &hs.init_packet(), &queues);
+                            }
+                            ClientStep::Refused(reason) => {
+                                terminal_disconnect = Some(reason);
+                                break;
+                            }
+                            ClientStep::Done { session, server_key } => {
+                                match known_servers::check(cfg.known_servers.as_deref(), &target, &server_key) {
+                                    Ok(note) => {
+                                        if let (Some(log), Some(note)) = (logger.as_ref(), note) {
+                                            log.info(format!("mp-net {}", crate::logger::mask_ips(&note)));
+                                        }
+                                        transport.secure = Some(session);
+                                        phase = Phase::Connecting { started, next_hello: Instant::now(), nonce: next_nonce() };
+                                    }
+                                    Err(reason) => {
+                                        terminal_disconnect = Some(reason);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+            };
 
             let pkt = match Packet::decode(&raw) {
                 Ok(p) => p,
@@ -1050,7 +1166,7 @@ fn run_net_thread(
                             client_time_ms: rx_ms as u32,
                             nonce: pnonce,
                         });
-                        let _ = send_packet(&transport, &mut reliable, ping_pkt, rx_time, &queues);
+                        let _ = send_packet(&mut transport, &mut reliable, ping_pkt, rx_time, &queues);
 
                         phase = Phase::Connected {
                             player_id: pid,
@@ -1091,7 +1207,7 @@ fn run_net_thread(
                             server_tx_ms: ts,
                             nonce: ping.nonce,
                         });
-                        if send_packet(&transport, &mut reliable, pong, rx_time, &queues).is_some()
+                        if send_packet(&mut transport, &mut reliable, pong, rx_time, &queues).is_some()
                         {
                             *last_tx = rx_time;
                         }
@@ -1364,7 +1480,7 @@ fn run_net_thread(
                         client_time_ms: ms as u32,
                         nonce: pnonce,
                     });
-                    if send_packet(&transport, &mut reliable, ping, now_after, &queues).is_some() {
+                    if send_packet(&mut transport, &mut reliable, ping, now_after, &queues).is_some() {
                         *last_tx = now_after;
                         *pending_ping = Some((pnonce, now_after));
                     }

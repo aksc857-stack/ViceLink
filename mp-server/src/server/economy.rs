@@ -690,7 +690,7 @@ mod tests {
         fn two_players(ben_caps: u32, t0: Instant) -> (Server, u16, u16) {
             let mut srv = Server::new(Config::default(), t0);
             for (n, name, c) in [(1u8, "Ana", caps::ALL_V3), (2, "Ben", ben_caps)] {
-                let h = Hello { nonce: u32::from(n), mp_version: MP_VERSION.into(), player_name: name.into(), caps: c, password: String::new() };
+                let h = Hello { nonce: u32::from(n), mp_version: MP_VERSION.into(), player_name: name.into(), caps: c, password: String::new(), host_key: None };
                 let _ = srv.on_datagram(addr(n), &Packet::new(1, 0, 0, 10, Payload::Hello(h)).encode().unwrap(), t0);
             }
             let ids: Vec<u16> = srv.clients.iter().map(|c| c.id).collect();

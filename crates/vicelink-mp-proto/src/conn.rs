@@ -21,6 +21,10 @@ pub struct Hello {
     /// Server password, at most [`MAX_PASSWORD_BYTES`] bytes. Empty = none, and then it is not
     /// written at all, so the packet stays byte-identical for servers older than 0.2.0.
     pub password: String,
+    /// In-game host only (0.20.0): the random key its own in-process server was started with,
+    /// proving "I am the host" (owner powers). Travels only inside the encrypted channel; never
+    /// set when joining anyone else's server.
+    pub host_key: Option<[u8; 32]>,
 }
 
 /// Largest [`Hello::password`] in bytes.
@@ -32,8 +36,11 @@ impl Hello {
         w.str_u8(&self.mp_version, MAX_VERSION_BYTES)?;
         w.str_u8(&self.player_name, MAX_NAME_BYTES)?;
         w.u32(self.caps);
-        if !self.password.is_empty() {
+        if !self.password.is_empty() || self.host_key.is_some() {
             w.str_u8(&self.password, MAX_PASSWORD_BYTES)?;
+        }
+        if let Some(k) = &self.host_key {
+            w.bytes(k);
         }
         Ok(())
     }
@@ -44,7 +51,8 @@ impl Hello {
         let player_name = r.str_u8(MAX_NAME_BYTES)?;
         let caps = r.u32()?;
         let password = if r.remaining() > 0 { r.str_u8(MAX_PASSWORD_BYTES)? } else { String::new() };
-        Ok(Self { nonce, mp_version, player_name, caps, password })
+        let host_key = if r.remaining() > 0 { Some(r.take::<32>()?) } else { None };
+        Ok(Self { nonce, mp_version, player_name, caps, password, host_key })
     }
 }
 

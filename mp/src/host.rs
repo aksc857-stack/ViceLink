@@ -562,6 +562,9 @@ pub struct HostManager {
     use_tunnel: bool,
     lan_display: String,
     heartbeat: Option<HeartbeatWorker>,
+    /// Random per start, known only to this process: proves to our own server that our client
+    /// is the host (owner powers), whatever address or name others use.
+    host_key: Option<[u8; 32]>,
 }
 
 impl HostManager {
@@ -571,7 +574,13 @@ impl HostManager {
             use_tunnel: false,
             lan_display: String::new(),
             heartbeat: None,
+            host_key: None,
         }
+    }
+
+    /// The key our own client sends to be recognised as host; `None` when not hosting.
+    pub fn host_key(&self) -> Option<[u8; 32]> {
+        self.handle.as_ref().and(self.host_key)
     }
 
     /// Returns `true` if an in-process `mp-server` is currently running.
@@ -606,7 +615,11 @@ impl HostManager {
             None => ServerLogger::new(),
         };
 
+        let host_key = vicelink_mp_proto::secure::random_array::<32>()
+            .map_err(|e| format!("Could not host: no randomness for the host key ({e})"))?;
+        self.host_key = Some(host_key);
         let server_cfg = ServerConfig {
+            host_key: Some(vicelink_mp_server::HostKey(host_key)),
             name: format!("{}'s game", config.player_name),
             host_name: Some(config.player_name.clone()),
             port: config.server_port,

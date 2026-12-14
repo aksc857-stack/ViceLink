@@ -811,7 +811,7 @@ impl PoseSender {
             clothing_parts: Vec::new(),
         };
 
-        // Defensive MTU check (Part0BoneSet cap guarantees <= 1192 B, well inside 1200 B).
+        // Defensive MTU check (Part0BoneSet cap guarantees <= 1174 B, inside MAX_PACKET_SIZE 1175 B).
         while msg.wire_packet_size() > MAX_PACKET_SIZE && !msg.bones.is_empty() {
             msg.bones.pop();
         }

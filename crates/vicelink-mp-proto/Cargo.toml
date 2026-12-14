@@ -4,6 +4,19 @@ version = "0.19.1"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
-description = "Wire protocol v3 shared by GotTwoApples MP (game DLL, server, and list service)."
+description = "Wire protocol v5 shared by Vice Link MP (game DLL, server, and list service)."
 
+# Transport encryption (`secure`, protocol v5): only widely used, audited RustCrypto / dalek
+# crates, the same versions and features as `vicelink-report`, default features off where they
+# pull more than needed.
 [dependencies]
+# Key agreement: the client's one-time key with the server's one-time and long-term keys.
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
+# Per-packet authenticated encryption.
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+# Session keys from the shared secrets (HKDF-SHA256) and the stateless handshake cookie (HMAC).
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = { version = "0.10", default-features = false }
+# OS randomness for one-time keys.
+getrandom = "0.4"

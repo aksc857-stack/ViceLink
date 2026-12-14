@@ -9,11 +9,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use vicelink_mp_proto::outbox::{PopError, SharedOutbox, stream_key};
+use vicelink_mp_proto::outbox::{PopError, SharedOutbox};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use vicelink_mp_proto::{HEADER_SIZE, MAX_PACKET_SIZE};
+use vicelink_mp_proto::{HEADER_SIZE, MAX_DATAGRAM_SIZE};
 
 /// Minimum bytes accepted in a binary WS frame (5 bytes suffices for `peek_version` on legacy v2).
 const MIN_WS_WIRE_BYTES: usize = 5;
@@ -202,12 +202,13 @@ impl WsClient {
     }
 
     /// Non-blocking packet send; returns `true` if queued for transmission. A state replaces
-    /// the queued older one of the same stream.
-    pub fn try_send(&self, bytes: &[u8]) -> bool {
+    /// the queued older one of the same stream: `key` is that stream
+    /// ([`vicelink_mp_proto::outbox::stream_key`] of the plain packet, which sealing hides).
+    pub fn try_send(&self, key: Option<u64>, bytes: &[u8]) -> bool {
         if self.stop.load(Ordering::Relaxed) {
             return false;
         }
-        self.tx.push(stream_key(bytes), bytes.to_vec())
+        self.tx.push(key, bytes.to_vec())
     }
 
     /// Requests immediate shutdown without blocking (safe under loader lock).
@@ -478,8 +479,8 @@ fn winhttp_worker(
             .ok();
 
         // RX loop on this thread.
-        let mut chunk = vec![0u8; MAX_PACKET_SIZE + 64];
-        let mut assembled: Vec<u8> = Vec::with_capacity(MAX_PACKET_SIZE);
+        let mut chunk = vec![0u8; MAX_DATAGRAM_SIZE + 64];
+        let mut assembled: Vec<u8> = Vec::with_capacity(MAX_DATAGRAM_SIZE);
         let mut oversized = false;
         let mut close_reason = format!("Lost connection to {}", target.display);
 
@@ -501,7 +502,7 @@ fn winhttp_worker(
             }
             let n = bytes_read as usize;
             if buf_type == WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE {
-                if assembled.len() + n <= MAX_PACKET_SIZE {
+                if assembled.len() + n <= MAX_DATAGRAM_SIZE {
                     assembled.extend_from_slice(&chunk[..n]);
                 } else {
                     oversized = true;
@@ -509,7 +510,7 @@ fn winhttp_worker(
             } else if buf_type == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE {
                 let min_len = MIN_WS_WIRE_BYTES.min(HEADER_SIZE);
                 if !oversized && assembled.is_empty() {
-                    if (min_len..=MAX_PACKET_SIZE).contains(&n) {
+                    if (min_len..=MAX_DATAGRAM_SIZE).contains(&n) {
                         match rx_send.try_send(WsEvent::Datagram {
                             received_at: Instant::now(),
                             bytes: chunk[..n].to_vec(),
@@ -520,10 +521,10 @@ fn winhttp_worker(
                         }
                     }
                 } else {
-                    if !oversized && assembled.len() + n <= MAX_PACKET_SIZE {
+                    if !oversized && assembled.len() + n <= MAX_DATAGRAM_SIZE {
                         assembled.extend_from_slice(&chunk[..n]);
                         let pkt = std::mem::take(&mut assembled);
-                        if (min_len..=MAX_PACKET_SIZE).contains(&pkt.len()) {
+                        if (min_len..=MAX_DATAGRAM_SIZE).contains(&pkt.len()) {
                             match rx_send.try_send(WsEvent::Datagram {
                                 received_at: Instant::now(),
                                 bytes: pkt,

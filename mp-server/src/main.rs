@@ -168,6 +168,10 @@ fn main() {
         }
     });
     let log = cfg.logger.clone();
+    // 0.20.0 encryption: `server.key` lives in this folder even when there is no server.ini yet.
+    if cfg.data_dir.is_none() {
+        cfg.data_dir = Some(data_dir.clone());
+    }
 
     if cfg.accounts_url.is_empty()
         && let Some(url) = master_url.as_deref().filter(|u| u.trim().starts_with("https://"))
@@ -201,6 +205,8 @@ fn main() {
         .into_iter()
         .flatten()
         .collect();
+    // 0.20.0 encryption: back up the server key with the other saved files.
+    let saved_files = [saved_files, vec![data_dir.join(vicelink_mp_server::server_key::KEY_FILE_NAME)]].concat();
     let listing = match (cfg.public, master_url.as_deref()) {
         (true, Some(url)) => {
             let master = parse_master_url(url).unwrap_or_else(|e| {
