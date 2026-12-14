@@ -1460,6 +1460,7 @@ mod tests {
     #[test]
     fn skeleton_cache_key_ignores_buf_and_slot_fluctuations_and_refreshes_clothing_cheaply() {
         use crate::mem::VehGuard;
+        let _veh_lock = crate::mem::veh_test_lock();
         let _veh = VehGuard::install().expect("install VEH");
 
         // Build a synthetic crSkeleton + part0 + two buffers + sub-skeleton parents.
@@ -1566,6 +1567,7 @@ mod tests {
     #[test]
     fn ped_skeleton_set_deduplicates_and_resolve_skin_upload_slot_handles_fallback() {
         use crate::mem::VehGuard;
+        let _veh_lock = crate::mem::veh_test_lock();
         let _veh = VehGuard::install().expect("install VEH");
 
         // Validate small clothing-part skeleton (4 bones < 16 still passes `is_valid_skeleton_ptr`).

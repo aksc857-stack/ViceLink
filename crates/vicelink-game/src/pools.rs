@@ -853,6 +853,7 @@ mod tests {
 
     #[test]
     fn incremental_scanner_spawn_update_recycle_despawn() {
+        let _veh_lock = crate::mem::veh_test_lock();
         let _veh = VehGuard::install().expect("install VEH");
 
         let mut model_info = [0u8; 0x80];
@@ -953,6 +954,7 @@ mod tests {
 
     #[test]
     fn world_pools_refresh_and_reload_on_pointer_change() {
+        let _veh_lock = crate::mem::veh_test_lock();
         let _veh = VehGuard::install().expect("install VEH");
 
         let mut fake_image = vec![0u8; 0x200];

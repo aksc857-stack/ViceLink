@@ -1659,6 +1659,7 @@ mod tests {
 
     #[test]
     fn density_setters_write_expected_globals_and_clamp() {
+        let _veh_lock = crate::mem::veh_test_lock();
         let _veh = VehGuard::install().expect("install VEH");
         let gt = unsafe { GameThread::assert_current_thread() };
 
@@ -1712,6 +1713,7 @@ mod tests {
 
     #[test]
     fn clear_skips_local_ped_local_vehicle_occupants_excluded_dead_tool_and_out_of_range() {
+        let _veh_lock = crate::mem::veh_test_lock();
         let _veh = VehGuard::install().expect("install VEH");
         let gt = unsafe { GameThread::assert_current_thread() };
         let _serial = reset_test_stubs();
@@ -1872,6 +1874,7 @@ mod tests {
 
     #[test]
     fn incremental_cursor_walks_bounded_slice_and_respects_ped_delete_record_guard() {
+        let _veh_lock = crate::mem::veh_test_lock();
         let _veh = VehGuard::install().expect("install VEH");
         let gt = unsafe { GameThread::assert_current_thread() };
         let _serial = reset_test_stubs();
