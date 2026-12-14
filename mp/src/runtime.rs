@@ -229,7 +229,7 @@ fn init_main() {
     }
     crate::logger::install_panic_hook(logger.clone());
     if crate::crash_log::install(&paths.log_path) {
-        logger.info("[crash] crash logger on (last exception handler; one access violation, our last deletes, a stack)".to_string());
+        logger.info("[crash-log] on (writes only for an unhandled exception, or a recent fault at exit marked as maybe handled)".to_string());
     }
     logger.important(format!(
         "Vice Link {MP_VERSION} (proto v{PROTO_VERSION}) starting"

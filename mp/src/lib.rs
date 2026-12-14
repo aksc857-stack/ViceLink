@@ -91,6 +91,8 @@ pub extern "system" fn DllMain(hinst: *mut c_void, reason: u32, reserved: *mut c
             if !reserved.is_null() {
                 // Process terminating: mark fast exit so HookHub drops skip in_flight spins.
                 vicelink_hookhub::unregister_fast_on_process_exit();
+                // A recent fault the unhandled-exception filter did not report (may have been handled).
+                crash_log::on_process_exit();
             } else {
                 // Dynamic FreeLibrary unload: cleanly unregister everything (loader-lock safe).
                 runtime::shutdown_from_dll_detach();
