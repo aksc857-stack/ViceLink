@@ -4,6 +4,52 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.20.0 (Vice Link, pre-release for testing) — server owners, safety and crash fixes
+
+A test version: please play it and send your logs (`/sendlogs`) before the official release. Everyone in a session needs 0.20.0 (the connection is now encrypted; older versions are told to update).
+
+### Crash fixes
+- **A refused car or person model no longer closes the game.** The game's own model request stops the game for good when its queue is full; Vice Link now asks the same way without that stop, and tries again later. *Thanks to csorby.*
+- **Two host crashes in Co-op are fixed:** reading a person or a car the game was in the middle of removing. Vice Link now checks the game's own records first and skips anything being removed. *Thanks to ydior1337.*
+- **Anything that waits or retries now has a limit** and gives up with the reason in the log, instead of trying forever or freezing.
+- **The crash log is written only for a real crash**, not for errors the game handles itself.
+
+### Fixes from testers' logs
+- People around a Co-op area owner no longer vanish and come back each time the owner opens the pause menu. *Thanks to ydior1337.*
+- Kill-feed weapon icons now show under VODKA. *Thanks to ydior1337.*
+
+### Safety
+- **The connection is encrypted** (X25519 + ChaCha20-Poly1305): nobody on the way can read or change passwords, chat or game traffic. Movement keeps its full detail.
+- **Your game remembers each server's key** and refuses a server whose key changed (a fake server). Servers in the list publish their key, so this works on the first visit too.
+- **The in-game host is known by a secret key**, never by name: a player with the same name cannot act as the owner.
+- **Your saved sign-in (`account.dat`) is protected by Windows** for your user account.
+- **Logs never hold IP addresses or your Windows user name.**
+
+### For server owners
+- **Roles:** Owner, Admin, Moderator, Helper, with permissions the owner can change (`staff.txt`). Bans with a length, a reason and undo; `/report` to staff; an audit log of every staff action.
+- **Owner controls:** `restart`, `shutdown`, `cancel`, `status`, and `mods on|off <name>`, from the server console or in game. The server saves everything and makes a backup first; under Docker, systemd or the Windows setup it comes back by itself after `restart`.
+- **Private servers:** a password only, or **server accounts** (own name and password, stored with Argon2id), with a whitelist or join requests.
+- **Server rules:** players see them on first join (and after a change) and press **I Agree**.
+- **Server scripts** (WASM) for game modes, in a sandbox with limits.
+- **`update`:** the server downloads the newest release, checks our signature, backs up, and restarts.
+- **Up to 200 players**, with a load-test tool; easy setup on Linux (one command) and Windows.
+- **Private reports:** `/sendlogs` makes an encrypted file only the Vice Link team can open; send it anywhere.
+
+### In-game console
+- Tabs above the chat box (press Up): **Console, Players, Server, Report**, and for staff **Moderation, Bans, Staff, Rules, Logs**.
+- Staff tools: mute, invisible (your position is not sent), go next to a player hidden, player info.
+- `/connect <address>`, `/disconnect`, `/reconnect`, `/rules`.
+
+### Logs
+- Every problem has a code (for example `VL-NET-003`), listed in `docs/LOG_CODES.md`.
+- The last 5 runs are kept (`ViceLink.1.log` is the run before), with a summary at the end of each session.
+- A hang watcher writes where the game got stuck.
+
+### Cutscene study (for testers)
+- While a mission cutscene plays, the log notes its time and speed. `/cutscene dump`, `/cutscene rate`, `/cutscene pause` help us learn how to show the same cutscene to every player. `/cutscene off` turns it off.
+
+---
+
 ## 0.19.1 (Vice Link, pre-release for testing) — fixes only
 
 Fixes on top of 0.19.0, from a tester's logs. Everything new in 0.19.0 (below) is in it too. Plays with 0.19.0.
