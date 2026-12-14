@@ -282,6 +282,8 @@ pub struct Config {
     pub bans_file: Option<PathBuf>,
     /// Money and saved weapons per player (`economy.txt` next to `server.ini`, 0.14.0).
     pub economy_file: Option<PathBuf>,
+    /// `players.txt`: player numbers (0.20.0).
+    pub players_file: Option<PathBuf>,
     /// When `true`, `HELLO::mp_version` must exactly match [`vicelink_mp_proto::MP_VERSION`].
     /// When `false` (default), non-empty versions only need to match the major version number.
     pub strict_mp_version: bool,
@@ -355,6 +357,7 @@ impl Default for Config {
             duel_own_weapons: true,
             bans_file: None,
             economy_file: None,
+            players_file: None,
             strict_mp_version: false,
             password: String::new(),
             tunnel: false,
@@ -703,7 +706,10 @@ impl Config {
     }
 
     pub fn load_or_create(path: &Path) -> (Self, Vec<String>) {
-        let mut cfg = Self { bans_file: Some(path.with_file_name("bans.txt")), economy_file: Some(path.with_file_name("economy.txt")), ..Self::default() };
+        let mut cfg = Self { bans_file: Some(path.with_file_name("bans.txt")), economy_file: Some(path.with_file_name("economy.txt")),
+            players_file: Some(path.with_file_name("players.txt")),
+            ..Self::default()
+        };
         if let Ok(text) = std::fs::read_to_string(path) {
             let problems = cfg.apply_ini(&text);
             return (cfg, problems);

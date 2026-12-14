@@ -22,9 +22,17 @@ use crate::config::{Config, PoseRelayTier, sanitize_player_name, truncate_utf8};
 use crate::registry::EntityRegistry;
 
 mod commands;
+
+/// Password check whose time does not depend on where the two first differ.
+pub(crate) fn same_secret(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let diff = a.iter().zip(b.iter()).fold(a.len() ^ b.len(), |d, (x, y)| d | usize::from(x ^ y));
+    diff == 0
+}
 mod duel;
 mod economy;
 mod npc;
+mod numbers;
 mod weapon_names;
 pub use commands::{Bans, CONSOLE_ID, CONSOLE_SERVER_COMMANDS, RestartCountdown};
 use crate::session_events::{
@@ -109,6 +117,11 @@ pub struct Client {
     pub login_failures: u8,
     /// Fluxer name the list service vouched for through `/auth` (0.5.0).
     pub account: Option<String>,
+    /// Account id behind [`Self::account`] (`fluxer:<sub>`): what is saved under, not the name (0.20.0).
+    pub account_id: Option<String>,
+    /// This player's number on this server and the key it is kept under ([`numbers`]).
+    pub number: Option<u32>,
+    pub number_key: Option<String>,
     pub reliable: ReliableChannel,
     pub needs_reliable_ack: bool,
     /// Smoothed round-trip time in milliseconds (`0` until first sample).
@@ -163,6 +176,8 @@ pub struct Server {
     zones: npc::Zones,
     /// Money, saved weapons and dropped weapons (0.14.0, `economy.txt`).
     economy: economy::Economy,
+    /// Player numbers on this server (0.20.0, `players.txt`).
+    players: numbers::PlayerBook,
 }
 
 /// Time a player may stay a story character (Jason/Lucia) while `require_character` is on.
@@ -200,8 +215,13 @@ impl Server {
         if economy.ledger.len() > 0 {
             cfg.logger.info(format!("[economy] {} saved players loaded", economy.ledger.len()));
         }
+        let players = numbers::PlayerBook::load(cfg.players_file.clone());
+        if players.len() > 0 {
+            cfg.logger.info(format!("[players] {} numbered players loaded", players.len()));
+        }
         Self {
             economy,
+            players,
             bans,
             account_checks: commands::AccountChecks::default(),
             ops: commands::Ops::default(),
@@ -535,7 +555,7 @@ impl Server {
             return self.refuse_simple(src, RefuseReason::VersionMismatch, msg, now);
         }
 
-        if !self.cfg.password.is_empty() && hello.password != self.cfg.password {
+        if !self.cfg.password.is_empty() && !same_secret(&hello.password, &self.cfg.password) {
             let msg = if hello.password.is_empty() {
                 "This server needs a password (Join page -> Password).".to_owned()
             } else {
@@ -634,6 +654,9 @@ impl Server {
             is_admin: false,
             login_failures: 0,
             account: None,
+            account_id: None,
+            number: None,
+            number_key: None,
             reliable,
             needs_reliable_ack: false,
             ping_ms: 0,
@@ -735,6 +758,7 @@ impl Server {
             out.extend(self.flush_reliable_for(new_idx, now));
         }
         out.extend(self.econ_attach(id, now));
+        out.extend(self.number_attach(id, now));
 
         out
     }
@@ -1818,6 +1842,14 @@ impl Server {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn same_secret_matches_only_equal_text() {
+        assert!(super::same_secret("hunter2", "hunter2"));
+        for (a, b) in [("hunter2", "hunter3"), ("hunter2", "hunter"), ("", "x"), ("x", "")] {
+            assert!(!super::same_secret(a, b), "{a} vs {b}");
+        }
+    }
+
     use super::*;
     use crate::session_events::{SessionEvent, decode_session_event};
     use vicelink_mp_proto::{EventPayload, caps};
@@ -2669,7 +2701,7 @@ mod tests {
         let mut srv = Server::new(cfg, t0);
         srv.account_checks.verifier = std::sync::Arc::new(|url: &str, ticket: &str| {
             assert_eq!(url, "https://list.example.workers.dev");
-            if ticket == "a".repeat(32) { Ok("Tide\u{202E} Fluxer".into()) } else { Err("ticket is not valid".into()) }
+            if ticket == "a".repeat(32) { Ok(("fluxer:123".into(), "Tide\u{202E} Fluxer".into())) } else { Err("ticket is not valid".into()) }
         });
         let _ = srv.on_datagram(addr(1), &hello_bytes(1, "Tide"), t0);
         let _ = srv.on_datagram(addr(2), &hello_bytes(2, "Bob"), t0);
@@ -2677,7 +2709,7 @@ mod tests {
         let _ = srv.on_datagram(addr(2), &chat_pkt(2, 0, &format!("/auth {}", "b".repeat(32))), t0);
         let mut infos = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while infos.len() < 2 && Instant::now() < deadline {
+        while infos.len() < 3 && Instant::now() < deadline {
             let out = srv.tick(t0);
             for a in [addr(1), addr(2)] {
                 infos.extend(events_for(&out, a).iter().filter_map(decode_session_event).filter_map(|e| match e {
@@ -2690,9 +2722,10 @@ mod tests {
         assert!(infos.contains(&(addr(1), "Account verified: Tide Fluxer".to_owned())), "{infos:?}");
         assert!(infos.contains(&(addr(2), "Your account could not be verified".to_owned())));
         assert_eq!(srv.clients[0].account.as_deref(), Some("Tide Fluxer"));
+        assert_eq!(srv.clients[0].account_id.as_deref(), Some("fluxer:123"));
         assert_eq!(srv.clients[1].account, None);
         let out = srv.on_datagram(addr(2), &chat_pkt(3, 1, "/players"), t0);
-        assert!(events_for(&out, addr(2)).iter().filter_map(decode_session_event).any(|e| matches!(e, SessionEvent::Info { ref text } if text.contains("Tide [Tide Fluxer]"))));
+        assert!(events_for(&out, addr(2)).iter().filter_map(decode_session_event).any(|e| matches!(e, SessionEvent::Info { ref text } if text.contains("Tide No.1 [Tide Fluxer]"))));
     }
 
     #[test]

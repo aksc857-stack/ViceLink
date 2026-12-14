@@ -615,12 +615,12 @@ impl MpConfig {
     }
 
     /// [`Self::to_ini_string`] for the log, which players send to others: the friend key, the
-    /// friends list, the join password and the last server's address are hidden.
+    /// friends list, the join and host passwords and the last server's address are hidden.
     pub fn to_log_string(&self) -> String {
         self.to_ini_string()
             .lines()
             .map(|l| match l.split_once('=') {
-                Some((k, _)) if ["friend_key", "friends", "join_password", "last_server"].contains(&k.trim()) => format!("{}= <hidden>", k),
+                Some((k, _)) if ["friend_key", "friends", "join_password", "password", "last_server"].contains(&k.trim()) => format!("{}= <hidden>", k),
                 _ => l.to_owned(),
             })
             .collect::<Vec<_>>()
@@ -981,9 +981,9 @@ pub fn vk_display_name(vk: u32) -> String {
 mod log_snapshot_tests {
     #[test]
     fn log_snapshot_hides_private_values() {
-        let cfg = super::MpConfig { join_password: "pw123".into(), last_server: "203.0.113.9:27460".into(), friend_key: 0xabcdef, ..Default::default() };
+        let cfg = super::MpConfig { join_password: "pw123".into(), server_password: "hostpw9".into(), last_server: "203.0.113.9:27460".into(), friend_key: 0xabcdef, ..Default::default() };
         let s = cfg.to_log_string();
-        for secret in ["pw123", "203.0.113.9", "abcdef"] {
+        for secret in ["pw123", "hostpw9", "203.0.113.9", "abcdef"] {
             assert!(!s.contains(secret), "{secret} leaked:\n{s}");
         }
         assert!(s.contains("friend_key = <hidden>") && s.contains("player_name"));

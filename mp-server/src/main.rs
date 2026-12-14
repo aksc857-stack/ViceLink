@@ -59,6 +59,7 @@ Console (every command runs as admin, no /login):
   status | players | who | invite | help
   say <text> | announce <text>
   kick <player> [reason] | ban <player|name> [reason] | unban <name> | bans
+  number <n>   (who has player number n here)
   money <player> | inv <player> | give/take <player> cash|bank <amount> | give/take <player> weapon <name>
   save | backup
   update-notice <seconds> <reason>   (countdown for every player, then a clean stop)
@@ -188,7 +189,7 @@ fn main() {
         listed: cfg.public && master_url.is_some(),
         public_addr,
     };
-    let saved_files: Vec<PathBuf> = [Some(ini.clone()), cfg.bans_file.clone(), cfg.economy_file.clone(), Some(data_dir.join(IDENTITY_FILE_NAME))]
+    let saved_files: Vec<PathBuf> = [Some(ini.clone()), cfg.bans_file.clone(), cfg.economy_file.clone(), cfg.players_file.clone(), Some(data_dir.join(IDENTITY_FILE_NAME))]
         .into_iter()
         .flatten()
         .collect();

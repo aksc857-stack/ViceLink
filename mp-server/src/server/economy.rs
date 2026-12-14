@@ -101,6 +101,17 @@ impl Ledger {
         }
     }
 
+    /// Moves `from`'s account to `to` when `to` has none yet (and saves). True when moved.
+    pub fn rename(&mut self, from: &str, to: &str) -> bool {
+        if from == to || self.accounts.contains_key(to) {
+            return false;
+        }
+        let Some(a) = self.accounts.remove(from) else { return false };
+        self.accounts.insert(to.to_owned(), a);
+        self.save();
+        true
+    }
+
     /// Why the last save failed, once.
     pub fn take_save_error(&mut self) -> Option<String> {
         self.save_error.take()
@@ -258,7 +269,7 @@ impl Server {
         if self.cfg.accounts_url.is_empty() {
             Some(format!("name:{}", c.name.to_lowercase()))
         } else {
-            c.account.as_ref().map(|a| format!("fluxer:{}", a.to_lowercase()))
+            c.account_id.clone()
         }
     }
 
@@ -283,6 +294,13 @@ impl Server {
         {
             // What the visit earned before the account was known goes into the account.
             let visit = std::mem::take(&mut self.clients[i].econ.visit);
+            // Before 0.20.0 a verified account was saved under its Fluxer name: moved to the id once.
+            if let Some(name) = self.clients[i].account.as_ref().filter(|_| key.starts_with("fluxer:")) {
+                let old = format!("fluxer:{}", name.to_lowercase());
+                if self.economy.ledger.rename(&old, &key) {
+                    self.cfg.logger.info(format!("[economy] {old} moved to {key} (saved by account id now)"));
+                }
+            }
             self.clients[i].econ.key = Some(key.clone());
             self.clients[i].econ.joined_at = Some(now);
             self.ledger_update(&key, |a| {
@@ -633,6 +651,18 @@ mod tests {
         });
         let back = Ledger::load(Some(f));
         assert_eq!(back.get("k"), Account { cash: 0, bank: MAX_MONEY, weapons: vec![(9, vec![2])] });
+    }
+
+    #[test]
+    fn ledger_rename_moves_once_and_never_overwrites() {
+        let mut l = Ledger::load(None);
+        l.update("fluxer:tide", |a| a.cash = 50);
+        assert!(l.rename("fluxer:tide", "fluxer:123"));
+        assert_eq!(l.get("fluxer:123").cash, 50);
+        assert!(!l.rename("fluxer:tide", "fluxer:123"), "nothing left to move");
+        l.update("fluxer:bob", |a| a.cash = 7);
+        assert!(!l.rename("fluxer:bob", "fluxer:123"), "an id that has money keeps it");
+        assert_eq!((l.get("fluxer:123").cash, l.get("fluxer:bob").cash), (50, 7));
     }
 
     mod server {

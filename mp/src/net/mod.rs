@@ -695,7 +695,7 @@ fn run_net_thread(
     if let Some(ref log) = logger {
         log.important(format!(
             "mp-net connecting to {} as '{}'",
-            target.display(),
+            crate::logger::mask_ips(&target.display()),
             player_name
         ));
     }

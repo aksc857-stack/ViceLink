@@ -598,9 +598,9 @@ impl HostManager {
         let cloudflared_path = resolve_cloudflared_path(paths);
         let server_logger = match logger.clone() {
             Some(log) => ServerLogger::with_callback(move |level, msg| match level {
-                LogLevel::Error => log.error(format!("[server] {msg}")),
-                LogLevel::Warn => log.warn(format!("[server] {msg}")),
-                LogLevel::Info => log.info(format!("[server] {msg}")),
+                LogLevel::Error => log.error(format!("[server] {}", crate::logger::mask_ips(&msg))),
+                LogLevel::Warn => log.warn(format!("[server] {}", crate::logger::mask_ips(&msg))),
+                LogLevel::Info => log.info(format!("[server] {}", crate::logger::mask_ips(&msg))),
                 LogLevel::Debug => {}
             }),
             None => ServerLogger::new(),
@@ -663,7 +663,8 @@ impl HostManager {
                 ));
             } else {
                 log.important(format!(
-                    "In-process mp-server started on {lan_display} (max {}, UPnP attempted)",
+                    "In-process mp-server started on {} (max {}, UPnP attempted)",
+                    crate::logger::mask_ips(&lan_display),
                     config.max_players
                 ));
             }

@@ -25,14 +25,18 @@ pub const MAX_LOGIN_FAILURES: u8 = 3;
 
 const HELP: &str = "/w <player> <text>   /r <text>   /me <action>   /l <text> (nearby)   /players   /tp <player>   /duel <player>   /forfeit   /accept   /deny   /money   /pay <player> <amount>   /deposit <amount>   /withdraw <amount>";
 
-/// Checks a ticket against the list service; returns the Fluxer name it vouches for.
-pub type TicketVerifier = std::sync::Arc<dyn Fn(&str, &str) -> Result<String, String> + Send + Sync>;
+/// Checks a ticket against the list service; returns the account id (`fluxer:<sub>`) and the
+/// Fluxer name it vouches for.
+pub type TicketVerifier = std::sync::Arc<dyn Fn(&str, &str) -> Result<(String, String), String> + Send + Sync>;
 
 /// `/auth` checks in flight. Each runs on its own short thread so the tick never waits on
 /// the network; results come back through the channel and are applied in `tick`.
+/// A finished check: player id, name at ask time, `(account id, Fluxer name)` or why not.
+type CheckResult = (u16, String, Result<(String, String), String>);
+
 pub struct AccountChecks {
-    tx: std::sync::mpsc::Sender<(u16, String, Result<String, String>)>,
-    rx: std::sync::mpsc::Receiver<(u16, String, Result<String, String>)>,
+    tx: std::sync::mpsc::Sender<CheckResult>,
+    rx: std::sync::mpsc::Receiver<CheckResult>,
     pub verifier: TicketVerifier,
 }
 
@@ -44,15 +48,24 @@ impl Default for AccountChecks {
 }
 
 /// `POST {accounts_url}/v1/auth/verify` (see `cloud/src/index.js`).
-fn verify_ticket_http(accounts_url: &str, ticket: &str) -> Result<String, String> {
+fn verify_ticket_http(accounts_url: &str, ticket: &str) -> Result<(String, String), String> {
     let master = crate::heartbeat::parse_master_url(accounts_url)?;
     let body = format!("{{\"ticket\":\"{ticket}\"}}");
     let (status, resp) = crate::heartbeat::http_request(&master, "POST", "/v1/auth/verify", &[], Some(&body))?;
     match status {
-        200 => json_str_field(&resp, "name").ok_or_else(|| "the list service sent no name".to_owned()),
+        200 => {
+            let id = json_str_field(&resp, "account_id").filter(|id| valid_account_id(id));
+            let name = json_str_field(&resp, "name");
+            id.zip(name).ok_or_else(|| "the list service sent no account id or name".to_owned())
+        }
         401 => Err("ticket is not valid or was already used".to_owned()),
         other => Err(format!("list service answered HTTP {other}")),
     }
+}
+
+/// An id the list service gives (`fluxer:<sub>`): kept as a file key, so only plain characters.
+pub(super) fn valid_account_id(id: &str) -> bool {
+    id.strip_prefix("fluxer:").is_some_and(|sub| !sub.is_empty() && sub.len() <= 64 && sub.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
 }
 
 /// Reads one string field from a flat JSON object (our own Worker's reply).
@@ -83,8 +96,8 @@ const ADMIN_HELP: &str = "Admin: /kick <player> [reason]   /ban <player> [reason
 pub const CONSOLE_ID: u16 = 0;
 
 /// Console commands run on the server thread (the rest are handled by the executable).
-pub const CONSOLE_SERVER_COMMANDS: [&str; 13] =
-    ["ban", "unban", "bans", "announce", "say", "give", "take", "inv", "money", "kick", "save", "update-notice", "update-cancel"];
+pub const CONSOLE_SERVER_COMMANDS: [&str; 14] =
+    ["ban", "unban", "bans", "announce", "say", "give", "take", "inv", "money", "number", "kick", "save", "update-notice", "update-cancel"];
 
 /// Seconds left at which an update countdown tells everyone.
 const NOTICE_MARKS: [u32; 8] = [60, 30, 10, 5, 4, 3, 2, 1];
@@ -300,7 +313,7 @@ impl Server {
             // The id may belong to someone else by now: only the same player gets it.
             let Some(c) = self.clients.iter_mut().find(|c| c.id == id && c.name == asked_as) else { continue };
             match result {
-                Ok(account) => {
+                Ok((account_id, account)) => {
                     // Also drop bidi/zero-width marks, which `is_control` lets through.
                     let account: String = clean(&account)
                         .chars()
@@ -309,8 +322,10 @@ impl Server {
                         .collect();
                     self.cfg.logger.info(format!("[account] {asked_as} (id={id}) verified as Fluxer {account}"));
                     c.account = Some(account.clone());
+                    c.account_id = Some(account_id);
                     out.extend(self.tell(id, &format!("Account verified: {account}"), now));
                     out.extend(self.econ_attach(id, now));
+                    out.extend(self.number_attach(id, now));
                 }
                 Err(e) => {
                     self.cfg.logger.warn(format!("[account] {asked_as} (id={id}) not verified: {e}"));
@@ -687,10 +702,13 @@ impl Server {
                 let list: Vec<String> = self
                     .clients
                     .iter()
-                    .map(|c| match &c.account {
-                        Some(a) if *a != c.name => format!("#{} {} [{a}] ({} ms)", c.id, c.name, c.ping_ms),
-                        Some(_) => format!("#{} {} [verified] ({} ms)", c.id, c.name, c.ping_ms),
-                        None => format!("#{} {} ({} ms)", c.id, c.name, c.ping_ms),
+                    .map(|c| {
+                        let no = c.number.map_or(String::new(), |n| format!(" No.{n}"));
+                        match &c.account {
+                            Some(a) if *a != c.name => format!("#{} {}{no} [{a}] ({} ms)", c.id, c.name, c.ping_ms),
+                            Some(_) => format!("#{} {}{no} [verified] ({} ms)", c.id, c.name, c.ping_ms),
+                            None => format!("#{} {}{no} ({} ms)", c.id, c.name, c.ping_ms),
+                        }
                     })
                     .collect();
                 for item in list {
@@ -719,7 +737,7 @@ impl Server {
                 if admin {
                     return self.tell(sender, "You are already admin", now);
                 }
-                if rest == self.cfg.admin_password {
+                if super::same_secret(&rest, &self.cfg.admin_password) {
                     if let Some(c) = self.clients.iter_mut().find(|c| c.id == sender) {
                         c.is_admin = true;
                     }
@@ -912,6 +930,13 @@ impl Server {
                 self.tell(CONSOLE_ID, &format!("{who} is not online; the name is banned"), now)
             }
             "money" => self.run_command(CONSOLE_ID, &format!("/inv {rest}"), now),
+            "number" => {
+                let line = match rest.trim().trim_start_matches("No.").parse::<u32>().ok().and_then(|n| self.players.find(n)) {
+                    Some((key, e)) => format!("No.{}: {} ({key}), first seen {}, last seen {} (unix seconds)", e.number, e.name, e.first_seen, e.last_seen),
+                    None => "Usage: number <n> (a number given on this server)".to_owned(),
+                };
+                self.tell(CONSOLE_ID, &line, now)
+            }
             c if CONSOLE_SERVER_COMMANDS.contains(&c) => self.run_command(CONSOLE_ID, &format!("/{cmd} {rest}"), now),
             _ => self.tell(CONSOLE_ID, &format!("Unknown command: {cmd} (type 'help')"), now),
         }
@@ -934,8 +959,16 @@ mod tests {
     fn worker_verifies_a_ticket_once() {
         let Ok(base) = std::env::var("VICELINK_WORKER_URL") else { return };
         let ticket = std::fs::read_to_string(std::env::temp_dir().join("g2mp_ticket.txt")).unwrap();
-        assert_eq!(super::verify_ticket_http(&base, ticket.trim()).as_deref(), Ok("Tide"));
+        assert_eq!(super::verify_ticket_http(&base, ticket.trim()).map(|(_, n)| n).as_deref(), Ok("Tide"));
         assert!(super::verify_ticket_http(&base, ticket.trim()).is_err());
+    }
+
+    #[test]
+    fn account_ids_are_plain_file_keys() {
+        assert!(super::valid_account_id("fluxer:123456789"));
+        for bad in ["fluxer:", "123", "fluxer:a b", "fluxer:a\tb", "name:tide", &format!("fluxer:{}", "1".repeat(65))] {
+            assert!(!super::valid_account_id(bad), "{bad}");
+        }
     }
 
     #[test]

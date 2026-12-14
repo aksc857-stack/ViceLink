@@ -1073,7 +1073,7 @@ fn run_ui_input_loop(
                             }
                         }
                         Err(e) => {
-                            logger.warn(format!("Invalid join address '{raw}': {e}"));
+                            logger.warn(crate::logger::mask_ips(&format!("Invalid join address '{raw}': {e}")));
                             ctrl.set_join_status(&e);
                         }
                     }
