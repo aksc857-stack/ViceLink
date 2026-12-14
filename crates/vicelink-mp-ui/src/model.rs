@@ -545,6 +545,66 @@ pub struct ServerEntry {
     pub badge: String,
     /// The chip's colour: 0 green (joins), 1 yellow (joins with limits), 2 red (can't join as is).
     pub badge_level: u8,
+    /// Everything else the two-pane browser's detail panel shows (0.20.0).
+    pub details: Box<ServerDetails>,
+}
+
+/// What the two-pane Server Browser shows about the selected server (0.20.0). Text is already
+/// sanitized and formatted by the mod.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerDetails {
+    /// A Co-op Story server (marked in the list, same list as everyone else).
+    pub coop: bool,
+    pub description: String,
+    /// The listing's tags (`listing::TAGS`), lower case.
+    pub tags: Vec<String>,
+    /// The badge's whole reason ("Needs the server's password").
+    pub reason: String,
+    /// `"5 h 12 min"`; empty = unknown.
+    pub uptime: String,
+    /// Shown instead of the ping when `ping_ms` is 0 (`"measuring..."`, `"n/a (tunnel)"`).
+    pub ping_note: String,
+    pub mods_count: u16,
+    pub website: String,
+    pub password: bool,
+    pub requires_account: bool,
+    /// Join is not offered (other version, full, banned).
+    pub cannot_join: bool,
+}
+
+/// One entry of the browser's "What's new" panel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewsItem {
+    /// `"2026-12-14"`, drawn as given.
+    pub date: String,
+    pub title: String,
+    /// A few short lines, drawn as bullets (wrapped, cut when the panel is full).
+    pub lines: Vec<String>,
+    /// Picture over the item: an icon-atlas key, normally [`crate::icons::NEWS_IMAGE_KEY`]
+    /// (raw 512x288 RGBA added with `IconAtlas::with_news_image`). Only the first item with a
+    /// picture that the atlas holds draws it.
+    pub image: Option<u32>,
+}
+
+/// The browser's right panel while no server is selected (0.20.0): the mod fills it from the
+/// news feed (`GET /news` on the list's Worker), or with built-in text when that fails.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewsFeed {
+    /// This build's Vice Link version.
+    pub installed: String,
+    /// Newest release the feed knows (`version_latest`); empty = unknown.
+    pub latest: String,
+    pub items: Vec<NewsItem>,
+    /// Non-empty when the fetch failed (`items` are then the built-in ones).
+    pub error: String,
+}
+
+impl NewsFeed {
+    /// `latest` is a higher dotted version than `installed` (`"0.21.0"` > `"0.20.3"`).
+    pub fn update_available(&self) -> bool {
+        let v = |s: &str| -> Option<Vec<u32>> { s.trim().trim_start_matches(['v', 'V']).split('.').map(|p| p.parse().ok()).collect() };
+        matches!((v(&self.latest), v(&self.installed)), (Some(a), Some(b)) if a > b)
+    }
 }
 
 impl ServerEntry {
@@ -569,7 +629,13 @@ impl ServerEntry {
             version_mismatch: false,
             badge: String::new(),
             badge_level: 0,
+            details: Box::default(),
         }
+    }
+
+    pub fn with_details(mut self, details: ServerDetails) -> Self {
+        self.details = Box::new(details);
+        self
     }
 
     pub fn with_badge(mut self, badge: impl Into<String>, level: u8) -> Self {
@@ -878,6 +944,8 @@ pub struct MenuItem {
     pub enabled: bool,
     /// Second line for tile pages (empty: none).
     pub detail: String,
+    /// Small status chip on a card (text, colour: 0 green, 1 amber, 2 red, 3 rose, 4 blue).
+    pub chip: Option<(String, u8)>,
     pub kind: MenuItemKind,
 }
 
@@ -888,6 +956,7 @@ impl MenuItem {
             label: label.into(),
             enabled: true,
             detail: String::new(),
+            chip: None,
             kind: MenuItemKind::Action,
         }
     }
@@ -902,6 +971,7 @@ impl MenuItem {
             label: label.into(),
             enabled: true,
             detail: String::new(),
+            chip: None,
             kind: MenuItemKind::Submenu {
                 target_page: target_page.into(),
             },
@@ -914,6 +984,7 @@ impl MenuItem {
             label: label.into(),
             enabled: false,
             detail: String::new(),
+            chip: None,
             kind: MenuItemKind::Label {
                 value: value.into(),
             },
@@ -926,6 +997,7 @@ impl MenuItem {
             label: label.into(),
             enabled: true,
             detail: String::new(),
+            chip: None,
             kind: MenuItemKind::Toggle {
                 value,
                 on_text: "On".into(),
@@ -946,6 +1018,7 @@ impl MenuItem {
             label: label.into(),
             enabled: true,
             detail: String::new(),
+            chip: None,
             kind: MenuItemKind::Toggle {
                 value,
                 on_text: on_text.into(),
@@ -970,6 +1043,7 @@ impl MenuItem {
             label: label.into(),
             enabled: true,
             detail: String::new(),
+            chip: None,
             kind: MenuItemKind::Choice {
                 options,
                 selected: clamped,
@@ -987,6 +1061,7 @@ impl MenuItem {
             label: label.into(),
             enabled: true,
             detail: String::new(),
+            chip: None,
             kind: MenuItemKind::TextInput(field),
         }
     }
@@ -998,6 +1073,7 @@ impl MenuItem {
             label,
             enabled: true,
             detail: String::new(),
+            chip: None,
             kind: MenuItemKind::ServerRow(entry),
         }
     }
@@ -1014,6 +1090,7 @@ impl MenuItem {
             label: label.into(),
             enabled: true,
             detail: String::new(),
+            chip: None,
             kind: MenuItemKind::ServerRow(entry),
         }
     }
@@ -1026,6 +1103,12 @@ impl MenuItem {
 
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    /// A status chip on the card (`"Free"`, `"Taken by Kai"`; see [`Self::chip`] for colours).
+    pub fn with_chip(mut self, text: impl Into<String>, level: u8) -> Self {
+        self.chip = Some((text.into(), level));
         self
     }
 
@@ -1085,6 +1168,11 @@ pub struct MenuPage {
     pub wide: bool,
     /// Draw the items as a grid of icon cards (the home page).
     pub tiles: bool,
+    /// Tile page whose first row ([`TILE_COLS`] items) is big cards; the rest stay small (0.20.0).
+    pub hero: bool,
+    /// Server Browser in two panes: the list on the left, the selected server (or the news)
+    /// on the right, sort and filters in a toolbar on top (0.20.0).
+    pub split: bool,
     /// What Enter does on this page right now, for the key bar (`None`: from the selected item).
     pub enter_hint: Option<String>,
 }
@@ -1100,6 +1188,8 @@ impl MenuPage {
             max_visible_rows: 10,
             wide: false,
             tiles: false,
+            hero: false,
+            split: false,
             enter_hint: None,
         };
         page.select_first_selectable();
@@ -1116,6 +1206,18 @@ impl MenuPage {
         self.tiles = true;
         self.wide = true;
         self.max_visible_rows = 64;
+        self
+    }
+
+    /// Tiles with the first row as big cards.
+    pub fn with_hero(self) -> Self {
+        Self { hero: true, ..self.with_tiles() }
+    }
+
+    /// The two-pane Server Browser (see [`Self::split`]).
+    pub fn with_split(mut self) -> Self {
+        self.split = true;
+        self.wide = true;
         self
     }
 
@@ -1247,6 +1349,8 @@ pub struct Menu {
     pub pages: Vec<MenuPage>,
     pub page_stack: Vec<String>,
     pub confirm_dialog: Option<ConfirmDialog>,
+    /// "What's new" in the two-pane browser while no server is selected.
+    pub news: NewsFeed,
 }
 
 impl Default for Menu {
@@ -1268,6 +1372,7 @@ impl Menu {
             pages,
             page_stack: vec![root],
             confirm_dialog: None,
+            news: NewsFeed::default(),
         }
     }
 

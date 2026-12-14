@@ -56,6 +56,12 @@ pub const BANNER_KEY: u32 = 0x1_0000;
 const BANNER_W: u32 = 512;
 const BANNER_H: u32 = 128;
 static BANNER_RGBA: &[u8] = include_bytes!("../assets/banner.rgba");
+/// Key of the news picture in the browser's "What's new" panel (0.20.0).
+pub const NEWS_IMAGE_KEY: u32 = 0x1_0001;
+/// The news picture is raw RGBA of exactly this size (16:9, as wide as the banner): never a
+/// decoded file, so nothing from the network goes through an image decoder.
+pub const NEWS_IMAGE_W: u32 = 512;
+pub const NEWS_IMAGE_H: u32 = 288;
 
 const MAGIC: &[u8; 4] = b"G2AI";
 /// Width of one atlas cell.
@@ -110,22 +116,33 @@ impl IconAtlas {
 
     /// `icons` (may be absent) with the built-in banner added below them.
     pub fn with_banner(icons: Option<Self>) -> Self {
-        let mut a = icons.unwrap_or(Self { width: 1, height: 0, cell_h: 1, keys: Vec::new(), rgba: Vec::new(), rects: Vec::new() });
-        let w = a.width.max(BANNER_W);
-        let mut rgba = vec![0u8; (w * (a.height + BANNER_H) * 4) as usize];
+        let a = icons.unwrap_or(Self { width: 1, height: 0, cell_h: 1, keys: Vec::new(), rgba: Vec::new(), rects: Vec::new() });
+        a.append(BANNER_KEY, BANNER_W, BANNER_H, BANNER_RGBA)
+    }
+
+    /// The atlas with a news picture added below (`None` unless `rgba` is exactly
+    /// [`NEWS_IMAGE_W`] x [`NEWS_IMAGE_H`] x 4 bytes).
+    pub fn with_news_image(self, rgba: &[u8]) -> Option<Self> {
+        (rgba.len() == (NEWS_IMAGE_W * NEWS_IMAGE_H * 4) as usize).then(|| self.append(NEWS_IMAGE_KEY, NEWS_IMAGE_W, NEWS_IMAGE_H, rgba))
+    }
+
+    /// Adds the `iw` x `ih` RGBA image `src` under `key` below everything else.
+    fn append(mut self, key: u32, iw: u32, ih: u32, src: &[u8]) -> Self {
+        let w = self.width.max(iw);
+        let mut rgba = vec![0u8; (w * (self.height + ih) * 4) as usize];
         let row = |dst: &mut [u8], y: u32, src: &[u8]| dst[(y * w * 4) as usize..][..src.len()].copy_from_slice(src);
-        for y in 0..a.height {
-            row(&mut rgba, y, &a.rgba[(y * a.width * 4) as usize..][..(a.width * 4) as usize]);
+        for y in 0..self.height {
+            row(&mut rgba, y, &self.rgba[(y * self.width * 4) as usize..][..(self.width * 4) as usize]);
         }
-        for y in 0..BANNER_H {
-            row(&mut rgba, a.height + y, &BANNER_RGBA[(y * BANNER_W * 4) as usize..][..(BANNER_W * 4) as usize]);
+        for y in 0..ih {
+            row(&mut rgba, self.height + y, &src[(y * iw * 4) as usize..][..(iw * 4) as usize]);
         }
-        a.keys.push(BANNER_KEY);
-        a.rects.push([0, a.height, BANNER_W, BANNER_H]);
-        a.width = w;
-        a.height += BANNER_H;
-        a.rgba = rgba;
-        a
+        self.keys.push(key);
+        self.rects.push([0, self.height, iw, ih]);
+        self.width = w;
+        self.height += ih;
+        self.rgba = rgba;
+        self
     }
 
     /// Normalized `(u0, v0, u1, v1)` of the image for `key`.
@@ -234,6 +251,17 @@ mod tests {
         assert_eq!(a.uv(BANNER_KEY).unwrap()[1], 4.0 / 132.0);
         let only = IconAtlas::with_banner(None);
         assert_eq!((only.width, only.height, only.keys.len()), (BANNER_W, BANNER_H, 1));
+    }
+
+    #[test]
+    fn news_image_needs_its_exact_size() {
+        let px = vec![9u8; (NEWS_IMAGE_W * NEWS_IMAGE_H * 4) as usize];
+        assert!(IconAtlas::with_banner(None).with_news_image(&px[1..]).is_none(), "one byte short");
+        let a = IconAtlas::with_banner(None).with_news_image(&px).expect("exact size");
+        assert_eq!((a.width, a.height), (BANNER_W, BANNER_H + NEWS_IMAGE_H));
+        assert_eq!(a.uv(NEWS_IMAGE_KEY).unwrap()[1], BANNER_H as f32 / a.height as f32);
+        assert!((a.aspect(NEWS_IMAGE_KEY) - 16.0 / 9.0).abs() < 1e-6);
+        assert_eq!(a.rgba[(BANNER_W * BANNER_H * 4) as usize], 9, "picture pixels below the banner");
     }
 
     #[test]

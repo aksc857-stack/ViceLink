@@ -268,7 +268,9 @@ fn visible_tail_for_input(atlas: &FontAtlas, px: f32, value: &str, max_w: f32) -
 /// Height of the Vice Link banner inside a panel `panel_w` wide (0 without the image).
 fn banner_height(panel_w: f32, scale: f32) -> f32 {
     if crate::icons::icon_atlas().is_some_and(|a| a.uv(crate::icons::BANNER_KEY).is_some()) {
-        ((panel_w - 16.0 * scale) / 4.0).min(112.0 * scale).round()
+        let w = panel_w - 16.0 * scale;
+        // Wide panels (0.20.0) get a taller banner so the cropped middle still shows the logo.
+        if panel_w > 900.0 * scale { (w / 6.0).min(150.0 * scale).round() } else { (w / 4.0).min(112.0 * scale).round() }
     } else {
         0.0
     }
@@ -524,6 +526,16 @@ fn revamp_footer_keys(menu: &Menu, page: &MenuPage) -> Vec<(&'static str, String
         _ => "Select".to_owned(),
     };
     let enter = page.enter_hint.clone().unwrap_or(enter);
+    if page.split
+        && let Some(MenuItemKind::ServerRow(e)) = page.selected_item().map(|i| &i.kind)
+    {
+        let copy = if e.uses_tunnel { "Copy link" } else { "Copy address" };
+        if e.details.cannot_join {
+            return vec![("\u{203A}", copy.into()), ("Esc", back)];
+        }
+        let enter = if e.details.password { "Password & join".to_owned() } else { enter };
+        return vec![("Enter", enter), ("\u{203A}", copy.into()), ("Esc", back)];
+    }
     vec![("Enter", enter), ("Esc", back)]
 }
 
@@ -593,6 +605,9 @@ fn draw_selection(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, scale
 
 fn layout_menu_page_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPage, vw: f32, vh: f32, scale: f32) -> Rect {
     if page.id == "browser" {
+        if page.split {
+            return layout_server_browser_split(b, menu, page, vw, vh, scale);
+        }
         return layout_server_browser_revamp(b, menu, page, vw, vh, scale);
     }
     if page.tiles {
@@ -664,64 +679,146 @@ fn layout_menu_page_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPage
     full
 }
 
+/// Colour of a [`MenuItem::chip`] level.
+fn chip_color(level: u8) -> Rgba {
+    match level {
+        0 => t::GOOD,
+        1 => t::WARN,
+        2 => t::BAD,
+        3 => t::ACCENT,
+        _ => t::INFO,
+    }
+}
+
 /// The home page: a grid of cards, each with the game's icon in a soft badge, a name and one line
-/// under it.
+/// under it. A hero page (0.20.0) draws its first row as big cards over a wider panel.
 fn layout_menu_tiles_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPage, vw: f32, vh: f32, scale: f32) -> Rect {
     let cols = crate::model::TILE_COLS;
     let safe_margin = (24.0 * scale).round();
-    let panel_w = (660.0 * scale).round().min((vw - safe_margin * 2.0).max(260.0));
-    let pad_x = (20.0 * scale).round();
-    let gap = (10.0 * scale).round();
+    let panel_w = ((if page.hero { 920.0 } else { 660.0 }) * scale).round().min((vw - safe_margin * 2.0).max(260.0));
+    let pad_x = ((if page.hero { 24.0 } else { 20.0 }) * scale).round();
+    let gap = ((if page.hero { 14.0 } else { 10.0 }) * scale).round();
     let header_h = (66.0 * scale).round();
     let footer_h = (46.0 * scale).round();
-    let tile_h = (66.0 * scale).round();
-    let rows = page.items.len().div_ceil(cols).max(1);
-    let grid_h = rows as f32 * tile_h + (rows as f32 - 1.0) * gap + pad_x * 2.0 - gap;
+    let tile_h = ((if page.hero { 72.0 } else { 66.0 }) * scale).round();
+    let hero_h = (200.0 * scale).round();
+    let hero_n = if page.hero { page.items.len().min(cols) } else { 0 };
+    let rest = page.items.len() - hero_n;
+    let rows = rest.div_ceil(cols);
+    let mut grid_h = rows as f32 * tile_h + (rows as f32 - 1.0).max(0.0) * gap;
+    if hero_n > 0 {
+        grid_h += hero_h + if rows > 0 { gap } else { 0.0 };
+    }
+    grid_h += pad_x * 2.0 - gap;
 
     let (full, panel) = menu_frame(b, menu, panel_w, header_h + grid_h + footer_h, vw, vh, scale);
     draw_header(b, panel, pad_x, page, "", scale);
 
-    let tile_w = ((panel.w - pad_x * 2.0 - gap * (cols as f32 - 1.0)) / cols as f32).floor();
-    let top = panel.y + header_h + pad_x - gap * 0.5;
+    let inner = panel.w - pad_x * 2.0;
+    let mut top = (panel.y + header_h + pad_x - gap * 0.5).round();
+    if hero_n > 0 {
+        let w = ((inner - gap * (hero_n as f32 - 1.0)) / hero_n as f32).floor();
+        for (i, item) in page.items.iter().take(hero_n).enumerate() {
+            let sel = i == page.selected && item.is_selectable();
+            draw_hero_card(b, panel.x + pad_x + i as f32 * (w + gap), top, w, hero_h, item, sel, scale);
+        }
+        top += hero_h + gap;
+    }
+    for (j, item) in page.items.iter().enumerate().skip(hero_n) {
+        let k = j - hero_n;
+        let (row, c) = (k / cols, k % cols);
+        // A short last row of a hero page spreads over the whole width.
+        let in_row = if page.hero { (rest - row * cols).min(cols) } else { cols };
+        let tile_w = ((inner - gap * (in_row as f32 - 1.0)) / in_row as f32).floor();
+        let x = panel.x + pad_x + c as f32 * (tile_w + gap);
+        let y = (top + row as f32 * (tile_h + gap)).round();
+        draw_small_tile(b, x, y, tile_w, tile_h, item, j == page.selected && item.is_selectable(), scale);
+    }
+    draw_revamp_footer(b, panel, pad_x, panel.y + panel.h - footer_h, footer_h, menu, page, scale);
+    full
+}
+
+/// One small card: icon badge, name, one line.
+#[allow(clippy::too_many_arguments)]
+fn draw_small_tile(b: &mut QuadBuilder<'_>, x: f32, y: f32, tile_w: f32, tile_h: f32, item: &MenuItem, sel: bool, scale: f32) {
     let (label_px, detail_px) = ((14.0 * scale).round(), (12.0 * scale).round());
     let badge = (36.0 * scale).round();
     let icon_h = (22.0 * scale).round();
     let r = (10.0 * scale).round();
-    for (i, item) in page.items.iter().enumerate() {
-        let (row, c) = (i / cols, i % cols);
-        let x = panel.x + pad_x + c as f32 * (tile_w + gap);
-        let y = (top + row as f32 * (tile_h + gap)).round();
-        let sel = i == page.selected && item.is_selectable();
-        if sel {
-            b.push_round_rect(x, y, tile_w, tile_h, r, SEL_FILL);
-            b.push_outline(x, y, tile_w, tile_h, r, (1.5 * scale).max(1.0), t::ACCENT_LINE);
-        } else {
-            b.push_round_rect(x, y, tile_w, tile_h, r, t::RAISED);
-        }
-        let (icon, text) = split_leading_icon(&item.label);
-        let bx = x + (12.0 * scale).round();
-        let by = y + ((tile_h - badge) * 0.5).round();
-        let mut tx = x + (14.0 * scale).round();
-        if let Some(key) = icon.filter(|&k| crate::icons::icon_atlas().is_some_and(|a| a.uv(k).is_some())) {
-            b.push_round_rect(bx, by, badge, badge, (8.0 * scale).round(), if sel { t::alpha(t::ACCENT, 60) } else { Rgba::new(255, 255, 255, 14) });
-            let icol = if !item.enabled { t::DISABLED } else if sel { t::TEXT } else { t::ACCENT };
-            b.push_icon_tinted(bx + ((badge - icon_h) * 0.5).round(), by + ((badge - icon_h) * 0.5).round(), icon_h, key, icol);
-            tx = bx + badge + (12.0 * scale).round();
-        }
-        let text_w = (x + tile_w - tx - (8.0 * scale).round()).max(20.0);
-        let label = b.atlas.truncate_to_width(label_px, text, text_w);
-        let (label_col, detail_col) = if !item.enabled { (t::DISABLED, t::DISABLED) } else if sel { (t::TEXT, t::TEXT2) } else { (t::TEXT, t::MUTED) };
-        if item.detail.is_empty() {
-            let ext = b.atlas.measure_text(label_px, &label);
-            b.push_text(tx, y + ((tile_h - ext.height) * 0.5).floor(), label_px, &label, label_col, false);
-        } else {
-            b.push_text(tx, y + (14.0 * scale).round(), label_px, &label, label_col, false);
-            let detail = b.atlas.truncate_to_width(detail_px, &item.detail, text_w);
-            b.push_text(tx, y + (35.0 * scale).round(), detail_px, &detail, detail_col, false);
-        }
+    if sel {
+        b.push_round_rect(x, y, tile_w, tile_h, r, SEL_FILL);
+        b.push_outline(x, y, tile_w, tile_h, r, (1.5 * scale).max(1.0), t::ACCENT_LINE);
+    } else {
+        b.push_round_rect(x, y, tile_w, tile_h, r, t::RAISED);
     }
-    draw_revamp_footer(b, panel, pad_x, panel.y + panel.h - footer_h, footer_h, menu, page, scale);
-    full
+    let (icon, text) = split_leading_icon(&item.label);
+    let bx = x + (12.0 * scale).round();
+    let by = y + ((tile_h - badge) * 0.5).round();
+    let mut tx = x + (14.0 * scale).round();
+    if let Some(key) = icon.filter(|&k| crate::icons::icon_atlas().is_some_and(|a| a.uv(k).is_some())) {
+        b.push_round_rect(bx, by, badge, badge, (8.0 * scale).round(), if sel { t::alpha(t::ACCENT, 60) } else { Rgba::new(255, 255, 255, 14) });
+        let icol = if !item.enabled { t::DISABLED } else if sel { t::TEXT } else { t::ACCENT };
+        b.push_icon_tinted(bx + ((badge - icon_h) * 0.5).round(), by + ((badge - icon_h) * 0.5).round(), icon_h, key, icol);
+        tx = bx + badge + (12.0 * scale).round();
+    }
+    let text_w = (x + tile_w - tx - (8.0 * scale).round()).max(20.0);
+    let label = b.atlas.truncate_to_width(label_px, text, text_w);
+    let (label_col, detail_col) = if !item.enabled { (t::DISABLED, t::DISABLED) } else if sel { (t::TEXT, t::TEXT2) } else { (t::TEXT, t::MUTED) };
+    let mid = y + (tile_h * 0.5).round();
+    if item.detail.is_empty() {
+        let ext = b.atlas.measure_text(label_px, &label);
+        b.push_text(tx, y + ((tile_h - ext.height) * 0.5).floor(), label_px, &label, label_col, false);
+    } else {
+        b.push_text(tx, mid - (19.0 * scale).round(), label_px, &label, label_col, false);
+        let detail = b.atlas.truncate_to_width(detail_px, &item.detail, text_w);
+        b.push_text(tx, mid + (2.0 * scale).round(), detail_px, &detail, detail_col, false);
+    }
+}
+
+/// One big card (hero row): a large icon badge, its chip, the name in the display face and up to
+/// two lines under it.
+#[allow(clippy::too_many_arguments)]
+fn draw_hero_card(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, item: &MenuItem, sel: bool, scale: f32) {
+    let r = (14.0 * scale).round();
+    let pad = (20.0 * scale).round();
+    if sel {
+        b.push_shadow(x, y, w, h, r, (18.0 * scale).round(), 0.0, t::alpha(t::ACCENT, 60));
+        b.push_gradient(x, y, w, h, r, t::alpha(t::ACCENT, 70), t::alpha(t::ACCENT, 16));
+        b.push_outline(x, y, w, h, r, (1.5 * scale).max(1.0), t::ACCENT_LINE);
+    } else {
+        b.push_gradient(x, y, w, h, r, Rgba::new(255, 255, 255, 20), Rgba::new(255, 255, 255, 7));
+        b.push_outline(x, y, w, h, r, scale.max(1.0), t::HAIRLINE);
+    }
+    let (icon, text) = split_leading_icon(&item.label);
+    let badge = (60.0 * scale).round();
+    let (bx, by) = (x + pad, y + pad);
+    let off = !item.enabled;
+    if let Some(key) = icon.filter(|&k| crate::icons::icon_atlas().is_some_and(|a| a.uv(k).is_some())) {
+        b.push_round_rect(bx, by, badge, badge, (14.0 * scale).round(), if sel { t::alpha(t::ACCENT, 80) } else { Rgba::new(255, 255, 255, 16) });
+        let ih = (34.0 * scale).round();
+        let icol = if off { t::DISABLED } else if sel { t::TEXT } else { t::ACCENT };
+        b.push_icon_tinted(bx + ((badge - ih) * 0.5).round(), by + ((badge - ih) * 0.5).round(), ih, key, icol);
+    }
+    if let Some((chip, level)) = &item.chip {
+        let px = (12.0 * scale).round();
+        let ch = (24.0 * scale).round();
+        let cw = t::chip_width(b, px, chip, scale);
+        let cx = (x + w - pad - cw).max(bx + badge + (8.0 * scale).round());
+        t::chip(b, cx, by, ch, px, chip, if off { t::MUTED } else { chip_color(*level) }, scale);
+    }
+    let text_w = (w - pad * 2.0).max(40.0);
+    let title_px = (26.0 * scale).round();
+    let title = b.atlas.truncate_to_width(title_px, text, text_w);
+    let ty = by + badge + (22.0 * scale).round();
+    b.push_text(bx, ty, title_px, &title, if off { t::DISABLED } else { t::TEXT }, false);
+    let dpx = (14.0 * scale).round();
+    let line_h = (20.0 * scale).round();
+    let mut dy = ty + (40.0 * scale).round();
+    let dcol = if off { t::DISABLED } else if sel { t::TEXT2 } else { t::MUTED };
+    for line in b.atlas.wrap_text(dpx, &item.detail, text_w).iter().take(2) {
+        b.push_text(bx, dy, dpx, line, dcol, false);
+        dy += line_h;
+    }
 }
 
 /// A section title inside a page: icon and small caps text in muted grey, a hairline to the right.
@@ -995,6 +1092,485 @@ fn layout_server_browser_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Men
     full
 }
 
+/// Items drawn as toolbar buttons in the two-pane browser, in this order.
+const TOOLBAR_IDS: [&str; 3] = ["browser_refresh", "browser_sort", "browser_filters"];
+
+/// A toolbar button: `Refresh`, `Sort  ‹ Best ping ›`, `Filters  none ›`. Returns its width.
+fn draw_tool_button(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, item: &MenuItem, sel: bool, scale: f32) -> f32 {
+    let px = (13.0 * scale).round();
+    let pad = (14.0 * scale).round();
+    let gap = (8.0 * scale).round();
+    let (icon, label) = split_leading_icon(&item.label);
+    let value = match &item.kind {
+        MenuItemKind::Choice { options, selected } => options.get(*selected).map(|o| if sel { format!("\u{2039} {o} \u{203A}") } else { o.clone() }),
+        MenuItemKind::Submenu { .. } => Some(format!("{}  \u{203A}", if item.detail.is_empty() { "none" } else { item.detail.as_str() })),
+        _ => None,
+    };
+    let value = value.map(|v| b.atlas.truncate_to_width(px, &v, 260.0 * scale));
+    let ih = (px * 1.3).round();
+    let icon_w = icon.filter(|&k| crate::icons::icon_atlas().is_some_and(|a| a.uv(k).is_some())).map_or(0.0, |_| ih + gap);
+    let lw = b.atlas.measure_text(px, label).width;
+    let vwid = value.as_ref().map_or(0.0, |v| gap + b.atlas.measure_text(px, v).width);
+    let w = (pad * 2.0 + icon_w + lw + vwid).round();
+    let r = (t::R_CARD * scale).round();
+    if sel {
+        b.push_round_rect(x, y, w, h, r, SEL_FILL);
+        b.push_outline(x, y, w, h, r, scale.max(1.0), t::ACCENT_LINE);
+    } else {
+        b.push_round_rect(x, y, w, h, r, t::RAISED);
+        b.push_outline(x, y, w, h, r, scale.max(1.0), t::HAIRLINE);
+    }
+    let mut tx = x + pad;
+    if let Some(key) = icon.filter(|_| icon_w > 0.0) {
+        b.push_icon_tinted(tx, y + ((h - ih) * 0.5).round(), ih, key, if sel { t::ACCENT } else { t::MUTED });
+        tx += icon_w;
+    }
+    let ty = y + ((h - b.atlas.measure_text(px, "Ag").height) * 0.5).round();
+    b.push_text(tx, ty, px, label, if sel { t::TEXT } else { t::TEXT2 }, false);
+    if let Some(v) = value {
+        b.push_text(tx + lw + gap, ty, px, &v, if sel { t::ACCENT } else { t::MUTED }, false);
+    }
+    w
+}
+
+/// The two-pane Server Browser (0.20.0): toolbar (refresh, sort, filters, list state), the list
+/// on the left, and on the right everything about the selected server, or the news.
+fn layout_server_browser_split(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPage, vw: f32, vh: f32, scale: f32) -> Rect {
+    let safe_margin = (24.0 * scale).round();
+    let panel_w = (1240.0 * scale).round().min((vw - safe_margin * 2.0).max(480.0));
+    let pad_x = (24.0 * scale).round();
+    let header_h = (66.0 * scale).round();
+    let toolbar_h = (60.0 * scale).round();
+    let col_hdr_h = (26.0 * scale).round();
+    let row_h = (64.0 * scale).round();
+    let row_gap = (6.0 * scale).round();
+    let footer_h = (46.0 * scale).round();
+    let detail_min = (560.0 * scale).round();
+
+    let status_text = page.items.iter().find(|i| i.id == "browser_status" || i.id == "browser_empty").map(|i| i.label.clone()).unwrap_or_default();
+    let row_indices: Vec<usize> = page
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| !TOOLBAR_IDS.contains(&i.id.as_str()) && !matches!(i.id.as_str(), "browser_status" | "browser_empty"))
+        .map(|(i, _)| i)
+        .collect();
+
+    let fixed_h = header_h + toolbar_h + footer_h + pad_x * 0.5;
+    let avail = vh - safe_margin - fixed_h - banner_height(panel_w, scale) - (64.0 * scale).round();
+    let vis_cap = ((avail - col_hdr_h) / (row_h + row_gap)).floor().max(1.0) as usize;
+    let vis_cap = page.max_visible_rows.clamp(1, MAX_REVAMP_BROWSER_ROWS).min(vis_cap);
+    let vis_n = row_indices.len().min(vis_cap);
+    let body_h = (col_hdr_h + vis_n as f32 * (row_h + row_gap)).max(detail_min).min(avail.max(detail_min * 0.6));
+
+    let (full, panel) = menu_frame(b, menu, panel_w, fixed_h + body_h, vw, vh, scale);
+    let readout = if menu.news.installed.is_empty() { String::new() } else { format!("Vice Link v{}", menu.news.installed.trim_start_matches(['v', 'V'])) };
+    draw_header(b, panel, pad_x, page, &readout, scale);
+    let inner_w = panel.w - pad_x * 2.0;
+    let x0 = panel.x + pad_x;
+
+    // Toolbar.
+    let mut cy = panel.y + header_h;
+    let bh = (34.0 * scale).round();
+    let by = cy + ((toolbar_h - bh) * 0.5).round();
+    let mut bx = x0;
+    for id in TOOLBAR_IDS {
+        if let Some((idx, item)) = page.items.iter().enumerate().find(|(_, i)| i.id == id) {
+            bx += draw_tool_button(b, bx, by, bh, item, idx == page.selected && item.is_selectable(), scale) + (10.0 * scale).round();
+        }
+    }
+    if !status_text.is_empty() {
+        let spx = (13.0 * scale).round();
+        let st = b.atlas.truncate_to_width(spx, &status_text, (x0 + inner_w - bx - (12.0 * scale).round()).max(40.0));
+        let ext = b.atlas.measure_text(spx, &st);
+        b.push_text(x0 + inner_w - ext.width, by + ((bh - ext.height) * 0.5).round(), spx, &st, t::MUTED, false);
+    }
+    cy += toolbar_h;
+
+    // Left: the list.
+    let list_w = (inner_w * 0.46).round();
+    let gap = (18.0 * scale).round();
+    let has_scroll = row_indices.len() > vis_cap;
+    let scroll_pad = if has_scroll { (10.0 * scale).round() } else { 0.0 };
+    let card_w = list_w - scroll_pad;
+    let name_col_x = x0 + (16.0 * scale).round();
+    let ping_col_right = x0 + card_w - (30.0 * scale).round();
+    let players_col_right = ping_col_right - (104.0 * scale).round();
+    let col_px = (11.0 * scale).round();
+    let hdr_y = cy + ((col_hdr_h - b.atlas.measure_text(col_px, "SERVER").height) * 0.5).floor();
+    b.push_text(name_col_x, hdr_y, col_px, "SERVER", t::MUTED, false);
+    for (label, right) in [("PLAYERS", players_col_right), ("PING", ping_col_right)] {
+        let w = b.atlas.measure_text(col_px, label).width;
+        b.push_text((right - w).floor(), hdr_y, col_px, label, t::MUTED, false);
+    }
+    let rows_y = cy + col_hdr_h;
+    let rows_bottom = cy + body_h;
+    let mut ry = rows_y;
+    if row_indices.is_empty() {
+        let msg = if status_text.is_empty() { "No public servers right now" } else { status_text.as_str() };
+        let mpx = (15.0 * scale).round();
+        let m = b.atlas.truncate_to_width(mpx, msg, list_w);
+        let ext = b.atlas.measure_text(mpx, &m);
+        let my = rows_y + (40.0 * scale).round();
+        b.push_text(x0 + ((list_w - ext.width) * 0.5).floor(), my, mpx, &m, t::TEXT2, false);
+        let hint = "Host a game, or join a friend by link";
+        let hpx = (12.0 * scale).round();
+        let hext = b.atlas.measure_text(hpx, hint);
+        b.push_text(x0 + ((list_w - hext.width) * 0.5).floor(), my + (26.0 * scale).round(), hpx, hint, t::MUTED, false);
+    } else {
+        let sel_pos = row_indices.iter().position(|&i| i == page.selected).unwrap_or(0);
+        let max_off = row_indices.len().saturating_sub(vis_cap);
+        let start = if sel_pos >= vis_cap { (sel_pos + 1 - vis_cap).min(max_off) } else { 0 };
+        let r = (t::R_CARD * scale).round();
+        for &idx in &row_indices[start..(start + vis_cap).min(row_indices.len())] {
+            let item = &page.items[idx];
+            let is_sel = idx == page.selected && item.is_selectable();
+            if is_sel {
+                draw_selection(b, x0, ry, card_w, row_h, scale);
+                b.push_outline(x0, ry, card_w, row_h, r, scale.max(1.0), t::alpha(t::ACCENT, 90));
+                let px = (20.0 * scale).round();
+                let ext = b.atlas.measure_text(px, "\u{203A}");
+                b.push_text(x0 + card_w - (16.0 * scale).round() - ext.width * 0.5, ry + ((row_h - ext.height) * 0.5).round(), px, "\u{203A}", t::ACCENT, false);
+            } else {
+                b.push_round_rect(x0, ry, card_w, row_h, r, t::RAISED);
+            }
+            match &item.kind {
+                MenuItemKind::ServerRow(entry) => draw_revamp_server_row(b, name_col_x, players_col_right, ping_col_right, ry + (3.0 * scale).round(), row_h - (6.0 * scale).round(), entry, item.enabled, scale),
+                _ => {
+                    let px = (14.0 * scale).round();
+                    let col = if is_sel { t::TEXT } else if item.enabled { t::TEXT2 } else { t::DISABLED };
+                    let txt = b.atlas.truncate_to_width(px, &item.label, card_w - (40.0 * scale).round());
+                    let ext = b.atlas.measure_text(px, &txt);
+                    b.push_text(name_col_x, ry + ((row_h - ext.height) * 0.5).floor(), px, &txt, col, false);
+                }
+            }
+            ry += row_h + row_gap;
+        }
+        if has_scroll {
+            draw_scrollbar(b, x0 + list_w - (4.0 * scale).round(), rows_y, (vis_cap as f32 * (row_h + row_gap) - row_gap).max(12.0), start, vis_cap, row_indices.len(), scale);
+        } else if rows_bottom - ry > (60.0 * scale).round() {
+            // A short list says it is all there is instead of leaving a hole.
+            let hpx = (12.0 * scale).round();
+            let hint = "That's every server. Refresh to look again.";
+            let ext = b.atlas.measure_text(hpx, hint);
+            b.push_text(x0 + ((list_w - ext.width) * 0.5).floor(), ry + (14.0 * scale).round(), hpx, hint, t::MUTED, false);
+        }
+    }
+
+    // Right: the selected server, or the news.
+    let dx = x0 + list_w + gap;
+    let dw = x0 + inner_w - dx;
+    let card = Rect::new(dx, cy, dw, body_h);
+    let r = (12.0 * scale).round();
+    b.push_gradient(card.x, card.y, card.w, card.h, r, Rgba::new(255, 255, 255, 16), Rgba::new(255, 255, 255, 6));
+    b.push_outline(card.x, card.y, card.w, card.h, r, scale.max(1.0), t::HAIRLINE);
+    match page.selected_item().map(|i| &i.kind) {
+        Some(MenuItemKind::ServerRow(e)) => draw_server_detail(b, card, e, scale),
+        _ => draw_news(b, card, &menu.news, scale),
+    }
+
+    draw_revamp_footer(b, panel, pad_x, panel.y + panel.h - footer_h, footer_h, menu, page, scale);
+    full
+}
+
+/// Pushes `text` wrapped to `w` from `y`, at most `max_lines` lines (the last one cut with "...").
+/// Returns the y under it.
+#[allow(clippy::too_many_arguments)]
+fn push_wrapped(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, px: f32, line_h: f32, text: &str, max_lines: usize, color: Rgba) -> f32 {
+    let lines = b.atlas.wrap_text(px, text, w);
+    let mut y = y;
+    for (i, line) in lines.iter().take(max_lines).enumerate() {
+        let line = if i + 1 == max_lines && lines.len() > max_lines { b.atlas.truncate_to_width(px, &format!("{line} \u{2026}"), w) } else { line.clone() };
+        b.push_text(x, y, px, &line, color, false);
+        y += line_h;
+    }
+    y
+}
+
+/// A wide button with a key cap: `[Enter] Join`. Returns its width.
+#[allow(clippy::too_many_arguments)]
+fn draw_key_button(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, key: &str, label: &str, primary: bool, enabled: bool, scale: f32) -> f32 {
+    let px = (14.0 * scale).round();
+    let kpx = (12.0 * scale).round();
+    let pad = (16.0 * scale).round();
+    let cap_h = (22.0 * scale).round();
+    let kw = b.atlas.measure_text(kpx, key).width + (14.0 * scale).round();
+    let lw = b.atlas.measure_text(px, label).width;
+    let w = (pad * 2.0 + kw.max(cap_h) + (10.0 * scale).round() + lw).round();
+    let r = (t::R_CARD * scale).round();
+    let (fill, text_col) = if !enabled { (t::RAISED, t::DISABLED) } else if primary { (t::ACCENT, t::ON_ACCENT) } else { (t::RAISED_HI, t::TEXT) };
+    b.push_round_rect(x, y, w, h, r, fill);
+    if !primary || !enabled {
+        b.push_outline(x, y, w, h, r, scale.max(1.0), t::HAIRLINE);
+    }
+    let cap_y = y + ((h - cap_h) * 0.5).round();
+    let cw = if primary && enabled {
+        // Dark cap on the rose button.
+        let cw = kw.max(cap_h).round();
+        b.push_round_rect(x + pad, cap_y, cw, cap_h, (5.0 * scale).round(), Rgba::new(34, 10, 22, 70));
+        let ext = b.atlas.measure_text(kpx, key);
+        b.push_text((x + pad + (cw - ext.width) * 0.5).round(), (cap_y + (cap_h - ext.height) * 0.5).round(), kpx, key, t::ON_ACCENT, false);
+        cw
+    } else {
+        t::key_cap(b, x + pad, cap_y, cap_h, kpx, key, false, scale, if enabled { 255 } else { 120 })
+    };
+    let ext = b.atlas.measure_text(px, label);
+    b.push_text(x + pad + cw + (10.0 * scale).round(), y + ((h - ext.height) * 0.5).round(), px, label, text_col, false);
+    w
+}
+
+/// Right panel with a server selected: everything the list knows about it, Join and Copy.
+fn draw_server_detail(b: &mut QuadBuilder<'_>, card: Rect, e: &ServerEntry, scale: f32) {
+    let d = &e.details;
+    let pad = (24.0 * scale).round();
+    let x = card.x + pad;
+    let w = card.w - pad * 2.0;
+    let mut y = card.y + pad;
+
+    // Head: the initial in a rose badge, the name, the host and the version.
+    let badge = (56.0 * scale).round();
+    b.push_round_rect(x, y, badge, badge, (14.0 * scale).round(), t::alpha(t::ACCENT, 44));
+    let initial = e.name.chars().find(char::is_ascii_alphanumeric).map_or('#', |c| c.to_ascii_uppercase()).to_string();
+    let ipx = (30.0 * scale).round();
+    let iext = b.atlas.measure_text(ipx, &initial);
+    b.push_text((x + (badge - iext.width) * 0.5).round(), (y + (badge - iext.height) * 0.5).round(), ipx, &initial, t::ACCENT, false);
+    let tx = x + badge + (16.0 * scale).round();
+    let tw = (x + w - tx).max(60.0);
+    let name_px = (26.0 * scale).round();
+    let name = b.atlas.truncate_to_width(name_px, &e.name, tw);
+    b.push_text(tx, y - (1.0 * scale).round(), name_px, &name, t::TEXT, false);
+    let spx = (13.0 * scale).round();
+    let chip_h = (20.0 * scale).round();
+    let line2 = y + (36.0 * scale).round();
+    let mut cx = tx;
+    if !e.host_name.is_empty() {
+        let host = format!("{} Hosted by {}", crate::icons::icon_char(crate::icons::ui::PERSON), e.host_name);
+        let host = truncate_with_icons(b, spx, &host, tw * 0.55);
+        b.push_text_with_icons(cx, line2 + ((chip_h - b.atlas.measure_text(spx, "Ag").height) * 0.5).round(), spx, &host, t::TEXT2);
+        cx += b.measure_with_icons(spx, &host) + (12.0 * scale).round();
+    }
+    let cpx = (12.0 * scale).round();
+    if d.coop {
+        cx += t::chip(b, cx, line2, chip_h, cpx, "Co-op Story", t::ACCENT, scale) + (6.0 * scale).round();
+    }
+    if !e.mp_version.is_empty() {
+        let v = format!("v{}", e.mp_version.trim_start_matches(['v', 'V']));
+        t::chip(b, cx, line2, chip_h, cpx, &v, if e.version_mismatch { t::BAD } else { t::GOOD }, scale);
+    }
+    y += badge + (18.0 * scale).round();
+
+    // Can I join? The badge's word and its whole reason, in its colour.
+    let level_col = match e.badge_level {
+        0 => t::GOOD,
+        1 => t::WARN,
+        _ => t::BAD,
+    };
+    let state = match e.badge_level {
+        0 => "Can join",
+        1 => "Joins, with limits",
+        _ if d.cannot_join => "Can't join",
+        _ => "Can't join as is",
+    };
+    let rpx = (13.0 * scale).round();
+    let line_h = (19.0 * scale).round();
+    let reason = if d.reason.is_empty() || d.reason == e.badge { String::new() } else { d.reason.clone() };
+    let reason_lines = b.atlas.wrap_text(rpx, &reason, w - (28.0 * scale).round()).len().min(2);
+    let box_h = (40.0 * scale).round() + reason_lines as f32 * line_h;
+    b.push_round_rect(x, y, w, box_h, (t::R_CARD * scale).round(), t::alpha(level_col, 24));
+    b.push_round_rect(x, y + (8.0 * scale).round(), (3.0 * scale).round().max(2.0), box_h - (16.0 * scale).round(), 1.5 * scale, level_col);
+    let hpx = (15.0 * scale).round();
+    b.push_text(x + (14.0 * scale).round(), y + (11.0 * scale).round(), hpx, state, level_col, false);
+    if !e.badge.is_empty() && e.badge_level > 0 {
+        let sw = b.atlas.measure_text(hpx, state).width;
+        let bw = t::chip_width(b, cpx, &e.badge, scale);
+        if sw + bw + (40.0 * scale).round() < w {
+            t::chip(b, x + w - bw - (12.0 * scale).round(), y + (10.0 * scale).round(), chip_h, cpx, &e.badge, level_col, scale);
+        }
+    }
+    push_wrapped(b, x + (14.0 * scale).round(), y + (34.0 * scale).round(), w - (28.0 * scale).round(), rpx, line_h, &reason, 2, t::TEXT2);
+    y += box_h + (16.0 * scale).round();
+
+    // What the owner wrote, then the tags.
+    let btn_h = (42.0 * scale).round();
+    let btn_y = card.bottom() - pad - btn_h;
+    if !d.description.is_empty() {
+        y = push_wrapped(b, x, y, w, (15.0 * scale).round(), (22.0 * scale).round(), &d.description, 3, t::TEXT2) + (10.0 * scale).round();
+    }
+    if !d.tags.is_empty() {
+        let mut tx = x;
+        for tag in &d.tags {
+            let tw = t::chip_width(b, cpx, tag, scale);
+            if tx + tw > x + w {
+                break;
+            }
+            tx += t::chip(b, tx, y, chip_h, cpx, tag, t::TEXT2, scale) + (6.0 * scale).round();
+        }
+        y += chip_h + (16.0 * scale).round();
+    }
+
+    // Facts: three columns, two rows.
+    b.push_rect(x, y, w, scale.round().max(1.0), t::DIVIDER);
+    y += (14.0 * scale).round();
+    let col_w = (w / 3.0).floor();
+    let cap_px = (11.0 * scale).round();
+    let val_px = (17.0 * scale).round();
+    let cell_h = (62.0 * scale).round();
+    let ping = if e.ping_ms > 0 { format!("{} ms", e.ping_ms) } else if d.ping_note.is_empty() { "\u{2014}".to_owned() } else { d.ping_note.clone() };
+    let facts: [(&str, String, Rgba); 6] = [
+        ("PLAYERS", format!("{} / {}", e.players, e.max_players), if e.is_full { t::WARN } else { t::TEXT }),
+        ("PING", ping, if e.ping_ms > 0 { t::TEXT } else { t::MUTED }),
+        ("UP FOR", if d.uptime.is_empty() { "\u{2014}".to_owned() } else { d.uptime.clone() }, t::TEXT),
+        ("CONNECTION", if e.uses_tunnel { "IP hidden".to_owned() } else { "Direct".to_owned() }, if e.uses_tunnel { t::INFO } else { t::TEXT }),
+        ("MODS", if d.mods_count == 0 { "None needed".to_owned() } else { format!("{} needed", d.mods_count) }, if d.mods_count == 0 { t::TEXT } else { t::WARN }),
+        ("REGION", if e.region.is_empty() { "\u{2014}".to_owned() } else { e.region.clone() }, t::TEXT),
+    ];
+    for (i, (cap, val, col)) in facts.iter().enumerate() {
+        let fx = x + (i % 3) as f32 * col_w;
+        let fy = y + (i / 3) as f32 * cell_h;
+        b.push_text(fx, fy, cap_px, cap, t::MUTED, false);
+        let mut vx = fx;
+        if *cap == "PING" && e.ping_ms > 0 {
+            let full = (14.0 * scale).round();
+            vx += t::signal_bars(b, fx, fy + (36.0 * scale).round(), full, crate::model::ping_bars(e.ping_ms), t::ping_color(e.ping_ms), scale) + (8.0 * scale).round();
+        }
+        let v = b.atlas.truncate_to_width(val_px, val, col_w - (12.0 * scale).round() - (vx - fx));
+        b.push_text(vx, fy + (18.0 * scale).round(), val_px, &v, *col, false);
+        if *cap == "PLAYERS" {
+            let bw = (col_w - (36.0 * scale).round()).min(120.0 * scale);
+            let bar_h = (4.0 * scale).round().max(2.0);
+            let fill = if e.max_players == 0 { 0.0 } else { (f32::from(e.players) / f32::from(e.max_players)).clamp(0.0, 1.0) };
+            let vw = b.atlas.measure_text(val_px, &v).width;
+            let (bx, bwid) = (fx + vw + (12.0 * scale).round(), (bw - vw - (12.0 * scale).round()).max(24.0 * scale));
+            let byy = fy + (29.0 * scale).round();
+            b.push_round_rect(bx, byy, bwid, bar_h, bar_h * 0.5, t::BAR_OFF);
+            if fill > 0.0 {
+                b.push_round_rect(bx, byy, (bwid * fill).round().max(bar_h), bar_h, bar_h * 0.5, if e.is_full { t::WARN } else { t::CYAN });
+            }
+        }
+    }
+    y += cell_h * 2.0;
+
+    // Requirements and the website, one line each.
+    let mut lines: Vec<(u8, String, Rgba)> = Vec::new();
+    if d.coop {
+        lines.push((crate::icons::ui::GANGS, "Co-op Story: pick Jason, Lucia or your own character".to_owned(), t::ACCENT));
+    }
+    if d.password {
+        lines.push((crate::icons::ui::LOCK, "Locked: Enter asks for the password".to_owned(), t::WARN));
+    }
+    if d.requires_account {
+        lines.push((crate::icons::ui::SHIELD, "Needs an account on this server (sign in after you join)".to_owned(), t::WARN));
+    }
+    if !d.website.is_empty() {
+        lines.push((crate::icons::ui::BRIEF, d.website.clone(), t::INFO));
+    }
+    if !e.address.is_empty() {
+        lines.push((crate::icons::ui::LOCATION, e.address.clone(), t::TEXT2));
+    }
+    let lpx = (13.0 * scale).round();
+    let lh = (24.0 * scale).round();
+    for (icon, text, col) in lines {
+        if y + lh > btn_y - (8.0 * scale).round() {
+            break;
+        }
+        let text = format!("{}  {text}", crate::icons::icon_char(icon));
+        let text = truncate_with_icons(b, lpx, &text, w);
+        b.push_text_with_icons(x, y, lpx, &text, col);
+        y += lh;
+    }
+
+    // Join and Copy.
+    let join = if d.cannot_join { "Can't join" } else if d.password { "Join with password" } else { "Join" };
+    let jw = draw_key_button(b, x, btn_y, btn_h, "Enter", join, true, !d.cannot_join, scale);
+    let copy = if e.uses_tunnel { "Copy link" } else { "Copy address" };
+    draw_key_button(b, x + jw + (12.0 * scale).round(), btn_y, btn_h, "\u{203A}", copy, false, true, scale);
+}
+
+/// Right panel with nothing selected: the version and what is new (from the news feed, or the
+/// text that came with this version when it could not be loaded).
+fn draw_news(b: &mut QuadBuilder<'_>, card: Rect, news: &crate::model::NewsFeed, scale: f32) {
+    let pad = (24.0 * scale).round();
+    let x = card.x + pad;
+    let w = card.w - pad * 2.0;
+    let mut y = card.y + pad;
+    b.push_text(x, y, (11.0 * scale).round(), "VICE LINK", t::ACCENT, false);
+    let cpx = (12.0 * scale).round();
+    let chip_h = (22.0 * scale).round();
+    if !news.installed.is_empty() {
+        let (label, col) = if news.update_available() {
+            (format!("v{} available", news.latest.trim_start_matches(['v', 'V'])), t::WARN)
+        } else if news.latest.is_empty() {
+            (format!("v{}", news.installed.trim_start_matches(['v', 'V'])), t::TEXT2)
+        } else {
+            ("Up to date".to_owned(), t::GOOD)
+        };
+        let cw = t::chip_width(b, cpx, &label, scale);
+        t::chip(b, x + w - cw, y - (2.0 * scale).round(), chip_h, cpx, &label, col, scale);
+    }
+    y += (18.0 * scale).round();
+    b.push_text(x, y, (28.0 * scale).round(), "What's new", t::TEXT, false);
+    y += (48.0 * scale).round();
+
+    if !news.error.is_empty() {
+        let h = (54.0 * scale).round();
+        b.push_round_rect(x, y, w, h, (t::R_CARD * scale).round(), t::alpha(t::WARN, 22));
+        b.push_text(x + (14.0 * scale).round(), y + (9.0 * scale).round(), (14.0 * scale).round(), "Could not load the news", t::WARN, false);
+        let why = b.atlas.truncate_to_width((12.0 * scale).round(), &news.error, w - (28.0 * scale).round());
+        b.push_text(x + (14.0 * scale).round(), y + (30.0 * scale).round(), (12.0 * scale).round(), &why, t::TEXT2, false);
+        y += h + (14.0 * scale).round();
+    }
+
+    let hint_y = card.bottom() - pad - (18.0 * scale).round();
+    let limit = hint_y - (16.0 * scale).round();
+    let tpx = (17.0 * scale).round();
+    let dpx = (12.0 * scale).round();
+    let lpx = (13.0 * scale).round();
+    let lh = (19.0 * scale).round();
+    let mut drew_image = false;
+    for (n, item) in news.items.iter().enumerate() {
+        if y + (48.0 * scale).round() > limit {
+            break;
+        }
+        if n > 0 {
+            b.push_rect(x, y, w, scale.round().max(1.0), t::DIVIDER);
+            y += (14.0 * scale).round();
+        }
+        // The newest item with a picture shows it full width (16:9), once.
+        if let Some(key) = item.image.filter(|&k| !drew_image && crate::icons::icon_atlas().is_some_and(|a| a.uv(k).is_some())) {
+            let ih = (w * 9.0 / 16.0).round();
+            if y + ih + (60.0 * scale).round() <= limit {
+                b.push_image_cover(x, y, w, ih, (t::R_CARD * scale).round(), key);
+                b.push_outline(x, y, w, ih, (t::R_CARD * scale).round(), scale.max(1.0), t::HAIRLINE);
+                y += ih + (14.0 * scale).round();
+                drew_image = true;
+            }
+        }
+        let date_w = b.atlas.measure_text(dpx, &item.date).width;
+        let title = b.atlas.truncate_to_width(tpx, &item.title, w - date_w - (16.0 * scale).round());
+        b.push_text(x, y, tpx, &title, t::TEXT, false);
+        b.push_text(x + w - date_w, y + (4.0 * scale).round(), dpx, &item.date, t::MUTED, false);
+        y += (28.0 * scale).round();
+        let bullet_w = (16.0 * scale).round();
+        'lines: for line in &item.lines {
+            for (i, part) in b.atlas.wrap_text(lpx, line, w - bullet_w).iter().enumerate() {
+                if y + lh > limit {
+                    break 'lines;
+                }
+                if i == 0 {
+                    b.push_round_rect(x + (2.0 * scale).round(), y + (7.0 * scale).round(), (5.0 * scale).round(), (5.0 * scale).round(), 2.5 * scale, t::ACCENT);
+                }
+                b.push_text(x + bullet_w, y, lpx, part, t::TEXT2, false);
+                y += lh;
+            }
+        }
+        y += (12.0 * scale).round();
+    }
+
+    let hpx = (13.0 * scale).round();
+    let hint = format!("{} Pick a server on the left to see everything about it", crate::icons::icon_char(crate::icons::ui::ARROW));
+    b.push_text_with_icons(x, hint_y, hpx, &hint, t::MUTED);
+}
+
 /// One server card's contents: name and version chip, a line of facts as chips, the players
 /// with a fill bar, and the ping with signal bars.
 #[allow(clippy::too_many_arguments)]
@@ -1035,6 +1611,9 @@ fn draw_revamp_server_row(b: &mut QuadBuilder<'_>, name_col_x: f32, players_col_
         x += b.measure_with_icons(sub_px, &host) + (10.0 * scale).round();
     }
     let mut chips: Vec<(&str, Rgba)> = Vec::new();
+    if entry.details.coop {
+        chips.push(("Co-op", t::ACCENT));
+    }
     if !entry.badge.is_empty() {
         chips.push((entry.badge.as_str(), match entry.badge_level { 0 => t::GOOD, 1 => t::WARN, _ => t::BAD }));
     }
