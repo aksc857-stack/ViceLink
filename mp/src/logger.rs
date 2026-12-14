@@ -344,74 +344,11 @@ fn local_hms_ms() -> (u16, u16, u16, u16) {
     (h, m, s, ms)
 }
 
-/// `line` with IP addresses hidden, for lines that may end up in a log players send to others.
-/// IPv4 `a.b.c.d` becomes `<ip>` (loopback and `0.x` stay); a bracketed IPv6 `[..]` becomes `[<ip>]`.
-// shortcut: an IPv4 whose four parts are all single digits (the game build "1.0.2.1") is kept,
-// so 1.1.1.1-style addresses are kept too; upgrade to a real IP scan if that ever matters.
-pub fn mask_ips(line: &str) -> String {
-    let b = line.as_bytes();
-    let mut out = String::with_capacity(line.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'[' {
-            if let Some(end) = line[i..].find(']') {
-                let inner = &line[i + 1..i + end];
-                if inner.contains(':') && inner.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.' || c == '%') {
-                    out.push_str("[<ip>]");
-                    i += end + 1;
-                    continue;
-                }
-            }
-        }
-        let starts_token = b[i].is_ascii_digit() && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'.'));
-        if starts_token {
-            let mut j = i;
-            let mut parts: Vec<u32> = Vec::new();
-            loop {
-                let k = j;
-                while j < b.len() && b[j].is_ascii_digit() && j - k < 4 {
-                    j += 1;
-                }
-                if j == k {
-                    break;
-                }
-                parts.push(line[k..j].parse().unwrap_or(999));
-                if parts.len() < 4 && j + 1 < b.len() && b[j] == b'.' && b[j + 1].is_ascii_digit() {
-                    j += 1;
-                } else {
-                    break;
-                }
-            }
-            let ends_token = j >= b.len() || !(b[j].is_ascii_alphanumeric() || (b[j] == b'.' && b.get(j + 1).is_some_and(u8::is_ascii_digit)));
-            if parts.len() == 4 && ends_token && parts.iter().all(|&p| p <= 255) {
-                let keep = parts[0] == 127 || parts[0] == 0 || parts.iter().all(|&p| p < 10);
-                out.push_str(if keep { &line[i..j] } else { "<ip>" });
-                i = j;
-                continue;
-            }
-            out.push_str(&line[i..j.max(i + 1)]);
-            i = j.max(i + 1);
-            continue;
-        }
-        let ch = line[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
+/// IP addresses hidden from a log line (shared with the reports, see `vicelink_report::privacy`).
+pub use vicelink_report::mask_ips;
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn mask_ips_hides_addresses_only() {
-        use super::mask_ips;
-        assert_eq!(mask_ips("joined from 203.0.113.9:27460 ok"), "joined from <ip>:27460 ok");
-        assert_eq!(mask_ips("from [2001:db8::1]:27460"), "from [<ip>]:27460");
-        assert_eq!(mask_ips("127.0.0.1:27460 build 1.0.2.1 v0.19.1"), "127.0.0.1:27460 build 1.0.2.1 v0.19.1");
-        assert_eq!(mask_ips("LAN 192.168.1.20, x1.2.3.4 999.1.1.1 ع 10.0.0.5"), "LAN <ip>, x1.2.3.4 999.1.1.1 ع <ip>");
-        assert_eq!(mask_ips("1.2.3.4.5 and [abc]"), "1.2.3.4.5 and [abc]");
-    }
-
     use super::*;
     use tempfile::tempdir;
 

@@ -1093,6 +1093,9 @@ fn run_ui_input_loop(
                         ));
                     }
                 }
+                MenuSessionAction::SendLogs(note) => {
+                    crate::report::start(paths.data_dir.clone(), paths.log_path.clone(), ctrl.config.to_log_string(), note, logger.clone());
+                }
                 MenuSessionAction::SendChat(text) => {
                     let now_chat = Instant::now();
                     let (text, echo) = match crate::chat::prepare_outgoing(&text) {
@@ -1103,6 +1106,10 @@ fn run_ui_input_loop(
                                 crate::chat::push_line("Chat", &note, now_chat);
                                 ctrl.refresh_hud();
                             }
+                            (String::new(), false)
+                        }
+                        crate::chat::Outgoing::SendLogs(note) => {
+                            crate::report::start(paths.data_dir.clone(), paths.log_path.clone(), ctrl.config.to_log_string(), note, logger.clone());
                             (String::new(), false)
                         }
                     };

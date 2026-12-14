@@ -1,6 +1,7 @@
 # Vice Link dedicated server (vicelink-server, crate vicelink-mp-server) for Linux.
 #
-# Build from the repository root (it needs mp-server/ and crates/vicelink-mp-proto/):
+# Build from the repository root (it needs mp-server/, crates/vicelink-mp-proto/ and
+# crates/vicelink-report/):
 #   docker build -f mp-server/deploy/Dockerfile -t vicelink-mp-server:current .
 # or use mp-server/deploy/docker-compose.yml (deploy.sh does both).
 
@@ -8,14 +9,15 @@ FROM rust:1-bookworm AS builder
 
 WORKDIR /build
 
-# Only the two crates the server needs, in a tiny workspace of their own (the repository's
+# Only the crates the server needs, in a tiny workspace of their own (the repository's
 # root workspace also holds Windows-only crates). The root Cargo.lock pins the versions.
 COPY Cargo.lock Cargo.lock
 COPY crates/vicelink-mp-proto crates/vicelink-mp-proto
+COPY crates/vicelink-report crates/vicelink-report
 COPY mp-server mp-server
 # The weapon names table is shared with the mod (weapon_names.rs includes it by path).
 COPY mp/src/weapons_table.rs mp/src/weapons_table.rs
-RUN printf '[workspace]\nmembers = ["mp-server", "crates/vicelink-mp-proto"]\nresolver = "3"\n' > Cargo.toml
+RUN printf '[workspace]\nmembers = ["mp-server", "crates/vicelink-mp-proto", "crates/vicelink-report"]\nresolver = "3"\n' > Cargo.toml
 RUN cargo build --release -p vicelink-mp-server --bin vicelink-server \
     && strip target/release/vicelink-server
 
@@ -32,7 +34,7 @@ RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin vice
 COPY --from=builder /build/target/release/vicelink-server /usr/local/bin/vicelink-server
 
 USER vicelink
-# server.ini, bans.txt, economy.txt, server.id, logs/, backups/, console.cmd and the owner's
+# server.ini, bans.txt, economy.txt, server.id, logs/, backups/, reports/, console.cmd and the owner's
 # scripts/ (name.wasm + name.toml, docs/SCRIPTING.md; built into the binary's default features) live here.
 WORKDIR /data
 VOLUME ["/data"]

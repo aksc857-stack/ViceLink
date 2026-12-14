@@ -73,6 +73,7 @@ Console (runs as the owner and can do everything, also to owners; no /login):
   money <player> | inv <player> | give/take <player> cash|bank <amount> | give/take <player> weapon <name>
   save | backup
   scripts | scripts reload | scripts off <name>   (owner scripts, docs/SCRIPTING.md)
+  sendlogs [note]   (encrypted report for the Vice Link team in reports/; nothing is uploaded)
   update-notice <seconds> <reason>   (countdown for every player, then a clean stop)
   update-cancel | stop";
 
@@ -414,6 +415,7 @@ enum Route {
     Who,
     Invite,
     Backup,
+    SendLogs,
     Stop,
     /// Run on the server thread as admin ([`CONSOLE_SERVER_COMMANDS`]).
     Server,
@@ -430,6 +432,7 @@ fn route(line: &str) -> Route {
         "who" => Route::Who,
         "invite" => Route::Invite,
         "backup" => Route::Backup,
+        "sendlogs" => Route::SendLogs,
         "stop" | "quit" | "exit" => Route::Stop,
         "scripts" => Route::Server,
         c if CONSOLE_SERVER_COMMANDS.contains(&c) => Route::Server,
@@ -555,6 +558,7 @@ impl Console<'_> {
                     }
                 }
             }
+            Route::SendLogs => vicelink_mp_server::report::sendlogs(self.data_dir, &self.saved_files, line).iter().for_each(|l| out(l)),
             Route::Stop => return true,
             Route::Server => {
                 let replies = self.handle.console(line);
@@ -643,6 +647,7 @@ mod tests {
         assert_eq!(route("who"), Route::Who);
         assert_eq!(route("invite"), Route::Invite);
         assert_eq!(route("backup"), Route::Backup);
+        assert_eq!(route("SendLogs lag at 20"), Route::SendLogs);
         assert_eq!(route("stop"), Route::Stop);
         for cmd in ["ban Bob", "unban bob", "bans", "say hi", "announce hi", "give Bob cash 5", "take Bob bank 5", "inv Bob", "money Bob", "kick Bob", "save", "update-notice 60 New version", "update-cancel", "staff add 3 helper", "audit", "undo 4", "reports", "player 2", "password abc", "scripts", "scripts reload", "scripts off welcome"] {
             assert_eq!(route(cmd), Route::Server, "{cmd}");

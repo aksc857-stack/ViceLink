@@ -140,6 +140,8 @@ pub enum MenuSessionAction {
     },
     /// Send a chat message (already sanitized) to everyone in the session.
     SendChat(String),
+    /// Make a private log report for the Vice Link team, with this note (0.20.0).
+    SendLogs(String),
 }
 
 /// Side effects requested by [`MpMenuController`] after processing input events.
@@ -1128,6 +1130,7 @@ impl MpMenuController {
                 }
             }
             UiAction::Triggered(id) => match id.as_str() {
+                "about_sendlogs" => fx.session_action = Some(MenuSessionAction::SendLogs(String::new())),
                 "account_sign_in" => fx.account_action = Some(AccountAction::SignIn),
                 "account_cancel" => fx.account_action = Some(AccountAction::Cancel),
                 "account_sign_out" => fx.account_action = Some(AccountAction::SignOut),
@@ -2658,6 +2661,8 @@ fn build_mp_menu(
             MenuItem::label("about_what", "Vice Link", "play GTA VI online with friends"),
             MenuItem::label("about_host", "Host", "share a link or address, friends join"),
             MenuItem::label("about_help", "Help", "your log: mods\\ViceLink\\ViceLink.log"),
+            MenuItem::action("about_sendlogs", "Send Logs to the Vice Link Team")
+                .with_detail("saves an encrypted report only the team can open (or /sendlogs <note> in chat)"),
             // Required credit (LICENSE-ATTRIBUTION.md, GPL-3.0 7(b)/(c)); Vice Link is a modified version.
             MenuItem::label("about_mod", "Vice Link", "modified version of GotTwoApples MP"),
             MenuItem::label("about_credit", "Based on", "GotTwoApples by TideOPL and contributors"),

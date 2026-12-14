@@ -19,6 +19,7 @@ pub mod heartbeat;
 pub mod logging;
 pub mod registry;
 pub mod scripts;
+pub mod report;
 pub mod server;
 pub mod session_events;
 pub mod tunnel;

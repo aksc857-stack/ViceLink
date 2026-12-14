@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 vicelink-mp-proto = { path = "../crates/vicelink-mp-proto" }
+vicelink-report = { path = "../crates/vicelink-report" }
 log = "0.4"
 # Server scripts (docs/SCRIPTING.md): a pure-Rust Wasm interpreter with fuel metering, no JIT.
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"], optional = true }

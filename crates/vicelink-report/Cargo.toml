@@ -1,0 +1,25 @@
+[package]
+name = "vicelink-report"
+version = "0.19.1"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+description = "Private log reports (.vlr): a bundle of cleaned logs, sealed so only the Vice Link team can open it."
+
+# Every dependency is a widely used, audited RustCrypto / dalek crate (or the pure-Rust deflate
+# std itself uses for backtraces), with default features off where they pull more than needed.
+[dependencies]
+# X25519 key agreement: the sender's one-time key with the team's public key.
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
+# Authenticated encryption of the bundle (any change to the file makes opening fail).
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+# Turns the X25519 shared secret into the ChaCha20 key and nonce (HKDF-SHA256).
+hkdf = "0.12"
+sha2 = { version = "0.10", default-features = false }
+# OS randomness for the one-time key (already in the lockfile through tempfile).
+getrandom = "0.4"
+# Pure-Rust deflate (no C toolchain for the Linux server image).
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+# The bundle's metadata is JSON so it stays readable and can grow fields.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
