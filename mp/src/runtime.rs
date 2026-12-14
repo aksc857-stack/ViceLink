@@ -228,11 +228,13 @@ fn init_main() {
         g.logger = Some(logger.clone());
     }
     crate::logger::install_panic_hook(logger.clone());
+    crate::diag::install(&logger);
     if crate::crash_log::install(&paths.log_path) {
         logger.info("[crash-log] on (writes only for an unhandled exception, or a recent fault at exit marked as maybe handled)".to_string());
     }
     logger.important(format!(
-        "Vice Link {MP_VERSION} (proto v{PROTO_VERSION}) starting"
+        "Vice Link {MP_VERSION} (build {}, proto v{PROTO_VERSION}) starting",
+        vicelink_diag::BUILD
     ));
     logger.info(format!("DLL path: {}", paths.display_load_path()));
     logger.info(format!("Data dir: {}", paths.data_dir.display()));
@@ -242,7 +244,8 @@ fn init_main() {
     // The old DLL already running in this process: two copies would fight over the same hooks.
     if old_dll_loaded() {
         logger.important(format!(
-            "[migrate] {} is also loaded this session; Vice Link stays off until the game is restarted once",
+            "[{}] [migrate] {} is also loaded this session; Vice Link stays off until the game is restarted once",
+            vicelink_diag::codes::INIT_OLD_DLL,
             crate::paths::OLD_DLL_NAME
         ));
         return;
@@ -294,11 +297,8 @@ fn init_main() {
         config.profile,
     ));
 
-    // Full settings snapshot so a shared log shows exactly how the mod was configured.
-    logger.info(format!(
-        "Config snapshot:\n{}",
-        config.to_log_string().trim_end()
-    ));
+    // Start header: versions, launcher, mods folder, machine and the full settings (secrets hidden).
+    logger.important(crate::diag::start_header(&paths, &config));
 
     crate::account::load(&paths.data_dir);
     crate::stats::init(&paths.data_dir, Some(logger.clone()));
@@ -324,7 +324,8 @@ fn init_main() {
         ));
     } else {
         logger.warn(format!(
-            "rvas.json not found (searched: {:?}); player position / main_tick hook unavailable",
+            "[{}] rvas.json not found (searched: {:?}); player position / main_tick hook unavailable",
+            vicelink_diag::codes::INIT_RVAS,
             RvaTable::candidate_paths(Some(&paths.dll_dir), paths.larp_root.as_deref())
         ));
     }
@@ -333,7 +334,7 @@ fn init_main() {
     let hub = match HookHub::attach_or_create() {
         Ok(h) => h,
         Err(e) => {
-            logger.error(format!("HookHub::attach_or_create failed: {e}"));
+            logger.error(format!("[{}] HookHub::attach_or_create failed: {e}", vicelink_diag::codes::INIT_HOOKHUB));
             return;
         }
     };
@@ -449,6 +450,7 @@ fn run_base_scan_and_hook(
                 "Resolved title_image_base = 0x{base:X} on attempt {attempt} ({:.1}s)",
                 start.elapsed().as_secs_f32()
             ));
+            logger.important(crate::diag::game_build_line(base));
 
             // Register deferred HookHub context so `skin_mtx_*` hooks install lazily ONLY when
             // `[debug]` flags are on OR when the first pose-driven remote player copy appears.
@@ -499,19 +501,20 @@ fn run_base_scan_and_hook(
                     }
                     session_bridge().set_main_tick_active(true);
                     logger.important("Registered HookHub MainTick callback (PRIORITY_MP = 200)");
+                    crate::diag::start_watcher();
                 }
                 Err(e) => {
                     if let Ok(mut g) = handles().lock() {
                         g.pose_debug = pose_rt;
                     }
-                    logger.error(format!("HookHub::register_callsite(MainTick) failed: {e}"));
+                    logger.error(format!("[{}] HookHub::register_callsite(MainTick) failed: {e}", vicelink_diag::codes::INIT_MAIN_TICK));
                 }
             }
             return;
         }
 
         if start.elapsed() >= max_wait {
-            logger.warn("Timed out after 120s waiting for game_scarlett_master.exe image base");
+            logger.warn(format!("[{}] Timed out after 120s waiting for game_scarlett_master.exe image base", vicelink_diag::codes::INIT_TITLE_BASE));
             return;
         }
         let delay = if attempt <= 20 {
@@ -1241,6 +1244,8 @@ pub fn shutdown() {
 
 fn shutdown_inner(join_threads: bool) {
     SHUTDOWN_REQUESTED.store(true, Ordering::Release);
+    // Before the ticks are unhooked: their stopping is not a hang.
+    crate::diag::stop_watcher(join_threads);
     sync_suppression_flags(false, false);
     if let Some(bridge) = SESSION_BRIDGE.get() {
         bridge.set_main_tick_active(false);

@@ -9,6 +9,7 @@ description = "Private log reports (.vlr): a bundle of cleaned logs, sealed so o
 # Every dependency is a widely used, audited RustCrypto / dalek crate (or the pure-Rust deflate
 # std itself uses for backtraces), with default features off where they pull more than needed.
 [dependencies]
+vicelink-diag = { path = "../vicelink-diag" }
 # X25519 key agreement: the sender's one-time key with the team's public key.
 x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
 # Authenticated encryption of the bundle (any change to the file makes opening fail).

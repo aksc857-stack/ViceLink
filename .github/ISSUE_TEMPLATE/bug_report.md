@@ -20,4 +20,4 @@ labels: bug
 **What happened instead:**
 
 
-**Log:** drag your zip here (`mods\ViceLink\ViceLink.log`, and `profile.log` if you were the host). How: [TESTING.md](https://git.gtahub.st/NextMP/ViceLink/src/branch/main/TESTING.md). Never attach `mp.ini`, `account.dat`, `server.ini` or `economy.txt`.
+**Log:** drag your zip here (`mods\ViceLink\ViceLink.log`, `ViceLink.1.log` if the game crashed and you restarted it, and `profile.log` if you were the host; write any `VL-...` code you saw). How: [TESTING.md](https://git.gtahub.st/NextMP/ViceLink/src/branch/main/TESTING.md). Never attach `mp.ini`, `account.dat`, `server.ini` or `economy.txt`.

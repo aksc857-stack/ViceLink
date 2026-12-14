@@ -84,7 +84,7 @@
 | ماذا | الأمر |
 | --- | --- |
 | السجل مباشرة | `sudo docker logs -f vicelink-mp` |
-| ملفات السجل (ملف لكل يوم، تُحفظ 14 يوماً) | `/opt/vicelink/data/logs/` |
+| ملفات السجل (ملف لكل يوم، تُحفظ 14 يوماً؛ 50 MB على الأكثر لكل تشغيل ثم التحذيرات فقط؛ الرموز في [LOG_CODES.md](LOG_CODES.md)) | `/opt/vicelink/data/logs/` |
 | الـ console | `sudo docker attach vicelink-mp`، والخروج منه بـ **Ctrl+P ثم Ctrl+Q** (Ctrl+C يوقف السيرفر) |
 | أمر واحد بدون الـ console | `echo "say Back in 5 minutes" \| sudo tee /opt/vicelink/data/console.cmd` |
 | إيقاف / تشغيل | `cd /opt/vicelink/src/mp-server/deploy && sudo docker compose stop` / `sudo docker compose up -d` |

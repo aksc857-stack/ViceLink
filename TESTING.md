@@ -30,13 +30,17 @@ A screenshot or a short video helps a lot: `Win + Alt + R` starts and stops a re
 
 | File | Who sends it |
 |---|---|
-| `ViceLink.log` | **Everyone** in the session |
-| `ViceLink.old.log` | If it is there (the older part of a big log) |
+| `ViceLink.log` | **Everyone** in the session (the log of the last game start) |
+| `ViceLink.1.log` | If the game **crashed** and you started it again: this is the log of the crashed run (`ViceLink.2.log` … `ViceLink.5.log` are older starts) |
+| `ViceLink-coop-<date>_<time>.log` | Co-op sessions: the one with the date and time of the problem |
 | `profile.log` | The **host** (the one who pressed Host) |
+| `logs\server-<date>.log` | The owner of a **dedicated server** (next to `server.ini`): the day of the problem |
 
 4. Select them, right-click, **Send to → Compressed (zipped) folder**. Name the zip like `0.14.0-YourName-18-57.zip`.
 
-**The game crashed?** Also add `logs\play.log` from the launcher folder.
+**The game crashed?** Also add `logs\play.log` from the launcher folder. Don't start the game again more than four times before you send the logs: each start moves the older logs one place up, and only five are kept.
+
+**You saw a code like `VL-NET-003` or `VL-HANG-001`?** Write it in your report. The list of codes: [docs/LOG_CODES.md](docs/LOG_CODES.md).
 
 **The mod doesn't start or the menu doesn't open?** Run `Install-ViceLink.cmd check` from the zip folder, then copy what it prints into your report.
 
@@ -54,7 +58,8 @@ A screenshot or a short video helps a lot: `Win + Alt + R` starts and stops a re
 ## 5. What is in the log (and what is not)
 
 - **In it:** your player name, the names of the players in the session, the server's name and link, what your character and the mod did, and the time of each line.
-- **Not in it (since 0.14.0):** passwords, your friend key, your friends list, your IP address.
+- **Not in it:** passwords, your friend key, your friends list, IP addresses (shown as `<ip>`), your Windows user name in folder paths (shown as `<user>`).
+- **Also in it:** each start begins with a short header (Vice Link version, launcher, the files in your `mods` folder with their sizes, Windows version, CPU, RAM, graphics card and your Vice Link settings), and each session ends with a summary. If the game freezes, the log names what Vice Link was doing.
 - **Never send** `mp.ini`, `account.dat`, `server.ini` or `economy.txt`: they hold your own settings, sign-in and passwords. We never need them.
 
 ## 6. What to test in 0.14.0

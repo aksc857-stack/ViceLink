@@ -13,13 +13,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use vicelink_diag::text::{RepeatCollapse, SizeCap};
 
 const LOG_CHANNEL_CAPACITY: usize = 8192;
 const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
-/// At startup a log bigger than this is moved to `*.old.log` so the file stays easy to send.
-// Big enough to keep a whole evening of detailed test logging.
-const MAX_LOG_BYTES: u64 = 1024 * 1024 * 1024;
+/// Size cap of one run's `ViceLink.log`: past it only warnings and errors are written
+/// ([`SizeCap`]). A whole evening of detailed logging stays well below it.
+pub const MAX_LOG_BYTES: u64 = 50 * 1024 * 1024;
+/// Earlier runs kept at start: `ViceLink.1.log` (the last run) … `ViceLink.5.log`.
+pub const KEEP_RUNS: u32 = 5;
+/// Co-op session logs (`ViceLink-coop-*.log`) kept, newest first.
+const KEEP_COOP_LOGS: usize = 10;
 
 enum LogMsg {
     Line { important: bool, text: String },
@@ -38,6 +44,8 @@ enum LogMsg {
 pub struct LogHandle {
     tx: SyncSender<LogMsg>,
     dropped: Arc<AtomicU64>,
+    /// Every line ever dropped (`dropped` is reset each time the loss is written to the log).
+    dropped_total: Arc<AtomicU64>,
     join: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
@@ -45,7 +53,8 @@ impl LogHandle {
     /// Spawns the background `mp-log` writer thread writing to `log_path` (and lazily opening
     /// `profile_path` when profiler output arrives).
     pub fn start(log_path: PathBuf, profile_path: PathBuf) -> Self {
-        rotate_if_large(&log_path, MAX_LOG_BYTES);
+        rotate_runs(&log_path, KEEP_RUNS);
+        prune_coop_logs(&log_path, KEEP_COOP_LOGS);
         let (tx, rx) = mpsc::sync_channel::<LogMsg>(LOG_CHANNEL_CAPACITY);
         let dropped = Arc::new(AtomicU64::new(0));
 
@@ -57,6 +66,7 @@ impl LogHandle {
         Self {
             tx,
             dropped,
+            dropped_total: Arc::new(AtomicU64::new(0)),
             join: Arc::new(Mutex::new(handle)),
         }
     }
@@ -84,7 +94,7 @@ impl LogHandle {
     /// Enqueues a pre-formatted `profile.log` summary or hitch block. Never blocks the caller.
     pub fn profile(&self, block: String) {
         if let Err(TrySendError::Full(_)) = self.tx.try_send(LogMsg::Profile(block)) {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+            self.note_drop();
         }
     }
 
@@ -98,7 +108,7 @@ impl LogHandle {
     pub fn coop(&self, msg: impl Into<String>) {
         let line = format!("{} | COOP  | {}\r\n", format_local_hms_ms(), msg.into());
         if let Err(TrySendError::Full(_)) = self.tx.try_send(LogMsg::CoopOnly(line)) {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+            self.note_drop();
         }
     }
 
@@ -111,6 +121,16 @@ impl LogHandle {
     #[inline]
     pub fn dropped_count(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Every line dropped since start (for the session summary).
+    pub fn dropped_total(&self) -> u64 {
+        self.dropped_total.load(Ordering::Relaxed)
+    }
+
+    fn note_drop(&self) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+        self.dropped_total.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Signals the log writer thread to flush and exit, then joins it.
@@ -134,8 +154,9 @@ impl LogHandle {
                 let lost = self.dropped.swap(0, Ordering::Relaxed);
                 if lost > 0 {
                     let note = format!(
-                        "{} | WARN  | {lost} log line(s) were dropped (log queue full)\r\n",
-                        format_local_hms_ms()
+                        "{} | WARN  | [{}] {lost} log line(s) were dropped (log queue full)\r\n",
+                        format_local_hms_ms(),
+                        vicelink_diag::codes::LOG_DROPPED
                     );
                     if self.tx.try_send(LogMsg::Line { important: false, text: note }).is_err() {
                         self.dropped.fetch_add(lost, Ordering::Relaxed);
@@ -143,19 +164,44 @@ impl LogHandle {
                 }
             }
             Err(TrySendError::Full(_)) => {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
+                self.note_drop();
             }
             Err(TrySendError::Disconnected(_)) => {}
         }
     }
 }
 
-/// Moves `path` to `<stem>.old.log` (replacing an older one) when it exceeds `max_bytes`.
-fn rotate_if_large(path: &PathBuf, max_bytes: u64) {
-    if std::fs::metadata(path).is_ok_and(|m| m.len() > max_bytes) {
-        let old = path.with_extension("old.log");
-        let _ = std::fs::remove_file(&old);
-        let _ = std::fs::rename(path, old);
+/// `ViceLink.log` -> `ViceLink.<n>.log`.
+fn run_log_path(path: &std::path::Path, n: u32) -> PathBuf {
+    path.with_extension(format!("{n}.log"))
+}
+
+/// At start: the last run's log becomes `<stem>.1.log`, older ones move up, and the one past
+/// `keep` is deleted. So a player who restarts after a crash still has the crash run's log.
+fn rotate_runs(path: &std::path::Path, keep: u32) {
+    if !path.exists() || keep == 0 {
+        return;
+    }
+    let _ = std::fs::remove_file(run_log_path(path, keep));
+    for n in (1..keep).rev() {
+        let _ = std::fs::rename(run_log_path(path, n), run_log_path(path, n + 1));
+    }
+    let _ = std::fs::rename(path, run_log_path(path, 1));
+}
+
+/// Deletes all but the newest `keep` co-op session logs (their names sort by date).
+fn prune_coop_logs(main: &std::path::Path, keep: usize) {
+    let Some(dir) = main.parent() else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut names: Vec<String> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("ViceLink-coop-") && n.ends_with(".log"))
+        .collect();
+    names.sort();
+    let extra = names.len().saturating_sub(keep);
+    for n in &names[..extra] {
+        let _ = std::fs::remove_file(dir.join(n));
     }
 }
 
@@ -194,34 +240,87 @@ fn open_append_writer(path: &PathBuf) -> Option<BufWriter<File>> {
     Some(BufWriter::with_capacity(8 * 1024, file))
 }
 
+/// What the writer thread does to each line before writing it: fold repeats, keep the size
+/// cap, hide IP addresses and user names in paths.
+struct LineGate {
+    repeats: RepeatCollapse,
+    cap: SizeCap,
+}
+
+impl LineGate {
+    /// The lines to write for `text` (`"<time> | <LEVEL> | msg\r\n"`), each with its importance.
+    fn lines(&mut self, text: &str, important: bool, now: Instant) -> Vec<(String, bool)> {
+        let (stamp, body) = text.split_once(" | ").unwrap_or(("", text));
+        let (flush, write) = self.repeats.offer(body.trim_end(), now);
+        let mut out = Vec::new();
+        if let Some(f) = flush {
+            self.push(&mut out, format!("{stamp} | INFO  | {f}\r\n"), false);
+        }
+        if write {
+            self.push(&mut out, vicelink_diag::text::scrub(text).into_owned(), important);
+        }
+        out
+    }
+
+    /// The count line of repeats that have stopped (`ending`: whatever is left).
+    fn poll(&mut self, now: Instant, ending: bool) -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        if let Some(f) = self.repeats.poll(now, ending) {
+            self.push(&mut out, format!("{} | INFO  | {f}\r\n", format_local_hms_ms()), false);
+        }
+        out
+    }
+
+    fn push(&mut self, out: &mut Vec<(String, bool)>, line: String, important: bool) {
+        let (notice, write) = self.cap.check(line.len(), important);
+        if let Some(n) = notice {
+            out.push((format!("{} | WARN  | {n}\r\n", format_local_hms_ms()), true));
+        }
+        if write {
+            out.push((line, important));
+        }
+    }
+}
+
 fn run_log_thread(log_path: PathBuf, profile_path: PathBuf, rx: mpsc::Receiver<LogMsg>) {
     let mut main_writer = open_append_writer(&log_path);
     let mut prof_writer: Option<BufWriter<File>> = None;
     let mut coop_writer: Option<BufWriter<File>> = None;
     let mut main_dirty = false;
     let mut prof_dirty = false;
+    let mut gate = LineGate { repeats: RepeatCollapse::default(), cap: SizeCap::new(MAX_LOG_BYTES) };
+
+    let write_lines = |lines: Vec<(String, bool)>,
+                           main_writer: &mut Option<BufWriter<File>>,
+                           coop_writer: &mut Option<BufWriter<File>>,
+                           main_dirty: &mut bool| {
+        for (text, important) in lines {
+            if let Some(w) = coop_writer.as_mut() {
+                let _ = w.write_all(text.as_bytes());
+                if important {
+                    let _ = w.flush();
+                }
+            }
+            if main_writer.is_none() {
+                *main_writer = open_append_writer(&log_path);
+            }
+            if let Some(w) = main_writer.as_mut() {
+                let _ = w.write_all(text.as_bytes());
+                if important {
+                    let _ = w.flush();
+                    *main_dirty = false;
+                } else {
+                    *main_dirty = true;
+                }
+            }
+        }
+    };
 
     loop {
         match rx.recv_timeout(FLUSH_INTERVAL) {
             Ok(LogMsg::Line { important, text }) => {
-                if let Some(w) = coop_writer.as_mut() {
-                    let _ = w.write_all(text.as_bytes());
-                    if important {
-                        let _ = w.flush();
-                    }
-                }
-                if main_writer.is_none() {
-                    main_writer = open_append_writer(&log_path);
-                }
-                if let Some(w) = main_writer.as_mut() {
-                    let _ = w.write_all(text.as_bytes());
-                    if important {
-                        let _ = w.flush();
-                        main_dirty = false;
-                    } else {
-                        main_dirty = true;
-                    }
-                }
+                let lines = gate.lines(&text, important, Instant::now());
+                write_lines(lines, &mut main_writer, &mut coop_writer, &mut main_dirty);
             }
             Ok(LogMsg::Profile(block)) => {
                 if prof_writer.is_none() {
@@ -241,7 +340,7 @@ fn run_log_thread(log_path: PathBuf, profile_path: PathBuf, rx: mpsc::Receiver<L
             }
             Ok(LogMsg::CoopOnly(text)) => {
                 if let Some(w) = coop_writer.as_mut() {
-                    let _ = w.write_all(text.as_bytes());
+                    let _ = w.write_all(vicelink_diag::text::scrub(&text).as_bytes());
                 }
             }
             Ok(LogMsg::Flush) => {
@@ -258,6 +357,8 @@ fn run_log_thread(log_path: PathBuf, profile_path: PathBuf, rx: mpsc::Receiver<L
                 }
             }
             Ok(LogMsg::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
+                let lines = gate.poll(Instant::now(), true);
+                write_lines(lines, &mut main_writer, &mut coop_writer, &mut main_dirty);
                 if let Some(w) = coop_writer.as_mut() {
                     let _ = w.flush();
                 }
@@ -270,6 +371,8 @@ fn run_log_thread(log_path: PathBuf, profile_path: PathBuf, rx: mpsc::Receiver<L
                 break;
             }
             Err(RecvTimeoutError::Timeout) => {
+                let lines = gate.poll(Instant::now(), false);
+                write_lines(lines, &mut main_writer, &mut coop_writer, &mut main_dirty);
                 if let Some(w) = coop_writer.as_mut() {
                     let _ = w.flush();
                 }
@@ -371,5 +474,65 @@ mod tests {
         let prof_text = std::fs::read_to_string(&prof_path).expect("read profile log");
         assert!(prof_text.contains("12:00:00 | 60 fps"));
         assert_eq!(log.dropped_count(), 0);
+    }
+
+    #[test]
+    fn each_start_keeps_the_earlier_runs() {
+        let dir = tempdir().expect("tempdir");
+        let log_path = dir.path().join("ViceLink.log");
+        for run in 1..=7 {
+            let log = LogHandle::start(log_path.clone(), dir.path().join("profile.log"));
+            log.important(format!("run {run}"));
+            log.shutdown();
+        }
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap_or_default();
+        assert!(read("ViceLink.log").contains("run 7") && !read("ViceLink.log").contains("run 6"));
+        assert!(read("ViceLink.1.log").contains("run 6"));
+        assert!(read("ViceLink.5.log").contains("run 2"));
+        assert!(!dir.path().join("ViceLink.6.log").exists());
+    }
+
+    #[test]
+    fn coop_logs_past_the_newest_ten_are_deleted() {
+        let dir = tempdir().expect("tempdir");
+        for i in 0..12 {
+            std::fs::write(dir.path().join(format!("ViceLink-coop-2026-12-{:02}_10-00-00.log", i + 1)), "x").unwrap();
+        }
+        prune_coop_logs(&dir.path().join("ViceLink.log"), 10);
+        assert!(!dir.path().join("ViceLink-coop-2026-12-02_10-00-00.log").exists());
+        assert!(dir.path().join("ViceLink-coop-2026-12-03_10-00-00.log").exists());
+    }
+
+    #[test]
+    fn written_lines_hide_addresses_and_fold_repeats() {
+        let dir = tempdir().expect("tempdir");
+        let log_path = dir.path().join("ViceLink.log");
+        let log = LogHandle::start(log_path.clone(), dir.path().join("profile.log"));
+        log.info("connecting to 203.0.113.5:27460");
+        for _ in 0..5 {
+            log.warn("model not loaded");
+        }
+        log.info("next");
+        log.shutdown();
+        let text = std::fs::read_to_string(&log_path).unwrap();
+        assert!(text.contains("connecting to <ip>:27460") && !text.contains("203.0.113.5"), "{text}");
+        assert_eq!(text.matches("model not loaded").count(), 1, "{text}");
+        assert!(text.contains("(previous line repeated 4 more times in"), "{text}");
+        assert!(text.contains("next"));
+    }
+
+    #[test]
+    fn the_size_cap_keeps_warnings_and_says_so() {
+        let mut gate = LineGate { repeats: RepeatCollapse::default(), cap: SizeCap::new(200) };
+        let now = Instant::now();
+        let mut written = Vec::new();
+        for i in 0..10 {
+            written.extend(gate.lines(&format!("12:00:00.000 | INFO  | line {i} with some padding text\r\n"), false, now));
+        }
+        written.extend(gate.lines("12:00:00.000 | WARN  | still here\r\n", true, now));
+        let all: String = written.iter().map(|(l, _)| l.as_str()).collect();
+        assert!(all.contains("[VL-LOG-001] log cap reached"), "{all}");
+        assert!(all.contains("still here"));
+        assert!(!all.contains("line 9"));
     }
 }
