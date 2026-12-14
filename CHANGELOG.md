@@ -35,6 +35,11 @@ A test version: please play it and send your logs (`/sendlogs`) before the offic
 - **Up to 200 players**, with a load-test tool; easy setup on Linux (one command) and Windows.
 - **Private reports:** `/sendlogs` makes an encrypted file only the Vice Link team can open; send it anywhere.
 
+### Server browser
+- Each server shows its description, tags, version, players, **real ping** (tunnel servers too), uptime and connection type, with a badge: **green** joins, **yellow** joins with what will not work, **red** cannot join and why (version, full, banned, password, account).
+- **Filters:** name search, lowest ping or most players, hide full or empty, joinable only, tag. Pages instead of the old 30-server limit.
+- A locked server asks for its password before joining (hidden as you type, never saved). **Copy Link / Copy Address** on every server.
+
 ### In-game console
 - Tabs above the chat box (press Up): **Console, Players, Server, Report**, and for staff **Moderation, Bans, Staff, Rules, Logs**.
 - Staff tools: mute, invisible (your position is not sent), go next to a player hidden, player info.
