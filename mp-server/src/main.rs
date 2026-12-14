@@ -21,6 +21,8 @@ use vicelink_mp_server::logging::{DailyFileLog, unix_now, utc_parts};
 use vicelink_mp_server::server::CONSOLE_SERVER_COMMANDS;
 use vicelink_mp_server::{LogLevel, Logger, ServerHandle, local_addresses, start, tunnel};
 
+mod update;
+
 /// Lines written to this file (next to the INI) run as console commands, then it is deleted.
 /// Each line ends with a line break (`echo "say hi" > console.cmd`).
 const COMMAND_FILE_NAME: &str = "console.cmd";
@@ -28,10 +30,15 @@ const COMMAND_FILE_NAME: &str = "console.cmd";
 const BACKUPS_KEPT: usize = 14;
 
 const USAGE: &str = "\
-vicelink-mp-server: GotTwoApples MP v3 dedicated server
+vicelink-server: Vice Link dedicated server
 
 Usage:
-  vicelink-mp-server [OPTIONS]
+  vicelink-server [OPTIONS]          run the server
+  vicelink-server update [OPTIONS]   install the newest signed release safely (--help for more)
+  vicelink-server gen-password       print a strong random password for server.ini
+  vicelink-server new-config <FILE> [key=value ...]
+                                     write a new settings file (the default one with these
+                                     settings filled in); never overwrites
 
 Options:
   --config, -c <FILE>        Path to INI config file (default: vicelink-mp-server.ini next to exe;
@@ -41,7 +48,7 @@ Options:
   --port, -p <PORT>          UDP port to listen on (default: 27460)
   --name, -n <NAME>          Public server name
   --host-name <NAME>         Fixed host player display name
-  --max-players, -m <N>      Maximum players (1..=64, default: 8)
+  --max-players, -m <N>      Maximum players (1..=200, default: 8)
   --public / --private       Advertise server as public or private in INFO queries
   --tunnel / --no-tunnel     Enable or disable Cloudflare Tunnel + WSS bridge
   --cloudflared <PATH>       Explicit path to cloudflared binary
@@ -49,6 +56,8 @@ Options:
   --master-url <URL>         Server list to announce to when public, e.g.
                              https://vicelink.vicelink-mp.workers.dev (https uses curl off Windows)
   --public-address <IP:PORT> Address players connect to, sent to the server list (direct UDP only)
+  --check-config             Check the settings (passwords, server list) and exit: 0 = OK
+  --version, -V              Print the version and exit
   --help, -h                 Show this help message
 
 Environment variables (overridden by flags): MP_NAME, MP_HOST_NAME, MP_PORT, MP_MAX_PLAYERS,
@@ -71,7 +80,7 @@ Console (runs as the owner and can do everything, also to owners; no /login):
   audit [n] | undo <audit id> | reports [n]
   password <new> | password off   (join password, saved to server.ini; private = true needs one)
   money <player> | inv <player> | give/take <player> cash|bank <amount> | give/take <player> weapon <name>
-  save | backup
+  save | backup | perf   (perf: load since the last perf: packets, bytes, tick times, CPU)
   scripts | scripts reload | scripts off <name>   (owner scripts, docs/SCRIPTING.md)
   sendlogs [note]   (encrypted report for the Vice Link team in reports/; nothing is uploaded)
   update-notice <seconds> <reason>   (countdown for every player, then a clean stop)
@@ -117,6 +126,17 @@ fn listing_details(cfg: &Config, data_dir: &Path, public_addr: Option<SocketAddr
 }
 
 fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match argv.first().map(String::as_str) {
+        Some("update") => std::process::exit(update::run(&argv[1..])),
+        Some("gen-password") => {
+            println!("{}", gen_password());
+            return;
+        }
+        Some("new-config") => std::process::exit(new_config(&argv[1..])),
+        _ => {}
+    }
+    let mut check_only = false;
     let mut ini_path: Option<PathBuf> = None;
     let mut overrides: Vec<(&'static str, String)> = Vec::new();
     let env = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
@@ -157,6 +177,11 @@ fn main() {
             "--no-upnp" => overrides.push(("upnp", "false".into())),
             "--master-url" => master_url = Some(take_val("a URL")),
             "--public-address" => public_address = Some(take_val("an ip:port")),
+            "--check-config" => check_only = true,
+            "--version" | "-V" => {
+                println!("vicelink-server {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
             "--help" | "-h" | "/?" => {
                 println!("{USAGE}");
                 return;
@@ -170,6 +195,10 @@ fn main() {
 
     let explicit_ini = ini_path.is_some();
     let ini = ini_path.unwrap_or_else(config::default_ini_path);
+    if check_only && explicit_ini && !ini.is_file() {
+        eprintln!("[ERROR] {} does not exist", ini.display());
+        std::process::exit(2);
+    }
     let data_dir = ini.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let (mut cfg, problems) = if ini.is_file() || explicit_ini {
         if !ini.is_file() {
@@ -188,6 +217,40 @@ fn main() {
             eprintln!("Invalid option {k}: {e}");
             std::process::exit(2);
         }
+    }
+
+    // A dedicated server is reachable by anyone: weak passwords are refused, not warned about.
+    let weak = cfg.weak_passwords();
+    if !weak.is_empty() {
+        for w in &weak {
+            eprintln!("[ERROR] {}: {w}", ini.display());
+        }
+        eprintln!(
+            "The server did not start. Put a strong password in {} (make one with: vicelink-server gen-password), \
+             or leave it blank to have none, then start again.",
+            ini.display()
+        );
+        std::process::exit(2);
+    }
+    // Phase 1 rules (a private server needs a join password), here too so --check-config sees them.
+    if let Err(e) = cfg.check_start() {
+        eprintln!("[ERROR] {}: {e}", ini.display());
+        std::process::exit(2);
+    }
+    let target = listing_target(cfg.public, cfg.tunnel, master_url.as_deref(), public_address.as_deref()).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
+    if check_only {
+        println!(
+            "Config OK: vicelink-server {} | \"{}\" | UDP port {} | up to {} players | {}",
+            env!("CARGO_PKG_VERSION"),
+            cfg.name,
+            cfg.port,
+            cfg.max_players,
+            if target.is_some() { "listed in the server browser" } else { "not listed" }
+        );
+        return;
     }
 
     let file_log = if cfg.log_days > 0 {
@@ -245,30 +308,8 @@ fn main() {
         // Owner scripts' own stores (scripts/<name>.kv).
         .chain(cfg.scripts_dir.iter().flat_map(|d| cfg.scripts.iter().map(move |n| d.join(format!("{n}.kv")))))
         .collect();
-    let listing = match (cfg.public, master_url.as_deref()) {
-        (true, Some(url)) => {
-            let master = parse_master_url(url).unwrap_or_else(|e| {
-                eprintln!("Invalid master URL: {e}");
-                std::process::exit(2);
-            });
-            let address = if cfg.tunnel {
-                ListingAddress::Tunnel
-            } else {
-                match public_address.as_deref().map(parse_public_address) {
-                    Some(Ok(a)) => ListingAddress::Direct(a),
-                    Some(Err(e)) => {
-                        eprintln!("Invalid public address: {e}");
-                        std::process::exit(2);
-                    }
-                    None => {
-                        eprintln!(
-                            "public = true with a master URL needs --public-address <ip:port> \
-                             (or MP_PUBLIC_ADDRESS): the address players should connect to"
-                        );
-                        std::process::exit(2);
-                    }
-                }
-            };
+    let listing = match target {
+        Some((master, address)) => {
             let identity = match Identity::load_or_create(&data_dir.join(IDENTITY_FILE_NAME)) {
                 Ok((id, true)) => {
                     log.info(format!("Server list: new identity saved in {IDENTITY_FILE_NAME} (keep it private, back it up)"));
@@ -283,11 +324,11 @@ fn main() {
             let listing = listing_details(&cfg, &data_dir, public_addr, &log);
             Some(HeartbeatConfig { master, address, identity, listing })
         }
-        (true, None) => {
+        None if cfg.public => {
             log.info("public = true but no master URL: not listed in the server browser");
             None
         }
-        _ => None,
+        None => None,
     };
 
     let handle = match start(cfg) {
@@ -396,6 +437,96 @@ fn main() {
     std::process::exit(exit_code);
 }
 
+/// Where and how to announce the server in the server list, checked before anything starts so
+/// mistakes fail fast; `None` when it is not listed.
+fn listing_target(
+    public: bool,
+    tunnel: bool,
+    master_url: Option<&str>,
+    public_address: Option<&str>,
+) -> Result<Option<(vicelink_mp_server::heartbeat::MasterUrl, ListingAddress)>, String> {
+    let (true, Some(url)) = (public, master_url) else { return Ok(None) };
+    let master = parse_master_url(url).map_err(|e| format!("Invalid master URL: {e}"))?;
+    let address = if tunnel {
+        ListingAddress::Tunnel
+    } else {
+        match public_address.map(parse_public_address) {
+            Some(Ok(a)) => ListingAddress::Direct(a),
+            Some(Err(e)) => return Err(format!("Invalid public address: {e}")),
+            None => {
+                return Err("public = true with a master URL needs --public-address <ip:port> \
+                            (or MP_PUBLIC_ADDRESS): the address players should connect to"
+                    .into());
+            }
+        }
+    };
+    Ok(Some((master, address)))
+}
+
+/// A strong random password (20 characters, never `;` `#` `=` or spaces, which the INI reads
+/// specially), from the same random source as the server-list identity.
+fn gen_password() -> String {
+    const SET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@%^*-_+.?";
+    let fair = 256 - 256 % SET.len(); // bytes past this would favour the first characters
+    loop {
+        let hex = vicelink_mp_server::heartbeat::random_hex(8);
+        let pw: String = (0..hex.len() / 2)
+            .filter_map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok())
+            .filter(|b| usize::from(*b) < fair)
+            .take(20)
+            .map(|b| char::from(SET[usize::from(b) % SET.len()]))
+            .collect();
+        if pw.len() == 20 && config::password_weakness(&pw).is_none() {
+            return pw;
+        }
+    }
+}
+
+/// `new-config <FILE> [key=value ...]`: the setup scripts' way to write server.ini.
+fn new_config(args: &[String]) -> i32 {
+    let Some((file, settings)) = args.split_first() else {
+        eprintln!("usage: vicelink-server new-config <FILE> [key=value ...]");
+        return 2;
+    };
+    let path = Path::new(file);
+    if path.exists() {
+        eprintln!("{} exists: not overwritten (edit it, or move it away first)", path.display());
+        return 1;
+    }
+    let mut pairs = Vec::new();
+    for s in settings {
+        let Some((k, v)) = s.split_once('=') else {
+            eprintln!("{s}: expected key=value");
+            return 2;
+        };
+        pairs.push((k, v));
+    }
+    let text = match config::default_ini_with(&pairs) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let mut cfg = Config::default();
+    let weak = [cfg.apply_ini(&text), cfg.weak_passwords()].concat();
+    if !weak.is_empty() {
+        eprintln!("{}", weak.join("\n"));
+        return 2;
+    }
+    // Owner-only on Unix: it holds passwords.
+    match vicelink_mp_server::fsutil::write_atomic(path, text.as_bytes()) {
+        Ok(()) => {
+            println!("Wrote {}", path.display());
+            0
+        }
+        Err(e) => {
+            eprintln!("cannot write {}: {e}", path.display());
+            1
+        }
+    }
+}
+
 /// What `who` and `invite` say, fixed at start.
 struct JoinFacts {
     admins: bool,
@@ -416,6 +547,7 @@ enum Route {
     Invite,
     Backup,
     SendLogs,
+    Perf,
     Stop,
     /// Run on the server thread as admin ([`CONSOLE_SERVER_COMMANDS`]).
     Server,
@@ -433,6 +565,7 @@ fn route(line: &str) -> Route {
         "invite" => Route::Invite,
         "backup" => Route::Backup,
         "sendlogs" => Route::SendLogs,
+        "perf" => Route::Perf,
         "stop" | "quit" | "exit" => Route::Stop,
         "scripts" => Route::Server,
         c if CONSOLE_SERVER_COMMANDS.contains(&c) => Route::Server,
@@ -559,6 +692,10 @@ impl Console<'_> {
                 }
             }
             Route::SendLogs => vicelink_mp_server::report::sendlogs(self.data_dir, &self.saved_files, line).iter().for_each(|l| out(l)),
+            Route::Perf => match self.handle.perf() {
+                Some(r) => out(&r.to_string()),
+                None => out("(no answer from the server)"),
+            },
             Route::Stop => return true,
             Route::Server => {
                 let replies = self.handle.console(line);
@@ -648,6 +785,7 @@ mod tests {
         assert_eq!(route("invite"), Route::Invite);
         assert_eq!(route("backup"), Route::Backup);
         assert_eq!(route("SendLogs lag at 20"), Route::SendLogs);
+        assert_eq!(route("PERF"), Route::Perf);
         assert_eq!(route("stop"), Route::Stop);
         for cmd in ["ban Bob", "unban bob", "bans", "say hi", "announce hi", "give Bob cash 5", "take Bob bank 5", "inv Bob", "money Bob", "kick Bob", "save", "update-notice 60 New version", "update-cancel", "staff add 3 helper", "audit", "undo 4", "reports", "player 2", "password abc", "scripts", "scripts reload", "scripts off welcome"] {
             assert_eq!(route(cmd), Route::Server, "{cmd}");
@@ -667,6 +805,33 @@ mod tests {
         let (a, note) = invite_address(None, None, Some(lan), 27460);
         assert_eq!(a, "192.168.1.5:27460");
         assert!(!note.is_empty());
+    }
+
+    #[test]
+    fn generated_passwords_are_strong_and_ini_safe() {
+        let a = gen_password();
+        assert_ne!(a, gen_password());
+        for _ in 0..50 {
+            let pw = gen_password();
+            assert_eq!(pw.chars().count(), 20);
+            assert_eq!(config::password_weakness(&pw), None, "{pw}");
+            assert!(!pw.contains([';', '#', '=', ' ']), "{pw}");
+            let mut cfg = Config::default();
+            assert!(cfg.apply_ini(&format!("admin_password = {pw}")).is_empty());
+            assert_eq!(cfg.admin_password, pw, "read back whole from server.ini");
+        }
+    }
+
+    #[test]
+    fn listing_needs_an_address_unless_tunnelled() {
+        let url = Some("https://list.example.workers.dev");
+        assert!(listing_target(false, false, url, None).unwrap().is_none());
+        assert!(listing_target(true, false, None, None).unwrap().is_none());
+        assert!(listing_target(true, false, url, None).unwrap_err().contains("--public-address"));
+        assert!(listing_target(true, false, url, Some("nonsense")).is_err());
+        assert!(matches!(listing_target(true, true, url, None), Ok(Some((_, ListingAddress::Tunnel)))));
+        assert!(matches!(listing_target(true, false, url, Some("203.0.113.7:27460")), Ok(Some((_, ListingAddress::Direct(_))))));
+        assert!(listing_target(true, false, Some("ftp://x"), Some("203.0.113.7:27460")).is_err());
     }
 
     #[test]

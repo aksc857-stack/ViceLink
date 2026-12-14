@@ -999,6 +999,9 @@ impl Server {
         if let Err(e) = crate::config::valid_password(new) {
             return self.tell(sender, &e, now);
         }
+        if let Some(why) = (!new.is_empty()).then(|| crate::config::password_weakness(new)).flatten() {
+            return self.tell(sender, &format!("Not changed, too weak: {why}. Make one with: vicelink-server gen-password"), now);
+        }
         let mut note = String::new();
         if let Some(ini) = self.cfg.ini_file.clone() {
             let saved = std::fs::read_to_string(&ini)

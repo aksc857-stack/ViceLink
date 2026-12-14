@@ -52,7 +52,7 @@ pub type Datagram = (SocketAddr, Vec<u8>);
 /// Minimum interval between version-mismatch refusal packets to the same address.
 const REFUSAL_COOLDOWN: Duration = Duration::from_millis(250);
 /// Hard cap on cached [`VehicleLooksState`] entries kept by the server for late joiners.
-const MAX_CACHED_VEHICLE_LOOKS: usize = 128;
+const MAX_CACHED_VEHICLE_LOOKS: usize = 2 * crate::config::MAX_PLAYERS_LIMIT as usize; // Phase 5: two cars per player at 200
 
 /// Public server metadata snapshot returned by [`Server::info`] and [`crate::ServerHandle::info`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2777,14 +2777,17 @@ mod tests {
         srv.console_command("password n3w;pw", later);
         assert!(srv.take_console_out()[0].contains("no ;"));
         srv.console_command("password brand-new-pw", later);
+        assert!(srv.take_console_out()[0].starts_with("Not changed, too weak"), "same strength rule as at start");
+        assert_eq!(srv.cfg.password, "old-pw");
+        srv.console_command("password Brand-new-pw", later);
         let reply = srv.take_console_out();
         assert_eq!(reply, vec!["Join password set (12 characters). Players already here stay".to_owned()]);
-        assert_eq!(srv.cfg.password, "brand-new-pw");
+        assert_eq!(srv.cfg.password, "Brand-new-pw");
         let text = std::fs::read_to_string(&ini).unwrap();
-        assert_eq!(text, "; my server\nname = Mine\nprivate = true\npassword = brand-new-pw ; keep this note\n[network]\nupnp = false\n");
+        assert_eq!(text, "; my server\nname = Mine\nprivate = true\npassword = Brand-new-pw ; keep this note\n[network]\nupnp = false\n");
         assert_eq!(srv.audit_log.last(1)[0].details, "set (12 characters)");
         let audit = std::fs::read_to_string(dir.join("audit.txt")).unwrap();
-        assert!(audit.contains("\tpassword\t") && !audit.contains("brand-new-pw"), "audited, never the password");
+        assert!(audit.contains("\tpassword\t") && !audit.contains("Brand-new-pw"), "audited, never the password");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

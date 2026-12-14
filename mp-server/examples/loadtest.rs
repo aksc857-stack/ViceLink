@@ -8,15 +8,25 @@
 //!
 //! Safety: refuses non-loopback targets so it can never accidentally hit a public server.
 //!
+//! Bots move in `--clusters` groups 2 km apart (default: one group per 50 bots). Each group has a
+//! tight crowd (20 within 25 m), rings at 40 m and 90 m, and the rest spread to 480 m.
+//!
+//! With `--server-exe` the load test starts that server itself (a temporary folder, a free
+//! port, `max_players` = bots) and reads its `perf` line at the end: server CPU %, packets
+//! and bytes per second in and out, and p50/p99 maintenance tick times. See docs/LOADTEST.md.
+//!
 //! Example:
 //! ```text
-//! cargo run --release -p vicelink-mp-server --example loadtest -- \
-//!     --bots 100 --secs 120 --addr 127.0.0.1:21020
+//! cargo build --release -p vicelink-mp-server --bin vicelink-server --example loadtest
+//! target/release/examples/loadtest --bots 200 --secs 60 --server-exe target/release/vicelink-server
 //! ```
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::ErrorKind;
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread;
@@ -32,7 +42,7 @@ use vicelink_mp_proto::{
     pflag, pose_flag, seq_newer, vflag, vlook_flag,
 };
 use vicelink_mp_server::{
-    PoseRelayTier, PoseRelayTiers, RosterAssembler, SessionEvent, decode_session_event,
+    PerfReport, PoseRelayTier, PoseRelayTiers, RosterAssembler, SessionEvent, decode_session_event,
 };
 
 const HELLO_RESEND_INTERVAL: Duration = Duration::from_millis(250);
@@ -40,7 +50,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const LOST_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(1);
 const MAINT_INTERVAL: Duration = Duration::from_millis(20);
-const MAX_TRACKED_PLAYER_ID: usize = 512;
+const MAX_TRACKED_PLAYER_ID: usize = 1024;
+/// Distance between bot groups (far beyond every relay tier, so groups barely see each other).
+const CLUSTER_SPACING_M: f32 = 2000.0;
+/// Bot groups (`--clusters`), read when a bot is admitted.
+static CLUSTERS: AtomicUsize = AtomicUsize::new(1);
 const MAX_PENDING_PINGS: usize = 256;
 
 const USAGE: &str = "\
@@ -57,6 +71,10 @@ Options:
   --tick-hz <HZ>        PlayerState / VehicleState / PlayerPose send rate (default: 30)
   --stagger-ms <MS>     Delay between consecutive bot initial HELLO packets (default: 5)
   --interval-secs <S>   Periodic live status print interval in seconds (default: 10)
+  --clusters <K>        Bot groups 2 km apart (default: one per 50 bots, at least 1)
+  --server-exe <PATH>   Start this vicelink-server for the test (free port, temporary folder,
+                        max_players = bots) and report its CPU, packets/s and tick times;
+                        --addr is then ignored
   --no-pose             Disable PlayerPose transmission (for A/B comparison)
   --help, -h            Show this help message";
 
@@ -70,6 +88,8 @@ struct Args {
     stagger_ms: u64,
     interval_secs: u64,
     enable_pose: bool,
+    clusters: usize,
+    server_exe: Option<PathBuf>,
 }
 
 fn parse_args() -> Args {
@@ -81,6 +101,8 @@ fn parse_args() -> Args {
     let mut stagger_ms: u64 = 5;
     let mut interval_secs: u64 = 10;
     let mut enable_pose = true;
+    let mut clusters: Option<usize> = None;
+    let mut server_exe: Option<PathBuf> = None;
 
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -140,6 +162,14 @@ fn parse_args() -> Args {
                     std::process::exit(2);
                 });
             }
+            "--clusters" => {
+                let s = val("a group count");
+                clusters = Some(s.parse().ok().filter(|k| *k >= 1).unwrap_or_else(|| {
+                    eprintln!("Invalid --clusters '{s}'");
+                    std::process::exit(2);
+                }));
+            }
+            "--server-exe" => server_exe = Some(PathBuf::from(val("a path"))),
             "--no-pose" => enable_pose = false,
             "--help" | "-h" => {
                 println!("{USAGE}");
@@ -163,8 +193,9 @@ fn parse_args() -> Args {
         std::process::exit(2);
     }
     threads = threads.clamp(1, bots);
+    let clusters = clusters.unwrap_or(bots.div_ceil(50)).clamp(1, bots);
 
-    Args { addr, bots, secs, threads, tick_hz, stagger_ms, interval_secs, enable_pose }
+    Args { addr, bots, secs, threads, tick_hz, stagger_ms, interval_secs, enable_pose, clusters, server_exe }
 }
 
 // ---------------------------------------------------------------------------
@@ -361,6 +392,8 @@ impl SpatialGroup {
 #[derive(Clone, Copy, Debug)]
 struct MotionProfile {
     group: SpatialGroup,
+    /// Centre of this bot's group (`--clusters`).
+    center: [f32; 2],
     orbit_radius_m: f32,
     base_angle_rad: f32,
     angular_speed_rad_s: f32,
@@ -371,7 +404,16 @@ struct MotionProfile {
 }
 
 impl MotionProfile {
+    /// Admitted bots are dealt round-robin to the groups; inside a group the layout is the same.
     fn for_admitted_rank(rank: usize) -> Self {
+        let clusters = CLUSTERS.load(Ordering::Relaxed).max(1);
+        let (cluster, local) = (rank % clusters, rank / clusters);
+        let side = (clusters as f32).sqrt().ceil() as usize;
+        let center = [(cluster % side) as f32 * CLUSTER_SPACING_M, (cluster / side) as f32 * CLUSTER_SPACING_M];
+        Self { center, ..Self::layout(local) }
+    }
+
+    fn layout(rank: usize) -> Self {
         let model_hash = if rank % 2 == 0 {
             0xFBF1_DAE4_1545_B75D // Jason
         } else {
@@ -390,6 +432,7 @@ impl MotionProfile {
             };
             let base_angle = (rank as f32) * std::f32::consts::TAU / 20.0;
             Self {
+                center: [0.0, 0.0],
                 group: SpatialGroup::CloseCluster,
                 orbit_radius_m: radius,
                 base_angle_rad: base_angle,
@@ -407,6 +450,7 @@ impl MotionProfile {
             let speed = if is_driver { 18.0 } else { 3.5 };
             let base_angle = (local as f32) * std::f32::consts::TAU / 12.0;
             Self {
+                center: [0.0, 0.0],
                 group: SpatialGroup::MidRing,
                 orbit_radius_m: radius,
                 base_angle_rad: base_angle,
@@ -424,6 +468,7 @@ impl MotionProfile {
             let speed = if is_driver { 26.0 } else { 4.2 };
             let base_angle = (local as f32) * std::f32::consts::TAU / 14.0;
             Self {
+                center: [0.0, 0.0],
                 group: SpatialGroup::FarRing,
                 orbit_radius_m: radius,
                 base_angle_rad: base_angle,
@@ -441,6 +486,7 @@ impl MotionProfile {
             let speed = if is_driver { 34.0 } else { 3.8 };
             let base_angle = (local as f32) * 1.17;
             Self {
+                center: [0.0, 0.0],
                 group: SpatialGroup::OuterCulled,
                 orbit_radius_m: radius,
                 base_angle_rad: base_angle,
@@ -456,7 +502,7 @@ impl MotionProfile {
     fn kinematics(&self, t_sec: f32) -> ([f32; 3], [f32; 3], f32) {
         let angle = self.base_angle_rad + self.angular_speed_rad_s * t_sec;
         let (sin_a, cos_a) = angle.sin_cos();
-        let pos = [self.orbit_radius_m * cos_a, self.orbit_radius_m * sin_a, self.z_m];
+        let pos = [self.center[0] + self.orbit_radius_m * cos_a, self.center[1] + self.orbit_radius_m * sin_a, self.z_m];
         let vel = [-self.speed_m_s * sin_a, self.speed_m_s * cos_a, 0.0];
         let heading_deg = vel[1].atan2(vel[0]).to_degrees().rem_euclid(360.0);
         (pos, vel, heading_deg)
@@ -1584,15 +1630,118 @@ fn pct_u32(sorted: &[u32], p: f64) -> u32 {
 // Main orchestration & reporting
 // ---------------------------------------------------------------------------
 
+/// A `vicelink-server` started for the test (`--server-exe`): its own temporary folder and a
+/// free port; its console is driven through stdin (`perf`, then `stop`).
+struct SpawnedServer {
+    child: Child,
+    stdin: ChildStdin,
+    lines: mpsc::Receiver<String>,
+    dir: PathBuf,
+}
+
+impl SpawnedServer {
+    fn start(exe: &std::path::Path, bots: usize) -> Result<(Self, SocketAddr), String> {
+        let port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|s| s.local_addr())
+            .map_err(|e| format!("no free UDP port: {e}"))?
+            .port();
+        let dir = std::env::temp_dir().join(format!("vicelink-loadtest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let ini = dir.join("server.ini");
+        let text = format!("name = Load test\nport = {port}\nmax_players = {}\npublic = false\nlog_days = 0\n", bots.min(200));
+        std::fs::write(&ini, text).map_err(|e| format!("cannot write {}: {e}", ini.display()))?;
+        let mut child = Command::new(exe)
+            .arg("--config")
+            .arg(&ini)
+            .args(["--no-tunnel", "--no-upnp", "--private"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
+        let (tx, lines) = mpsc::channel();
+        for pipe in [child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>), child.stderr.take().map(|p| Box::new(p) as _)]
+            .into_iter()
+            .flatten()
+        {
+            let tx = tx.clone();
+            thread::spawn(move || {
+                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        let stdin = child.stdin.take().ok_or("no stdin pipe")?;
+        let mut server = Self { child, stdin, lines, dir };
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut seen = Vec::new();
+        while Instant::now() < deadline {
+            match server.lines.recv_timeout(Duration::from_millis(200)) {
+                Ok(line) if line.contains("is ready.") => {
+                    return Ok((server, SocketAddr::from((Ipv4Addr::LOCALHOST, port))));
+                }
+                Ok(line) => seen.push(line),
+                Err(_) if matches!(server.child.try_wait(), Ok(Some(_))) => break,
+                Err(_) => {}
+            }
+        }
+        server.stop();
+        Err(format!("the server did not get ready; it said:\n  {}", seen.join("\n  ")))
+    }
+
+    /// The server's load numbers since the last call (it measures its own process).
+    fn perf(&mut self) -> Option<PerfReport> {
+        for line in self.lines.try_iter() {
+            if line.starts_with("[WARN]") || line.starts_with("[ERROR]") {
+                println!("[server] {line}");
+            }
+        }
+        writeln!(self.stdin, "perf").ok()?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            if let Some(r) = PerfReport::parse(&self.lines.recv_timeout(left).ok()?) {
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    fn stop(mut self) {
+        let _ = writeln!(self.stdin, "stop");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && matches!(self.child.try_wait(), Ok(None)) {
+            thread::sleep(Duration::from_millis(100));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 fn main() {
-    let args = parse_args();
+    let mut args = parse_args();
+    CLUSTERS.store(args.clusters, Ordering::Relaxed);
+    let mut server = args.server_exe.clone().map(|exe| match SpawnedServer::start(&exe, args.bots) {
+        Ok((s, addr)) => {
+            println!("Started {} on {addr} (max_players {})", exe.display(), args.bots.min(200));
+            args.addr = addr;
+            s
+        }
+        Err(e) => {
+            eprintln!("--server-exe: {e}");
+            std::process::exit(1);
+        }
+    });
     let tick_interval = Duration::from_secs_f64(1.0 / f64::from(args.tick_hz));
     let warmup_secs = (args.secs / 10).clamp(2, 5).min(args.secs.saturating_sub(1));
 
     println!(
-        "GotTwoApples MP v3 Load Test | target={} | bots={} | secs={} (warmup={}s) | threads={} | tick={}Hz | pose={}",
+        "Vice Link Load Test | target={} | bots={} in {} groups | secs={} (warmup={}s) | threads={} | tick={}Hz | pose={}",
         args.addr,
         args.bots,
+        args.clusters,
         args.secs,
         warmup_secs,
         args.threads,
@@ -1739,8 +1888,15 @@ fn main() {
     let mut last_tx_pkts = 0u64;
 
     let mut next_sample = epoch + Duration::from_secs(1);
+    let mut server_window_started = false;
     while Instant::now() < end_at {
         let now = Instant::now();
+        if !server_window_started && now >= steady_start {
+            server_window_started = true;
+            if let Some(s) = server.as_mut() {
+                let _ = s.perf(); // starts the server's measuring window with the steady phase
+            }
+        }
         if now >= next_sample {
             next_sample += Duration::from_secs(1);
             if now >= steady_start {
@@ -1803,10 +1959,14 @@ fn main() {
         }
     }
 
+    let server_perf = server.as_mut().and_then(SpawnedServer::perf);
     stop_flag.store(true, Ordering::Relaxed);
     let mut reports: Vec<BotReport> = Vec::with_capacity(args.bots);
     for h in handles {
         reports.extend(h.join().expect("join loadtest worker"));
+    }
+    if let Some(s) = server.take() {
+        s.stop();
     }
 
     let steady_secs = end_at
@@ -1981,9 +2141,43 @@ fn main() {
 
     println!("\n==================== LOAD TEST REPORT ====================");
     println!(
-        "Config: bots={} | secs={} (steady={:.1}s) | threads={} | tick={}Hz | pose={}",
-        args.bots, args.secs, steady_secs, args.threads, args.tick_hz, args.enable_pose
+        "Config: bots={} | groups={} | secs={} (steady={:.1}s) | threads={} | tick={}Hz | pose={}",
+        args.bots, args.clusters, args.secs, steady_secs, args.threads, args.tick_hz, args.enable_pose
     );
+    println!("\n--- 0. Server (measured inside the server process, steady phase) ---");
+    match &server_perf {
+        Some(p) => {
+            println!(
+                "CPU: {} of one core, all server threads ({} cores on this machine) | game thread busy: {:.1}% (logic {:.1}%, hand-off to senders {:.1}%){}",
+                p.cpu_pct.map_or("n/a".to_owned(), |c| format!("{c:.1}%")),
+                p.cores,
+                p.busy_pct,
+                (p.busy_pct - p.send_pct).max(0.0),
+                p.send_pct,
+                if p.busy_pct >= 95.0 { "  << SATURATED: packets queue up, pings grow" } else { "" }
+            );
+            println!(
+                "Dropped by the server because its senders fell behind: {} packets{}",
+                p.dropped_out,
+                if p.dropped_out > 0 { "  << OVERLOADED" } else { " (good)" }
+            );
+            println!(
+                "In:  {:.0} pkts/s, {:.2} MB/s ({:.1} Mbps) | Out: {:.0} pkts/s, {:.2} MB/s ({:.1} Mbps)  (game bytes; add ~28 B/pkt for UDP/IPv4)",
+                p.pkts_in_s,
+                p.bytes_in_s / 1_048_576.0,
+                p.bytes_in_s * 8.0 / 1e6,
+                p.pkts_out_s,
+                p.bytes_out_s / 1_048_576.0,
+                p.bytes_out_s * 8.0 / 1e6
+            );
+            println!(
+                "Maintenance tick (every 20 ms): p50={} us | p99={} us | max={} us | ticks={}",
+                p.tick_p50_us, p.tick_p99_us, p.tick_max_us, p.ticks
+            );
+        }
+        None if args.server_exe.is_some() => println!("The server did not answer 'perf'."),
+        None => println!("Not measured: use --server-exe, or type 'perf' in the server console at the start and the end of the steady phase."),
+    }
     println!("\n--- 1. Joins & Refusals ---");
     println!(
         "Admitted: {admitted_cnt} (drivers={drivers_cnt}) | Refused: {refused_cnt} | Connect timeouts: {connect_timeouts}"

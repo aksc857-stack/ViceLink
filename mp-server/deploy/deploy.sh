@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# A copy made on Windows may have CRLF line ends: fix this file and run it again. (Must stay
+# before any other command: with CRLF only the trailing comment of the next line gets the \r.)
+if [ -f "$0" ] && grep -qU $'\r' "$0" 2>/dev/null; then sed -i 's/\r$//' "$0" && exec bash "$0" "$@"; fi #
 # Updates (or first starts) the Vice Link server in Docker to a git tag, unattended:
 #
 #   deploy.sh <git-tag> ["reason shown to players"]
