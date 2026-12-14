@@ -105,6 +105,19 @@ The chat key (`]`) opens the console on its text box, as before. Press **Up** to
 - [ ] Staff: Spectate takes you next to the player; the line under the status panel says Invisible.
 - [ ] Staff: a report from another player shows "1 new report" under the status panel.
 
+## 6d. The Server Browser (0.20.0)
+
+Play Online now shows a badge on each server (green, yellow, red), its real ping, filters and pages. Pick a server to see its page; Join is there.
+
+- [ ] Each card shows a coloured badge, the version and a ping (a number, or "—" until it arrives).
+- [ ] A server's page says why it is yellow or red, and the ping in ms or "n/a (...)".
+- [ ] A tunnel server (link starting with `https://`): does it show a ping? Write it down, and the ping you see once you are in.
+- [ ] Copy Link / Copy Address, then paste it in Join by Link: same server.
+- [ ] A server with a password: the field shows `*`; a wrong password says so; the right one gets you in.
+- [ ] An account server: after Join, the Server Account page opens.
+- [ ] Filters: search, sort by ping, Hide Full, Joinable Only, a tag. Back from Filters or a server keeps the list (no reload).
+- [ ] More than 6 servers: the last row says "Page 1 of N" and goes to the next page.
+
 ## 7. A good report
 
 ```

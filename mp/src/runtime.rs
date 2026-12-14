@@ -558,8 +558,11 @@ fn run_ui_input_loop(
     let mut active_net: Option<NetClient> = None;
     let mut host_error: Option<String> = None;
     let (browser_tx, browser_rx) =
-        std::sync::mpsc::channel::<(u64, Result<Vec<crate::master::ServerEntry>, String>)>();
+        std::sync::mpsc::channel::<(u64, Result<Vec<crate::master::ListedServer>, String>)>();
     let mut browser_fetch_seq: u64 = 0;
+    // Server Browser pings (0.20.0): answers by round, and the switch that stops an older round.
+    let (ping_tx, ping_rx) = std::sync::mpsc::channel::<(u32, usize, crate::net::probe::Ping)>();
+    let mut ping_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = None;
     // `/auth <ticket>` lines from the ticket thread, and whether this session already got one.
     let (auth_tx, auth_rx) = std::sync::mpsc::channel::<String>();
     // Token the ticket was asked with in this session (a new sign-in asks again).
@@ -963,7 +966,7 @@ fn run_ui_input_loop(
             if let Err(e) = std::thread::Builder::new()
                 .name("mp-master-list".into())
                 .spawn(move || {
-                    let res = crate::master::fetch_servers(&master_url);
+                    let res = crate::master::fetch_listed_servers(&master_url);
                     let _ = tx.send((req_seq, res));
                 })
             {
@@ -981,6 +984,18 @@ fn run_ui_input_loop(
                 }
                 ctrl.apply_browser_result(res);
             }
+        }
+        // Ping the list just shown (bounded in `net::probe`); a newer list stops the older round.
+        if let Some((round, targets)) = ctrl.take_ping_targets() {
+            if let Some(old) = ping_cancel.take() {
+                old.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            crate::net::probe::spawn(round, targets, ping_tx.clone(), cancel.clone());
+            ping_cancel = Some(cancel);
+        }
+        while let Ok((round, row, ping)) = ping_rx.try_recv() {
+            ctrl.apply_ping(round, row, ping);
         }
 
         // Handle Host / Join / Leave / Copy Link actions requested from the menu.
@@ -1065,6 +1080,16 @@ fn run_ui_input_loop(
                         ctrl.set_host_copy_feedback(e);
                     }
                 },
+                MenuSessionAction::CopyAddress(addr) => {
+                    // The address stays out of the log: a direct one is someone's IP.
+                    match copy_to_clipboard(&addr) {
+                        Ok(()) => ctrl.set_browser_note("Copied"),
+                        Err(e) => {
+                            logger.warn(format!("Copy to clipboard failed: {e}"));
+                            ctrl.set_browser_note(&e);
+                        }
+                    }
+                }
                 MenuSessionAction::Join(raw, listed_key) => {
                     host_error = None;
                     match parse_join_target(&raw) {
@@ -1083,7 +1108,7 @@ fn run_ui_input_loop(
                                     vicelink_mp_proto::caps::ALL_V3
                                         & !vicelink_mp_proto::caps::PED_POSE
                                 },
-                                password: ctrl.config.join_password.clone(),
+                                password: ctrl.join_password_for(&raw),
                                 known_servers: Some(paths.data_dir.join(crate::net::known_servers::FILE_NAME)),
                                 listed_key,
                                 ..NetConfig::default()
