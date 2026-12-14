@@ -74,6 +74,20 @@ A screenshot or a short video helps a lot: `Win + Alt + R` starts and stops a re
 - [ ] **Attachments:** put a scope or silencer on a gun; does your friend see it on your character?
 - [ ] **Icons:** do weapon pictures and menu icons show?
 
+## 6b. Cutscene study (0.20.0, experimental)
+
+We are studying whether a mission cutscene can be shown to a second player. The mod watches cutscenes by itself and writes `[cutscene]` lines to the log; on its own it only reads and changes nothing.
+
+1. Join any server and play a story mission up to a cutscene. Watch it to the end once, and skip one other cutscene.
+2. During a cutscene, open chat and type, one at a time:
+   - `/cutscene dump`: writes what the mod sees right now.
+   - `/cutscene rate`: plays the cutscene a little faster for 2 seconds, then puts it back.
+   - `/cutscene pause`: stops the cutscene for 2 seconds, then lets it go on.
+3. Write down whether the picture and the sound really went faster or stopped.
+4. Send the log (`/sendlogs cutscene`). We need every line with `[cutscene]` in it.
+
+If anything goes wrong, `/cutscene off` turns the study off until you join again.
+
 ## 7. A good report
 
 ```

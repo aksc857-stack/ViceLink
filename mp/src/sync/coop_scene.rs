@@ -120,7 +120,7 @@ impl CoopSceneModule {
     }
 }
 
-fn local_handle(ctx: &TickCtx<'_>) -> Option<vicelink_game::entity::ScriptHandle> {
+pub(crate) fn local_handle(ctx: &TickCtx<'_>) -> Option<vicelink_game::entity::ScriptHandle> {
     if ctx.rvas.local_player_ped == 0 {
         return None;
     }
@@ -131,7 +131,7 @@ fn local_handle(ctx: &TickCtx<'_>) -> Option<vicelink_game::entity::ScriptHandle
     vicelink_game::entity::get_script_handle(ctx.game?, ctx.title_base, ctx.rvas, p)
 }
 
-fn call(ctx: &TickCtx<'_>, key: &str, rva: u64, args: &[Arg]) -> Option<[u64; 2]> {
+pub(crate) fn call(ctx: &TickCtx<'_>, key: &str, rva: u64, args: &[Arg]) -> Option<[u64; 2]> {
     natives::call(ctx.game?, ctx.title_base, ctx.rvas.get(key).unwrap_or(rva), args)
 }
 

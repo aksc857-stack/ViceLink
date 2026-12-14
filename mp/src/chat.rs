@@ -123,6 +123,9 @@ pub fn prepare_outgoing(text: &str) -> Outgoing {
     if cmd.eq_ignore_ascii_case("/sendlogs") {
         return Outgoing::SendLogs(rest.trim().to_owned());
     }
+    if cmd.eq_ignore_ascii_case("/cutscene") {
+        return Outgoing::Note(crate::sync::cutscene_probe::request(rest));
+    }
     if !SERVER_COMMANDS.load(Ordering::Acquire) {
         return Outgoing::Note("This server doesn't know chat commands (older version); nothing was sent".into());
     }
