@@ -79,7 +79,7 @@ Get-FileHash .\ViceLink-v0.20.0-pre-FULL.zip   # compare with SHA256SUMS.txt
 
 | Action | Keyboard | Controller |
 |---|---|---|
-| Menu (Server Browser, Host, Join, Players, Settings, Profile) | `F11` | `RB + D-pad Right` |
+| Menu (Online, Co-op Story, Me, Settings; in a game: Players, Tools, Leave) | `F11` | `RB + D-pad Right` |
 | Chat | `]` | — |
 | Scoreboard (hold) | `~` | — |
 | Voice (hold, or Open Mic in Settings) | `N` | — |
@@ -200,7 +200,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Crash fixes (refused models, people and cars being removed), limits on every retry, real-crash-only crash log | 🧪 Fixed from testers' logs in 0.20.0, not yet played |
 | Encrypted connection, server keys in the list, in-game host key, protected sign-in | 🧪 New in 0.20.0, tested with real server and client on one PC, not yet played |
 | Server owners: roles, bans, reports, owner controls, rules, server accounts, scripts, signed `update`, 200 players | 🧪 New in 0.20.0, not yet run on a live server |
-| Console tabs, staff tools, new Server Browser, private log reports, cutscene study | 🧪 New in 0.20.0, not yet played |
+| New menus, console tabs, staff tools, new Server Browser with news, private log reports, cutscene study | 🧪 New in 0.20.0, not yet played |
 
 **Known limits**
 - Only the game version that LarpCity and VODKA run (the game addresses are version-specific).

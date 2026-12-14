@@ -24,20 +24,21 @@ A server can have its own accounts: a name and a password **that exist only on t
 
 ## The Server Browser (0.20.0)
 
-**Play Online** lists the public servers, 6 per page (the last row goes to the next page). Each card shows the name with its first letter (server pictures are not drawn in the game yet), the version, the players, the ping and a badge:
+**Online → Server Browser** (or **Co-op Story → Server Browser**, the same list) shows every public server in one list. Each card shows the name with its first letter (server pictures are not drawn in the game yet), the version, the players, the ping and a badge:
 
 - **Green (Compatible):** joins, and everything works.
 - **Yellow:** joins, but something is missing, for example "Server is older (v0.18.0): voice, duels do not work", or the server is newer than your game.
 - **Red:** you can't get in as you are: your version is older or newer, the server is full, it banned you (what it said when you tried, remembered until you close the game), it needs an account on that server, or a password.
 
-Pick a card to open its page: the reason, the description, tags, players, ping, how long it has been up, how many mods it asks for, the connection and its website. Then:
+Move to a card and the right side shows everything about it: the reason, the description, tags, players, ping, how long it has been up, how many mods it asks for, the connection and its website. Then:
 
-- **Copy Address** / **Copy Link** copies what you would type in Join by Link. A tunnel server gives its tunnel link, never an IP; a direct server's address is the one its owner chose to publish.
-- **Join.** A locked server shows a **Password** field first (it shows `*`). That password goes only to that server and is not saved in `mp.ini`. An account server asks you to sign in after you join (above).
+- **Right** copies its link or address: what you would type in Join by Link. A tunnel server gives its tunnel link, never an IP; a direct server's address is the one its owner chose to publish.
+- **Enter** joins. A locked server asks for its **Password** on a small page first (it shows `*`). That password goes only to that server and is not saved in `mp.ini`. An account server asks you to sign in after you join (above).
+- On the top row (Refresh, Sort, Filters) the right side shows **What's new**: posts from the list service, or the notes of your own version when it can't be reached.
 
 **Ping** is measured from your PC: one small question per server, for the first 60 servers, 6 at a time, waiting at most 1.5 seconds for the answer (a tunnel gets 4 more seconds to open), never repeated. Tunnel servers are asked through their tunnel, so it is the ping you will play with. No answer: the page says "n/a" and why.
 
-**Filters:** search by name, sort by lowest ping or most players, hide full or empty servers, Joinable Only (hides the red ones), and a tag. There is no region filter: no server sends a region yet.
+**Sort** (on top): best or worst ping, most or fewest players. **Filters:** search by name, hide full or empty servers, Joinable Only (hides the red ones), and a tag. There is no region filter: no server sends a region yet.
 
 ## Your Fluxer sign-in on this PC
 
