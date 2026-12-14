@@ -1,6 +1,6 @@
 # Hosting an always-on Vice Link server
 
-This guide is for anyone who wants a Vice Link server that runs day and night, on their own computer or on a rented server (VPS). [Arabic version](HOSTING.ar.md).
+This guide is for anyone who wants a Vice Link server that runs day and night, on their own computer or on a rented server (VPS).
 
 The server is one small program, `vicelink-server`. It does not need the game or a graphics card.
 
@@ -26,7 +26,7 @@ The tunnel needs `cloudflared.exe`, which comes in the FULL zip.
 
 ### B. An always-on server on your own Windows PC
 
-1. Take the `server` folder from the Vice Link FULL zip and put it somewhere fixed, for example `C:\ViceLink\server`. Copy `Setup-ViceLink-Server.cmd` and `Setup-ViceLink-Server.ps1` (from `mp-server\deploy\windows` in the source) into the same folder.
+1. Take the `server` folder from the Vice Link FULL zip and put it somewhere fixed, for example `C:\ViceLink\server`. It already holds `Setup-ViceLink-Server.cmd` and `Setup-ViceLink-Server.ps1`.
 2. Double-click `Setup-ViceLink-Server.cmd` and allow administrator rights. Answer the questions: server name, most players, owner, listed or not.
 3. It writes `server.ini` (with a strong admin password, shown once), opens **UDP 27460** in Windows Firewall, and adds the task **Vice Link Server**, which starts the server with Windows.
 4. For a listed server, give your internet address and forward **UDP 27460** in your router to this PC. Or leave the address blank: the server then uses the Cloudflare tunnel, with no router change.
@@ -160,7 +160,7 @@ The server uses the system `curl` for https on Linux (`install.sh` installs it).
 
 ## 4. Windows (spare computer or Windows VPS)
 
-1. Put the `server` folder from the Vice Link FULL package somewhere fixed, for example `C:\ViceLink\server`, and copy `Setup-ViceLink-Server.cmd` and `Setup-ViceLink-Server.ps1` (from `mp-server\deploy\windows`) into it.
+1. Put the `server` folder from the Vice Link FULL package somewhere fixed, for example `C:\ViceLink\server`. `Setup-ViceLink-Server.cmd` and `Setup-ViceLink-Server.ps1` are already in it.
 2. Double-click `Setup-ViceLink-Server.cmd` and say yes when Windows asks for administrator rights. It asks the server name, the most players, the owner's name and whether to be listed, then:
    - writes `server.ini` with a strong admin password (shown once; an existing `server.ini` is kept),
    - opens the UDP port in Windows Firewall,
