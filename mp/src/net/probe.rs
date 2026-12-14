@@ -18,7 +18,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use vicelink_mp_proto::{InfoRequest, InfoResponse, MAX_DATAGRAM_SIZE, Packet, Payload};
+use vicelink_mp_proto::{DecodeError, InfoRequest, InfoResponse, MAX_DATAGRAM_SIZE, Packet, Payload};
 
 use crate::session::{JoinTarget, parse_join_target};
 
@@ -135,7 +135,15 @@ impl Collect {
         let (r, status) = match (reply(buf, self.nonces.0), reply(buf, self.nonces.1)) {
             (Some(r), _) => (r, true),
             (_, Some(r)) => (r, false),
-            _ => return false,
+            _ => {
+                // An older protocol's answer (0.19 servers speak v4): unreadable, but it is the
+                // server answering, so it still gives the ping. Nothing more will come.
+                if matches!(Packet::decode(buf), Err(DecodeError::VersionMismatch { .. })) {
+                    self.ping.get_or_insert_with(|| ms(at.saturating_duration_since(self.start)));
+                    return true;
+                }
+                return false;
+            }
         };
         self.ping.get_or_insert_with(|| ms(at.saturating_duration_since(self.start)));
         if status {
@@ -344,6 +352,24 @@ mod tests {
 
     /// A server on loopback answering `n` queries: plain ones always, status ones only when `new`
     /// (an older server drops them as malformed).
+    #[test]
+    fn an_older_protocol_server_still_gives_the_ping() {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = sock.local_addr().unwrap();
+        std::thread::spawn(move || {
+            sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut buf = [0u8; MAX_DATAGRAM_SIZE];
+            let Ok((_, from)) = sock.recv_from(&mut buf) else { return };
+            let r = InfoResponse { nonce: 1, server_name: "Old".into(), ..Default::default() };
+            let mut bytes = Packet::new(0, 0, 0, 0, Payload::InfoResponse(r)).encode().unwrap();
+            bytes[4] = vicelink_mp_proto::PROTO_VERSION - 1; // a 0.19 (v4) answer
+            let _ = sock.send_to(&bytes, from);
+        });
+        let (ping, info) = probe(&addr.to_string());
+        assert!(matches!(ping, Ping::Ms(_)), "{ping:?}");
+        assert!(info.is_none());
+    }
+
     fn fake_server(new: bool, n: usize) -> SocketAddr {
         use vicelink_mp_proto::{ServerStatus, encode_info_within, STATUS_REQUEST_BYTES};
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -398,5 +424,17 @@ mod tests {
         if let Ok(found) = r {
             assert!(found.len() <= LAN_MAX);
         }
+    }
+}
+
+#[cfg(test)]
+mod live_probe {
+    /// Manual: `VL_PROBE=<address> cargo test -p vicelink-mp --lib live_probe -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn probe_a_live_server() {
+        let a = std::env::var("VL_PROBE").expect("VL_PROBE");
+        let (ping, info) = super::probe(&a);
+        println!("ping={ping:?} info={}", info.is_some());
     }
 }
