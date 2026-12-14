@@ -54,8 +54,8 @@ pub mod wire;
 use std::fmt;
 
 pub use conn::{
-    Bye, ByeReason, ClockSample, Hello, InfoRequest, InfoResponse, MAX_PASSWORD_BYTES, Ping, Pong, Refuse, RefuseReason,
-    Welcome,
+    Bye, ByeReason, ClockSample, Hello, InfoRequest, InfoResponse, MAX_PASSWORD_BYTES, MAX_STATUS_NAMES, Ping, Pong,
+    Refuse, RefuseReason, STATUS_MAGIC, STATUS_REQUEST_BYTES, ServerStatus, Welcome,
 };
 pub use events::{
     EventPayload, INITIAL_RTO_MS, MAX_CHAT_BYTES, MAX_EVENTS_PER_PACKET, MAX_PED_LOOKS_BYTES,
@@ -517,6 +517,22 @@ impl Payload {
 }
 
 /// Complete protocol v3 datagram: 18-byte [`Header`] plus typed [`Payload`].
+/// An `InfoResponse` packet no longer than `max` bytes: listed player names are dropped from
+/// the end until it fits (the player count stays exact). `None` when even that is too long.
+/// A status answer uses [`STATUS_REQUEST_BYTES`], the size of the query it answers.
+pub fn encode_info_within(timestamp_ms: u32, mut resp: InfoResponse, max: usize) -> Option<Vec<u8>> {
+    if let Some(st) = resp.status.as_mut() {
+        st.player_names.truncate(MAX_STATUS_NAMES);
+    }
+    loop {
+        // Too long for one packet is an error too: cut names the same way.
+        match Packet::new(0, 0, 0, timestamp_ms, Payload::InfoResponse(resp.clone())).encode() {
+            Ok(bytes) if bytes.len() <= max => return Some(bytes),
+            _ => resp.status.as_mut()?.player_names.pop()?,
+        };
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Packet {
     pub header: Header,

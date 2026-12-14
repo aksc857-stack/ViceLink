@@ -820,7 +820,7 @@ fn unconnected_info_query_returns_accurate_metadata() {
 
     // Query before any player joins.
     let nonce1 = 0xDEAD_BEEF_CAFE_0001u64;
-    let req1 = Packet::new(0, 0, 0, 0, Payload::InfoRequest(InfoRequest { nonce: nonce1 }))
+    let req1 = Packet::new(0, 0, 0, 0, Payload::InfoRequest(InfoRequest { nonce: nonce1, status: false }))
         .encode()
         .unwrap();
     query_sock.send_to(&req1, srv_addr).unwrap();
@@ -845,7 +845,7 @@ fn unconnected_info_query_returns_accurate_metadata() {
     let _w = host_client.join(77, "Tommy", caps::ALL_V3);
 
     let nonce2 = 0x1122_3344_5566_7788u64;
-    let req2 = Packet::new(0, 0, 0, 0, Payload::InfoRequest(InfoRequest { nonce: nonce2 }))
+    let req2 = Packet::new(0, 0, 0, 0, Payload::InfoRequest(InfoRequest { nonce: nonce2, status: false }))
         .encode()
         .unwrap();
     query_sock.send_to(&req2, srv_addr).unwrap();

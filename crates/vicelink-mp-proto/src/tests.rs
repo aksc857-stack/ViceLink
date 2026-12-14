@@ -198,7 +198,7 @@ fn connection_and_browser_messages_roundtrip() {
         roundtrip(Payload::Bye(Bye { reason, session_token: 0x9988_7766 }));
     }
 
-    roundtrip(Payload::InfoRequest(InfoRequest { nonce: 0x0123_4567_89AB_CDEF }));
+    roundtrip(Payload::InfoRequest(InfoRequest { nonce: 0x0123_4567_89AB_CDEF, status: false }));
     for (public, uses_tunnel) in [(false, false), (true, false), (false, true), (true, true)] {
         roundtrip(Payload::InfoResponse(InfoResponse {
             nonce: 0x0123_4567_89AB_CDEF,
@@ -209,6 +209,7 @@ fn connection_and_browser_messages_roundtrip() {
             mp_version: MP_VERSION.into(),
             public,
             uses_tunnel,
+            status: None,
         }));
     }
 
@@ -622,7 +623,7 @@ fn max_packet_sizes_never_exceed_1200_bytes() {
     roundtrip(Payload::Ping(Ping { client_time_ms: u32::MAX, nonce: u32::MAX }));
     roundtrip(Payload::Pong(Pong { client_time_ms: 1, server_rx_ms: 2, server_tx_ms: 3, nonce: 4 }));
     roundtrip(Payload::Bye(Bye { reason: ByeReason::Error, session_token: u32::MAX }));
-    roundtrip(Payload::InfoRequest(InfoRequest { nonce: u64::MAX }));
+    roundtrip(Payload::InfoRequest(InfoRequest { nonce: u64::MAX, status: true }));
     roundtrip(Payload::AckOnly);
     roundtrip(Payload::EntityAdmitRequest(EntityAdmitRequest {
         local_token: u32::MAX,
@@ -709,6 +710,7 @@ fn max_packet_sizes_never_exceed_1200_bytes() {
         mp_version: "V".repeat(MAX_VERSION_BYTES),
         public: true,
         uses_tunnel: true,
+        status: None,
     }));
     assert!(raw.len() <= MAX_PACKET_SIZE);
 
@@ -2198,4 +2200,71 @@ fn packed_47_bit_rotations_keep_the_48_bit_precision_exactly() {
             assert!(matches!(read_quat_block(&mut Reader::new(&bad, 0), n), Err(DecodeError::Malformed(_))));
         }
     }
+}
+
+#[test]
+fn status_query_is_padded_and_its_answer_never_outgrows_it() {
+    let q = roundtrip(Payload::InfoRequest(InfoRequest { nonce: 9, status: true }));
+    assert_eq!(q.len(), STATUS_REQUEST_BYTES);
+    // A plain request is the pre-0.20.0 bytes: an old server still answers it.
+    assert_eq!(roundtrip(Payload::InfoRequest(InfoRequest { nonce: 9, status: false })).len(), HEADER_SIZE + 8);
+    // Cut, wrong marker or extra bytes: malformed (a server drops it, as an old one drops a status query).
+    for bad in [&q[..q.len() - 1], &[&q[..], &[0u8][..]].concat()[..]] {
+        assert!(Packet::decode(bad).is_err());
+    }
+    let mut wrong = q.clone();
+    wrong[HEADER_SIZE + 8] = b'X';
+    assert!(Packet::decode(&wrong).is_err());
+
+    // The answer: a full server of long names is cut to fit the query; the count stays.
+    let names: Vec<String> = (0..200).map(|i| format!("{i:0>32}")).collect();
+    let resp = InfoResponse {
+        nonce: 9,
+        server_name: "S".repeat(MAX_SERVER_NAME_BYTES),
+        host_name: "H".repeat(MAX_NAME_BYTES),
+        players: 200,
+        max_players: 200,
+        mp_version: "V".repeat(MAX_VERSION_BYTES),
+        public: true,
+        uses_tunnel: false,
+        status: Some(ServerStatus { password: true, pvp: true, coop: false, shared_people: true, uptime_s: 3600, player_names: names }),
+    };
+    let bytes = encode_info_within(7, resp.clone(), STATUS_REQUEST_BYTES).unwrap();
+    assert!(bytes.len() <= STATUS_REQUEST_BYTES, "{}", bytes.len());
+    let Payload::InfoResponse(back) = Packet::decode(&bytes).unwrap().payload else { panic!() };
+    let st = back.status.unwrap();
+    assert_eq!((back.players, st.password, st.pvp, st.coop, st.shared_people, st.uptime_s), (200, true, true, false, true, 3600));
+    assert!(!st.player_names.is_empty() && st.player_names.len() < MAX_STATUS_NAMES);
+    assert_eq!(st.player_names[0], format!("{:0>32}", 0), "the first names are kept");
+    // A small server fits whole; a plain answer stays byte-identical to before (no status bytes).
+    let small = InfoResponse { status: Some(ServerStatus { player_names: vec!["Ana".into(), "Ben".into()], ..Default::default() }), ..resp.clone() };
+    let Payload::InfoResponse(back) = Packet::decode(&encode_info_within(0, small.clone(), STATUS_REQUEST_BYTES).unwrap()).unwrap().payload else { panic!() };
+    assert_eq!(back, small);
+    let plain = InfoResponse { status: None, ..resp };
+    let plain_bytes = Packet::new(0, 0, 0, 0, Payload::InfoResponse(plain.clone())).encode().unwrap();
+    assert_eq!(plain_bytes.len(), HEADER_SIZE + 8 + 1 + 64 + 1 + 32 + 2 + 1 + 32 + 1);
+    assert_eq!(encode_info_within(0, plain, 10), None, "nothing to cut");
+}
+
+#[test]
+fn a_later_status_may_append_fields_this_version_skips() {
+    let resp = InfoResponse {
+        nonce: 1,
+        server_name: "A".into(),
+        host_name: String::new(),
+        players: 1,
+        max_players: 8,
+        mp_version: MP_VERSION.into(),
+        public: false,
+        uses_tunnel: false,
+        status: Some(ServerStatus { uptime_s: 5, player_names: vec!["Ana".into()], ..Default::default() }),
+    };
+    let mut bytes = Packet::new(0, 0, 0, 0, Payload::InfoResponse(resp.clone())).encode().unwrap();
+    // Body length +2 and two unknown bytes at the end of the body.
+    let len_at = HEADER_SIZE + 8 + 2 + 1 + 2 + 1 + MP_VERSION.len() + 1;
+    let len = u16::from_le_bytes([bytes[len_at], bytes[len_at + 1]]) + 2;
+    bytes[len_at..len_at + 2].copy_from_slice(&len.to_le_bytes());
+    bytes.extend_from_slice(&[0xAA, 0xBB]);
+    let Payload::InfoResponse(back) = Packet::decode(&bytes).unwrap().payload else { panic!() };
+    assert_eq!(back, resp);
 }

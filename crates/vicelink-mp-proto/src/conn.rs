@@ -331,15 +331,111 @@ impl Bye {
 pub struct InfoRequest {
     /// Random 64-bit nonce echoed in [`InfoResponse`] to prevent spoofed replies.
     pub nonce: u64,
+    /// Ask for [`ServerStatus`] too (0.20.0 status query). On the wire: [`STATUS_MAGIC`] and zero
+    /// padding up to [`STATUS_REQUEST_BYTES`]. Servers before 0.20.0 drop such a request as
+    /// malformed (no answer), so a browser sends a plain request beside it.
+    pub status: bool,
 }
+
+/// Marks an [`InfoRequest`] that asks for [`ServerStatus`].
+pub const STATUS_MAGIC: [u8; 4] = *b"VLST";
+/// Whole size of a status query packet. The answer is never longer (no amplification: a spoofed
+/// query can't make a server send more bytes than it got), see [`crate::encode_info_within`].
+pub const STATUS_REQUEST_BYTES: usize = 640;
+const STATUS_PAD: usize = STATUS_REQUEST_BYTES - crate::HEADER_SIZE - 8 - STATUS_MAGIC.len();
 
 impl InfoRequest {
     pub(crate) fn write(&self, w: &mut Writer) {
         w.u64(self.nonce);
+        if self.status {
+            w.bytes(&STATUS_MAGIC).bytes(&[0u8; STATUS_PAD]);
+        }
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self { nonce: r.u64()? })
+        let nonce = r.u64()?;
+        if r.remaining() == 0 {
+            return Ok(Self { nonce, status: false });
+        }
+        if r.take::<4>()? != STATUS_MAGIC || r.remaining() != STATUS_PAD {
+            return Err(DecodeError::Malformed("bad status query"));
+        }
+        r.slice(STATUS_PAD)?;
+        Ok(Self { nonce, status: true })
+    }
+}
+
+/// Player names a [`ServerStatus`] lists at most (the count in [`InfoResponse::players`] stays exact).
+pub const MAX_STATUS_NAMES: usize = 64;
+
+mod status_flag {
+    pub const PASSWORD: u8 = 1 << 0;
+    pub const PVP: u8 = 1 << 1;
+    pub const COOP: u8 = 1 << 2;
+    pub const SHARED_PEOPLE: u8 = 1 << 3;
+}
+
+/// What a 0.20.0 server adds to its [`InfoResponse`] for a status query.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerStatus {
+    /// Joining needs a password.
+    pub password: bool,
+    /// Players can hurt each other right now.
+    pub pvp: bool,
+    /// A Co-op Story server.
+    pub coop: bool,
+    /// Players near each other see the same people (`npc_sync`).
+    pub shared_people: bool,
+    pub uptime_s: u32,
+    /// Players in the session (staff who are invisible are left out); may be cut to fit.
+    pub player_names: Vec<String>,
+}
+
+impl ServerStatus {
+    /// `len u16` then the body: flags, uptime, names. A reader skips body bytes it does not know,
+    /// so a later version can append fields without breaking this one.
+    fn write(&self, w: &mut Writer) -> Result<(), EncodeError> {
+        let mut body = Writer::with_capacity(64);
+        let mut flags = 0u8;
+        for (on, bit) in [
+            (self.password, status_flag::PASSWORD),
+            (self.pvp, status_flag::PVP),
+            (self.coop, status_flag::COOP),
+            (self.shared_people, status_flag::SHARED_PEOPLE),
+        ] {
+            if on {
+                flags |= bit;
+            }
+        }
+        body.u8(flags).u32(self.uptime_s);
+        let names = &self.player_names[..self.player_names.len().min(MAX_STATUS_NAMES)];
+        body.u8(names.len() as u8);
+        for n in names {
+            body.str_u8(n, MAX_NAME_BYTES)?;
+        }
+        let body = body.into_bytes()?;
+        w.u16(u16::try_from(body.len()).map_err(|_| EncodeError::InvalidValue("status too long"))?).bytes(&body);
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let len = usize::from(r.u16()?);
+        let mut b = Reader::new(r.slice(len)?, 0);
+        let flags = b.u8()?;
+        let uptime_s = b.u32()?;
+        let n = usize::from(b.u8()?);
+        let mut player_names = Vec::with_capacity(n.min(MAX_STATUS_NAMES));
+        for _ in 0..n {
+            player_names.push(b.str_u8(MAX_NAME_BYTES)?);
+        }
+        Ok(Self {
+            password: flags & status_flag::PASSWORD != 0,
+            pvp: flags & status_flag::PVP != 0,
+            coop: flags & status_flag::COOP != 0,
+            shared_people: flags & status_flag::SHARED_PEOPLE != 0,
+            uptime_s,
+            player_names,
+        })
     }
 }
 
@@ -368,6 +464,9 @@ pub struct InfoResponse {
     pub public: bool,
     /// Whether connections to this server go through a relay/tunnel.
     pub uses_tunnel: bool,
+    /// Only in answer to a status query ([`InfoRequest::status`]); written after everything
+    /// else, so a plain answer is byte-identical to the one before 0.20.0.
+    pub status: Option<ServerStatus>,
 }
 
 impl InfoResponse {
@@ -385,6 +484,9 @@ impl InfoResponse {
             flags |= info_flag::USES_TUNNEL;
         }
         w.u8(flags);
+        if let Some(st) = &self.status {
+            st.write(w)?;
+        }
         Ok(())
     }
 
@@ -396,6 +498,7 @@ impl InfoResponse {
         let max_players = r.u8()?;
         let mp_version = r.str_u8(MAX_VERSION_BYTES)?;
         let flags = r.u8()?;
+        let status = if r.remaining() > 0 { Some(ServerStatus::read(r)?) } else { None };
         Ok(Self {
             nonce,
             server_name,
@@ -405,6 +508,7 @@ impl InfoResponse {
             mp_version,
             public: flags & info_flag::PUBLIC != 0,
             uses_tunnel: flags & info_flag::USES_TUNNEL != 0,
+            status,
         })
     }
 }
