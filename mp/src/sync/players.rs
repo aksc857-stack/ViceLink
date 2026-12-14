@@ -336,6 +336,9 @@ struct RemotePlayer {
     respawns: Attempts,
     /// The give-up notice was shown for this player (one per player).
     give_up_noticed: bool,
+    /// Failed seatings for the current seat target, and whether we stopped trying (0.20.0).
+    reseats: Attempts,
+    seat_given_up: bool,
     /// Last logged `(state_id, flags, weapon, vehicle, seat)` received from this player.
     last_logged_state: Option<String>,
     /// Vehicle `net_id` this copy was last warped into (`None` when on foot).
@@ -361,12 +364,23 @@ struct RemotePlayer {
 
 /// Counts one lost copy; `true` when that makes [`RESPAWN_LOOP_MAX`] within the window.
 fn note_copy_lost(a: &mut Attempts, now: Instant) -> bool {
-    if a.elapsed(now) >= RESPAWN_LOOP_WINDOW {
+    note_in_window(a, now, RESPAWN_LOOP_MAX, RESPAWN_LOOP_WINDOW)
+}
+
+/// Counts one failure; `true` when `max` of them fall within `window` of the first.
+fn note_in_window(a: &mut Attempts, now: Instant, max: u32, window: Duration) -> bool {
+    if a.elapsed(now) >= window {
         a.reset();
     }
     a.fail(now);
-    a.tries() >= RESPAWN_LOOP_MAX
+    a.tries() >= max
 }
+
+/// 0.20.0: a copy that will not stay in (or get into) its seat this often within the window is
+/// left hidden by the car (its marker stays) instead of being warped again and again; a new
+/// car or seat starts over.
+const SEAT_LOOP_MAX: u32 = 6;
+const SEAT_LOOP_WINDOW: Duration = Duration::from_secs(60);
 
 /// A failed spawn try: `Some(reason)` when the copy must be given up now.
 fn spawn_give_up_reason(a: &mut Attempts, err: SpawnError, now: Instant) -> Option<String> {
@@ -424,6 +438,8 @@ impl RemotePlayer {
             died_respawn_at: None,
             respawns: Attempts::new(),
             give_up_noticed: false,
+            reseats: Attempts::new(),
+            seat_given_up: false,
             last_logged_state: None,
             seated_net_id: None,
             exclusive_driver_veh: 0,
@@ -2327,15 +2343,18 @@ impl SyncModule for PlayerSyncModule {
                 if desired_seat_target != remote.last_seat_target {
                     remote.last_seat_try = None;
                     remote.last_seat_target = desired_seat_target;
+                    remote.reseats.reset();
+                    remote.seat_given_up = false;
                 }
                 // While the entry animation plays the decision must stay WarpIntoSeat (not hide).
                 let entering = remote
                     .enter_task
                     .is_some_and(|(_, t)| ctx.now.saturating_duration_since(t) < seat::ENTER_TASK_MAX);
-                let seat_retry_due = entering
-                    || remote
-                        .last_seat_try
-                        .is_none_or(|t| ctx.now.saturating_duration_since(t) >= SEAT_RETRY_INTERVAL);
+                let seat_retry_due = !remote.seat_given_up
+                    && (entering
+                        || remote
+                            .last_seat_try
+                            .is_none_or(|t| ctx.now.saturating_duration_since(t) >= SEAT_RETRY_INTERVAL));
 
                 if !remote_in_vehicle || veh_live {
                     remote.seat_lost_since = None;
@@ -2700,10 +2719,17 @@ impl SyncModule for PlayerSyncModule {
                                 copy.entity, remote.name, target.vehicle_net_id
                             ));
                         } else {
-                            // Warp failed: keep hidden near vehicle until next retry.
+                            // Warp failed: keep hidden near vehicle until next retry (bounded).
                             if !remote.hidden_for_vehicle {
                                 hide_ped_copy(gt, &ped_ctx, copy.entity);
                                 remote.hidden_for_vehicle = true;
+                            }
+                            if note_in_window(&mut remote.reseats, ctx.now, SEAT_LOOP_MAX, SEAT_LOOP_WINDOW) {
+                                remote.seat_given_up = true;
+                                seat_log = Some(format!(
+                                    "[seat] player #{player_id}: gave up seating the copy after {}: the game refuses the seat; it stays hidden by the car",
+                                    remote.reseats.summary(ctx.now)
+                                ));
                             }
                             copy.walk_hold = WalkHold::InVehicle;
                             copy.walker.forget();
@@ -2725,10 +2751,23 @@ impl SyncModule for PlayerSyncModule {
                             copy.active_seat = None;
                             remote.seated_net_id = None;
                             remote.last_seat_try = None;
-                            seat_log = Some(format!(
-                                "[seat] '{}' (#{player_id}): copy {:#x} is no longer in seat {seat} of veh {veh_entity:#x}: seating it again",
-                                remote.name, copy.entity
-                            ));
+                            seat_log = Some(if note_in_window(&mut remote.reseats, ctx.now, SEAT_LOOP_MAX, SEAT_LOOP_WINDOW) {
+                                // 0.20.0: it keeps falling out: hidden by the car, not warped again.
+                                remote.seat_given_up = true;
+                                if !remote.hidden_for_vehicle {
+                                    hide_ped_copy(gt, &ped_ctx, copy.entity);
+                                    remote.hidden_for_vehicle = true;
+                                }
+                                format!(
+                                    "[seat] player #{player_id}: gave up seating the copy after {}: it does not stay in seat {seat}; it stays hidden by the car",
+                                    remote.reseats.summary(ctx.now)
+                                )
+                            } else {
+                                format!(
+                                    "[seat] '{}' (#{player_id}): copy {:#x} is no longer in seat {seat} of veh {veh_entity:#x}: seating it again",
+                                    remote.name, copy.entity
+                                )
+                            });
                         }
                         if seat == 0 && is_vehicle_live(veh_slab, veh_entity) {
                             let need_reassert = remote.exclusive_driver_veh != veh_entity
@@ -4409,6 +4448,9 @@ fn tick_copy_weapon(
             }
         }
     };
+    if let Some(w) = combat.take_weapon_give_up(player_id) {
+        log_line(log, format!("[weapons] gave up on {w:#x} for the copy of player #{player_id} after {} tries: the game does not keep it in hand; tried again when they change weapon", crate::sync::combat::WEAPON_MAX_TRIES));
+    }
     if combat.weapon_result(player_id, want, ok) {
         log_line(log, format!("[weapons] could not give {want:#x} to copy of '{name}' (#{player_id}); retrying"));
     } else if ok {
@@ -4599,6 +4641,16 @@ mod tests {
         assert!(!give_up_retry_due(t0, 0xA, 0, t0 + Duration::from_secs(1)), "no model sent is not a new model");
         assert!(give_up_retry_due(t0, 0xA, 0xB, t0 + Duration::from_secs(1)));
         assert!(give_up_retry_due(t0, 0xA, 0xA, t0 + PLAYER_GIVE_UP_COOLDOWN));
+    }
+
+    #[test]
+    fn a_seat_that_will_not_hold_is_given_up_within_its_window() {
+        let t0 = Instant::now();
+        let mut a = Attempts::new();
+        for i in 0..SEAT_LOOP_MAX - 1 {
+            assert!(!note_in_window(&mut a, t0 + Duration::from_secs(u64::from(i)), SEAT_LOOP_MAX, SEAT_LOOP_WINDOW));
+        }
+        assert!(note_in_window(&mut a, t0 + Duration::from_secs(10), SEAT_LOOP_MAX, SEAT_LOOP_WINDOW));
     }
 
     #[test]

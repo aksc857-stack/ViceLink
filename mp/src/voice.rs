@@ -294,10 +294,16 @@ mod audio {
         let mut was_talking = false;
         let mut quiet_since: Option<Instant> = None;
         let mut mic_failed_logged = false;
+        // 0.20.0: a failed open is tried again on the next press of the talk key, not every
+        // few ms while it is held.
+        let mut mic_failed_this_press = false;
         loop {
             let now = Instant::now();
             let want = talking();
-            if want && hin.is_null() {
+            if !want {
+                mic_failed_this_press = false;
+            }
+            if want && hin.is_null() && !mic_failed_this_press {
                 // SAFETY: `cap` lives as long as this function.
                 match unsafe { open_mic(&fmt, &mut cap) } {
                     Ok(h) => {
@@ -306,10 +312,11 @@ mod audio {
                     }
                     Err(r) if !mic_failed_logged => {
                         mic_failed_logged = true;
-                        log(format!("[voice] no microphone (waveInOpen error {r}); you can still hear others"));
+                        mic_failed_this_press = true;
+                        log(format!("[voice] no microphone (waveInOpen error {r}); you can still hear others; tried again on the next talk key press"));
                         crate::toasts::push(crate::toasts::ToastKind::Warn, "No microphone found", now);
                     }
-                    Err(_) => {}
+                    Err(_) => mic_failed_this_press = true,
                 }
             }
             if want {
