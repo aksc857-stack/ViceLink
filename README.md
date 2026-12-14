@@ -224,7 +224,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 
 - **In game:** **Host** in the menu. With Cloudflare Tunnel on (the default) you get a link to send to friends.
 - **Co-op (Experimental):** tick **Co-op** on the Host page, or `coop = true` in `server.ini`. A Co-op server holds 6 players at most. See [docs/COOP.md](docs/COOP.md).
-- **Dedicated server:** run `server\vicelink-server.exe`. The first start writes `server.ini` next to it (PvP, teleport mode, spawn points, duels, admin password, voice range, log days). Type `help` in its window for the console commands; `sendlogs <note>` makes a private log report for the Vice Link team ([docs/REPORTS.md](docs/REPORTS.md)).
+- **Dedicated server:** run `server\vicelink-server.exe`. The first start writes `server.ini` next to it (PvP, teleport mode, spawn points, duels, admin password, voice range, log days). Type `help` in its window for the console commands; `sendlogs <note>` makes a private log report for the Vice Link team ([docs/REPORTS.md](docs/REPORTS.md)). Server rules (`rules.txt`) and the server's own accounts (`server_accounts = true`): [docs/HOSTING.md](docs/HOSTING.md); what players see: [docs/SERVER-ACCOUNTS.md](docs/SERVER-ACCOUNTS.md) · [العربية](docs/SERVER-ACCOUNTS.ar.md).
 - **Always-on server (Linux):** Docker or systemd, with a deploy script that announces the update in game, backs up, switches and rolls back on failure. Full guide: [docs/HOSTING.md](docs/HOSTING.md) · [العربية](docs/HOSTING.ar.md).
 - **Your own server list:** `vicelink-master` (`master/`) or the Cloudflare Worker in [`cloud/`](cloud/README.md).
 

@@ -169,8 +169,11 @@ impl MpMenuController {
                 }
             }
             Tab::Rules => {
-                items.push(MenuItem::action("con_rules", "Show the rules"));
-                items.push(MenuItem::label("con_rules_where", "Rules text", "rules.txt next to server.ini"));
+                items.push(MenuItem::action("con_rules", "Show the rules").with_detail("With line numbers"));
+                items.push(input("con_rules_add", "Add a rule", "The new last line, Enter"));
+                items.push(input("con_rules_remove", "Remove a rule", "Line number, Enter"));
+                items.push(MenuItem::action("con_rules_reload", "Read rules.txt again").with_detail("After editing the file"));
+                items.push(MenuItem::label("con_rules_where", "Rules text", "Every player agrees again after a change"));
                 items.push(input("con_duelrules", "1v1 rules", "<kills> <minutes> <arena m> [own|set], Enter"));
             }
             Tab::Logs => {
@@ -291,6 +294,14 @@ impl MpMenuController {
                         send(fx, format!("/staff {v}"));
                         self.set_text_field("chat", "con_staff_cmd", "");
                     }
+                    "con_rules_add" if !v.is_empty() => {
+                        send(fx, format!("/rules add {v}"));
+                        self.set_text_field("chat", "con_rules_add", "");
+                    }
+                    "con_rules_remove" if !v.is_empty() => {
+                        send(fx, format!("/rules remove {v}"));
+                        self.set_text_field("chat", "con_rules_remove", "");
+                    }
                     "con_duelrules" if !v.is_empty() => {
                         send(fx, format!("/duelrules {v}"));
                         self.set_text_field("chat", "con_duelrules", "");
@@ -303,7 +314,7 @@ impl MpMenuController {
                         }
                         self.set_text_field(DETAIL, "con_ban_reason", "");
                     }
-                    "con_rep_text" | "con_announce" | "con_unban" | "con_staff_cmd" | "con_duelrules" => {} // empty: nothing to send
+                    "con_rep_text" | "con_announce" | "con_unban" | "con_staff_cmd" | "con_duelrules" | "con_rules_add" | "con_rules_remove" => {} // empty: nothing to send
                     _ => return false,
                 }
             }
@@ -320,6 +331,7 @@ impl MpMenuController {
                 let t = target.unwrap_or_default();
                 let cmd = match id.as_str() {
                     "con_rules" => "/rules".to_owned(),
+                    "con_rules_reload" => "/rules reload".to_owned(),
                     "con_bans" => "/bans".to_owned(),
                     "con_staff" => "/staff".to_owned(),
                     "con_reports" => "/reports".to_owned(),

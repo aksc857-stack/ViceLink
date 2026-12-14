@@ -218,6 +218,17 @@ pub struct ListingSettings {
     pub mods: Vec<vicelink_mp_proto::listing::ModInfo>,
 }
 
+/// Who may make a server account (`account_approval`, 0.20.0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountApproval {
+    /// Anyone may register and play at once.
+    Open,
+    /// Anyone may register; staff approve each new account (a join request) before it plays.
+    Request,
+    /// Only names staff allowed first (`accounts allow <name>`) may register.
+    Whitelist,
+}
+
 /// Who may teleport to whom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TeleportMode {
@@ -331,6 +342,15 @@ pub struct Config {
     /// Private server (0.20.0): only players with the join `password` get in; the server
     /// refuses to start without one.
     pub private: bool,
+    /// Server accounts (0.20.0): players register and sign in with a name and password of this
+    /// server only, and everything is saved under `acct:<id>`. Separate from `password`.
+    pub server_accounts: bool,
+    /// Who may make a server account.
+    pub account_approval: AccountApproval,
+    /// `server_accounts.txt`: the accounts and their Argon2id hashes (server only); `None` = memory.
+    pub accounts_file: Option<PathBuf>,
+    /// `rules.txt`: the server rules every player agrees to (0.20.0); `None` = no rules.
+    pub rules_file: Option<PathBuf>,
     /// The `server.ini` this came from (dedicated server), for `password <new>` and `mods`.
     pub ini_file: Option<PathBuf>,
     /// What starts the dedicated server again after a restart (`VICELINK_SUPERVISOR`: `Docker`,
@@ -417,6 +437,10 @@ impl Default for Config {
             strict_mp_version: false,
             password: String::new(),
             private: false,
+            server_accounts: false,
+            account_approval: AccountApproval::Open,
+            accounts_file: None,
+            rules_file: None,
             ini_file: None,
             supervisor: String::new(),
             tunnel: false,
@@ -473,7 +497,7 @@ nearby_chat_m = 40
 ; It must be strong or the server will not start: at least 12 characters with 3 of these 4:
 ; capital letters, small letters, numbers, symbols; not a common password. No ; in it (that
 ; starts a comment here). Make one with: vicelink-server gen-password
-; Never reuse a password from anywhere else: game traffic is not encrypted yet.
+; Never reuse a password from anywhere else.
 ; admin_password =
 
 ; Join password: players type it on the Join page. Empty = anyone with the address can join.
@@ -484,6 +508,18 @@ nearby_chat_m = 40
 ; Private server: nobody joins without the password above, and the server will not start
 ; without one. 5 wrong passwords in 10 minutes from one address or name wait 15 minutes.
 private = false
+
+; Server accounts: players make an account of this server only (a name and a password, kept
+; as Argon2id hashes in server_accounts.txt next to this file) and sign in when they join. Their
+; money, number and staff role are kept with that account. Separate from the join password.
+server_accounts = false
+; Who may make an account: open (anyone), request (staff approve each new account with
+; accounts approve <name>) or whitelist (only names allowed first with accounts allow <name>).
+account_approval = open
+
+; Server rules: write them in rules.txt next to this file (plain text, up to 4000 bytes, any
+; language). Every player sees them when they first join and again after they change, and must
+; press I agree to play. Console: rules, rules add <line>, rules remove <n>, rules clear, rules reload.
 
 ; Owners: can do everything, and only the console can act on them. Their account ids, comma
 ; separated (a player sees theirs with /whoami when signed in), e.g. owners = fluxer:123, fluxer:456
@@ -691,10 +727,21 @@ impl Config {
             "private" => {
                 self.private = parse_bool(v).ok_or_else(|| format!("private: true or false, not {v}"))?;
             }
+            "server_accounts" => {
+                self.server_accounts = parse_bool(v).ok_or_else(|| format!("server_accounts: true or false, not {v}"))?;
+            }
+            "account_approval" => {
+                self.account_approval = match v.trim().to_ascii_lowercase().as_str() {
+                    "open" => AccountApproval::Open,
+                    "request" => AccountApproval::Request,
+                    "whitelist" => AccountApproval::Whitelist,
+                    other => return Err(format!("account_approval: open, request or whitelist, not {other}")),
+                };
+            }
             "owners" | "owner" => {
                 let mut list = Vec::new();
                 for o in v.split(',').map(str::trim).filter(|o| !o.is_empty()) {
-                    list.push(crate::server::staff_key(o).ok_or_else(|| format!("owners: {o} is not an account id (fluxer:<number>) or name:<name>"))?);
+                    list.push(crate::server::staff_key(o).ok_or_else(|| format!("owners: {o} is not an account id (fluxer:<number> or acct:<number>) or name:<name>"))?);
                 }
                 self.owners = list;
             }
@@ -849,6 +896,11 @@ impl Config {
         Ok(())
     }
 
+    /// Player data is saved by account (a verified Fluxer id or a server account), not by name.
+    pub fn keys_by_account(&self) -> bool {
+        !self.accounts_url.is_empty() || self.server_accounts
+    }
+
     /// Players need a password to join (for the server list's lock icon).
     pub fn needs_password(&self) -> bool {
         self.private || !self.password.is_empty()
@@ -888,6 +940,8 @@ impl Config {
             staff_file: Some(path.with_file_name("staff.txt")),
             audit_file: Some(path.with_file_name("audit.txt")),
             reports_file: Some(path.with_file_name("reports.txt")),
+            accounts_file: Some(path.with_file_name("server_accounts.txt")),
+            rules_file: Some(path.with_file_name("rules.txt")),
             ini_file: Some(path.to_path_buf()),
             scripts_dir: Some(path.with_file_name("scripts")),
             ..Self::default()
@@ -1116,7 +1170,17 @@ impl Config {
     /// Every file worth a backup: `server.ini`, the data files next to it, `server.id` in
     /// `data_dir`, and the owner scripts' stores (`scripts/*.kv`).
     pub fn saved_files(&self, data_dir: &Path) -> Vec<PathBuf> {
-        let mut files: Vec<PathBuf> = [&self.ini_file, &self.bans_file, &self.economy_file, &self.players_file, &self.staff_file, &self.audit_file, &self.reports_file]
+        let mut files: Vec<PathBuf> = [
+            &self.ini_file,
+            &self.bans_file,
+            &self.economy_file,
+            &self.players_file,
+            &self.staff_file,
+            &self.audit_file,
+            &self.reports_file,
+            &self.accounts_file,
+            &self.rules_file,
+        ]
             .into_iter()
             .flatten()
             .cloned()
@@ -1174,6 +1238,24 @@ mod tests {
         assert!(default_ini_with(&[("name", "a;b")]).is_err());
         assert!(default_ini_with(&[("max_players", "lots")]).is_err());
         assert!(default_ini_with(&[("colour", "red")]).is_err());
+    }
+
+    #[test]
+    fn server_accounts_and_approval_parse_and_key_by_account() {
+        let mut c = Config::default();
+        assert!(!c.keys_by_account());
+        assert!(c.apply_ini("server_accounts = true\naccount_approval = Request\n").is_empty());
+        assert!(c.server_accounts && c.keys_by_account());
+        assert_eq!(c.account_approval, AccountApproval::Request);
+        assert!(c.apply_ini("account_approval = whitelist").is_empty());
+        assert_eq!(c.account_approval, AccountApproval::Whitelist);
+        let errs = c.apply_ini("account_approval = maybe");
+        assert!(errs.iter().any(|e| e.contains("open, request or whitelist")), "{errs:?}");
+        assert_eq!(c.account_approval, AccountApproval::Whitelist, "a bad value changes nothing");
+        // The default server.ini has the new keys, off.
+        let mut d = Config::default();
+        assert!(d.apply_ini(DEFAULT_INI).is_empty());
+        assert!(!d.server_accounts && d.account_approval == AccountApproval::Open);
     }
 
     #[test]

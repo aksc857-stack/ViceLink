@@ -21,9 +21,6 @@ pub const QUERY_GAP: Duration = Duration::from_secs(1);
 pub const DEFAULT_MUTE_SECS: u64 = 10 * 60;
 /// Longest mute (mutes are not saved, so a restart lifts any).
 pub const MAX_MUTE_SECS: u64 = 7 * 86_400;
-/// Most lines `/rules` sends, and most bytes of `rules.txt` read.
-pub const MAX_RULES_LINES: usize = 20;
-const MAX_RULES_BYTES: u64 = 8 * 1024;
 
 /// Per-player staff tool state.
 #[derive(Clone, Debug, Default)]
@@ -316,36 +313,5 @@ impl Server {
             money: acc.as_ref().map(|a| (a.cash, a.bank)),
             weapons: acc.map(|a| (a.weapons.len().min(usize::from(u16::MAX)) as u16, a.weapons.iter().take(PLAYER_INFO_WEAPONS).map(|w| w.0).collect())),
         })
-    }
-
-    /// The server's rules (`rules.txt` next to `server.ini`), blank lines and `;` comments
-    /// left out; empty when there are none.
-    pub(super) fn rules_lines(&self) -> Vec<String> {
-        let Some(file) = self.cfg.ini_file.as_ref().map(|f| f.with_file_name("rules.txt")) else { return Vec::new() };
-        let Ok(f) = std::fs::File::open(&file) else { return Vec::new() };
-        let mut text = String::new();
-        if std::io::Read::read_to_string(&mut std::io::Read::take(f, MAX_RULES_BYTES), &mut text).is_err() {
-            self.cfg.logger.warn(format!("[rules] {} could not be read as text", file.display()));
-            return Vec::new();
-        }
-        text.lines()
-            .map(|l| l.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_owned())
-            .filter(|l| !l.is_empty() && !l.starts_with(';'))
-            .map(|l| crate::config::truncate_utf8(&l, 150))
-            .take(MAX_RULES_LINES)
-            .collect()
-    }
-
-    /// `/rules`: shows the rules text, read-only.
-    pub(super) fn rules_command(&mut self, sender: u16, now: Instant) -> Vec<Datagram> {
-        let lines = self.rules_lines();
-        if lines.is_empty() {
-            return self.tell(sender, "This server has no rules text yet", now);
-        }
-        let mut out = self.tell(sender, "Server rules:", now);
-        for l in lines {
-            out.extend(self.tell(sender, &l, now));
-        }
-        out
     }
 }

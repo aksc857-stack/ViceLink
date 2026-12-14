@@ -266,7 +266,7 @@ impl Server {
     /// The key a player's money is saved under, once it is known.
     fn econ_key_for(&self, id: u16) -> Option<String> {
         let c = self.clients.iter().find(|c| c.id == id)?;
-        if self.cfg.accounts_url.is_empty() {
+        if !self.cfg.keys_by_account() {
             Some(format!("name:{}", c.name.to_lowercase()))
         } else {
             c.account_id.clone()

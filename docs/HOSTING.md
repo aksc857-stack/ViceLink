@@ -139,10 +139,12 @@ Every line typed in the console (or written to `console.cmd`) runs as the owner,
 | `staff`, `staff add <player> <role>`, `staff remove <player>`, `staff perms <player> +ban -kick` | Staff (see below) |
 | `audit [n]`, `undo <id>`, `reports [n]` | What the staff did, undo it, player reports |
 | `password <new>`, `password off` | Change the join password now (saved to `server.ini`; see Private server) |
+| `rules`, `rules add <line>`, `rules remove <n>`, `rules clear`, `rules reload` | The server rules every player agrees to (see Server rules) |
+| `accounts`, `accounts approve\|deny\|allow\|remove <name>` | Server accounts and join requests (see Server accounts) |
 | `money <player>`, `inv <player>`, `give`/`take <player> cash\|bank <amount>`, `give`/`take <player> weapon <name>` | Economy |
 | `save` | Write bans, economy and script data to disk now |
 | `perf` | Load since the last `perf`: CPU, packets and bytes per second in and out, tick times, dropped packets |
-| `backup` | Copy `server.ini`, `bans.txt`, `economy.txt`, `players.txt`, `staff.txt`, `audit.txt`, `reports.txt`, `server.id` and the scripts' `.kv` stores to `backups/<date>_<time>/` (the last 14 are kept) |
+| `backup` | Copy `server.ini`, `bans.txt`, `economy.txt`, `players.txt`, `staff.txt`, `audit.txt`, `reports.txt`, `rules.txt`, `server_accounts.txt`, `server.id` and the scripts' `.kv` stores to `backups/<date>_<time>/` (the last 14 are kept) |
 | `restart [seconds] [reason]` | Countdown for every player ("Server restarting in 60 s: <reason>"), then save, backup and start again (see 5.1). Default 60 s, at most 3600 |
 | `shutdown [seconds] [reason]` | The same, then the server stays stopped |
 | `cancel` | Stop a restart, shutdown or update countdown |
@@ -187,7 +189,7 @@ In the game (when you host from the Vice Link menu) `restart` stops your server 
 
 - **Roles:** Owner > Admin > Moderator > Helper.
   - Owner: everything. Admin: everything except changing the staff and server control (restart, shutdown, mods). Moderator: kick, ban (up to 30 days), unban, tp, bring, spectate, invisible, inventory, announce, logs, mute. Helper: kick, tp, spectate, logs, mute.
-  - Change one member: `staff perms <player> +ban_perm -kick`. Permissions: `kick ban ban_perm unban tp bring invisible noclip spectate economy see_inventory announce rules staff logs update server_control mute`.
+  - Change one member: `staff perms <player> +ban_perm -kick`. Permissions: `kick ban ban_perm unban tp bring invisible noclip spectate economy see_inventory announce rules staff logs update server_control mute accounts` (`edit_rules` is another name for `rules`). Admins have `accounts` by default; moderators and helpers do not.
   - Nobody acts on someone of the same or a higher rank. Only the console acts on an owner.
 - **Owners** are set in `server.ini`: `owners = fluxer:123, fluxer:456`. A signed-in player sees their id with `/whoami`. Other staff: `staff add <player> admin|moderator|helper` (kept in `staff.txt`).
 - Staff are known by their Vice Link account. A server with no account checks knows them by name only: a name alone gives nothing, the saved role counts only after `/login` with the admin password, and anyone who has that password can reach Admin under another name. For real ranks keep account checks on.
@@ -205,7 +207,7 @@ In the game (when you host from the Vice Link menu) `restart` stops your server 
 - **`/spectate <player>` / `/spectate off`** (`spectate`): takes you next to them, hidden if you also have `invisible`. The camera stays on your own character (a camera that follows another player is not proven in this game build).
 - **Noclip** is not in this version: its game functions are not proven safe (see `docs/research/staff-tools/NOTES.md`).
 - A small line under the status panel shows **Invisible** and the number of **new reports** (cleared by `/reports`).
-- **`/rules`** shows `rules.txt` next to `server.ini` (one rule per line, `;` starts a comment). No file: "no rules text yet".
+- **Rules tab** and **`/rules`**: the same server rules as the `rules` console command (see Server rules below).
 
 ### Private server
 
@@ -216,6 +218,33 @@ Only players who know the password get in:
 3. Change it any time in the console: `password <new>`. Players already in stay. `password off` only works with `private = false`.
 
 5 wrong passwords in 10 minutes from one address or one name wait 15 minutes (the player is told how long). This is not a ban and is forgotten at restart. Wrong `/login` passwords are limited the same way.
+
+### Server rules
+
+Put your rules in `rules.txt` beside `server.ini`, one rule per line, in any language (at most 4000 bytes and 60 lines). A plain text file was chosen over a `server.ini` line because rules are several lines long, may hold `;` and `=`, and are easy to edit in any editor.
+
+- Every player sees the rules on their first visit and again after you change them, and must press **I Agree**. Until then the server holds them: nothing they do (moving, shooting, chat, cars) reaches other players, and only `/rules`, `/account`, `/help` and `/whoami` work. Other players do see their name in the player list.
+- No answer in 5 minutes: they are kicked with the reason "rules not accepted".
+- Who agreed to which version is kept in `players.txt` with their player number (a short fingerprint of the text). Changing one letter asks everyone again on their next join.
+- Edit live: `rules add <line>`, `rules remove <number>`, `rules clear` (no rules: nobody is asked), or edit the file and type `rules reload`. Players online are told the rules changed; anyone still reading gets the new text at once. Staff with the `rules` permission use the same commands in chat with `/`. Every change is in `audit.txt`.
+- `rules` (or `/rules` in game, or the console's Rules tab) shows the current text: players see it as written, staff with the `rules` permission see line numbers for `rules remove`. Every line is shown, including lines starting with `;`. The Rules tab also adds, removes and re-reads rules.
+- Players need Vice Link 0.20.0 or newer; an older mod is refused at the door with "update Vice Link".
+
+### Server accounts (private server with its own accounts)
+
+Set `server_accounts = true` in `server.ini` to make every player sign in with a name and password that exist only on your server (not their Fluxer account; Fluxer sign-ins are not used while this is on).
+
+- **First join:** the game shows a sign-in form. A new player picks a name (3 to 24 letters, numbers, `_` or `-`) and a password and presses **Make Account**; next time they press **Sign In**. Then they agree to the rules, if you have any.
+- **Passwords:** at least 12 characters with 3 of: capitals, small letters, numbers, symbols; not a common password and not containing the name. The game tells every player never to reuse a password from anywhere else. Passwords are stored only as Argon2id hashes with a random salt (19 MiB, 2 passes: the OWASP minimum) in `server_accounts.txt`, never in plain text and never in a log. A player changes theirs with `/account password <old> <new>` in chat.
+- **Wrong passwords:** 5 in 10 minutes from one address or for one name wait 15 minutes, and the player is kicked with how long. At most 5 new accounts per address per 10 minutes.
+- **Who may join** (`account_approval` in `server.ini`):
+  - `open`: anyone can make an account.
+  - `request`: a new account waits. The player sees "Join request sent", and staff online with the `accounts` permission are told. `accounts` lists the waiting names; `accounts approve <name>` lets them in, `accounts deny <name>` removes the request.
+  - `whitelist`: only names you allowed first with `accounts allow <name>` can make an account.
+- `accounts remove <name>` deletes an account and frees the name. Their money, player number and staff role stay saved under `acct:<number>` (shown by `/whoami`); a new account with the same name gets a new number.
+- Owners and staff are set by that key: `owners = acct:1` in `server.ini`, or `staff add <player> admin` once they are signed in.
+- Only encrypted connections can sign in (every 0.20.0 connection is encrypted), so passwords never cross the internet in the clear. The join `password` and `private = true` still work on top of this.
+- Keep `server_accounts.txt` private and in your backups (`backup` copies it). Losing it means every player makes a new account; leaking it lets someone try to guess passwords offline (slowly: that is what Argon2id is for).
 
 A clean stop (`stop`, the end of a countdown, Ctrl+C, `docker stop`, `systemctl stop`) saves, tells the players and removes the server from the public list. It exits with code 0, or 75 after `restart` or an update countdown (see 5.1).
 
@@ -269,7 +298,7 @@ Each step is written to `/opt/vicelink/deploy.log`. Players need the same major 
 - Keep automatic security updates on.
 - The server refuses to start with a weak `admin_password` or join `password`, and the `password` console command refuses one too: at least 12 characters, at least 3 of lower case, upper case, digits and symbols, and not a common password. `vicelink-server gen-password` makes a strong one (the setup scripts do this for you). Or leave `admin_password` empty and use only the console. A `private = true` server does not start without a join password.
 - Updates are signed: `vicelink-server update` and `install.sh` install only releases signed with the Vice Link release key.
-- Never share `server.ini`, `server.id`, `bans.txt`, `economy.txt`, `players.txt`, `staff.txt`, `audit.txt` or `reports.txt`. `server.id` holds the secret that proves the list entry is yours.
+- Never share `server.ini`, `server.id`, `server_accounts.txt`, `bans.txt`, `economy.txt`, `players.txt`, `staff.txt`, `audit.txt` or `reports.txt`. `server.id` holds the secret that proves the list entry is yours.
 - The server never writes secrets on a command line or in its log.
 - Connections are encrypted. `server.key` is the server's encryption key: keep it private, back it up with `server.id`, and keep it when you move the server. Players' games remember it, and with a new key returning players are refused (they see why and can reset it).
 - A listed server sends the public half of `server.key` to the server list with every heartbeat. A player who joins from the list checks that the server they reach has exactly that key, so a fake server between them and you is refused **on the first visit too**, with the reason "the server's key does not match the server list: possible fake server". Players who join by a typed address or link are checked from their second visit on.

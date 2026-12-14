@@ -836,7 +836,7 @@ fn layout_text_input_row_revamp(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32,
     let (display, color, show_cursor) = if field.value.is_empty() && !field.editing {
         (b.atlas.truncate_to_width(item_px, &field.placeholder, inner_w), t::MUTED, false)
     } else {
-        (visible_tail_for_input(b.atlas, item_px, &field.value, inner_w), t::TEXT, field.editing)
+        (visible_tail_for_input(b.atlas, item_px, &field.shown(), inner_w), t::TEXT, field.editing)
     };
 
     let ext = b.atlas.measure_text(item_px, &display);
@@ -844,7 +844,7 @@ fn layout_text_input_row_revamp(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32,
     b.push_text(x + text_pad, ty, item_px, &display, color, false);
 
     if show_cursor {
-        let prefix: String = field.value.chars().take(field.cursor).collect();
+        let prefix: String = field.shown().chars().take(field.cursor).collect();
         let prefix_w = b.atlas.measure_text(item_px, &prefix).width.min(inner_w);
         let cur_x = (x + text_pad + prefix_w).round();
         let cur_w = (2.0 * scale).round().max(1.0);

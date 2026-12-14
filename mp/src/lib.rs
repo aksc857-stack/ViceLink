@@ -49,6 +49,7 @@ pub mod sound;
 pub mod stats;
 pub mod weapons;
 pub mod free_tools;
+pub mod gate;
 pub mod cars_table;
 
 #[cfg(test)]

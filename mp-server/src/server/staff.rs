@@ -78,7 +78,7 @@ pub fn perm_changes_text(add: u32, remove: u32) -> String {
 /// `name:` key lowercased.
 pub fn staff_key(s: &str) -> Option<String> {
     let s = s.trim();
-    if super::commands::valid_account_id(s) {
+    if super::commands::valid_account_id(s) || super::accounts::valid_key(s) {
         return Some(s.to_owned());
     }
     let name = s.strip_prefix("name:")?.trim();

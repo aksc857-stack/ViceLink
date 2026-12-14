@@ -613,6 +613,8 @@ pub struct TextInputField {
     pub max_len: usize,
     /// True while actively capturing typed characters and clipboard paste.
     pub editing: bool,
+    /// Drawn as `*` (passwords, 0.20.0); the value is unchanged.
+    pub masked: bool,
     /// Saved pre-edit copy so pressing `Esc`/`Back` can cancel cleanly.
     saved_before_edit: Option<String>,
 }
@@ -625,8 +627,20 @@ impl TextInputField {
             cursor: 0,
             max_len: max_len.max(1),
             editing: false,
+            masked: false,
             saved_before_edit: None,
         }
+    }
+
+    /// Draw the value as `*` (a password field).
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
+        self
+    }
+
+    /// What is drawn: the value, or one `*` per character when masked.
+    pub fn shown(&self) -> String {
+        if self.masked { "*".repeat(self.char_len()) } else { self.value.clone() }
     }
 
     pub fn with_value(mut self, value: impl Into<String>) -> Self {

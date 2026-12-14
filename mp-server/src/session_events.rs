@@ -100,6 +100,15 @@ pub enum SessionEvent {
     /// Our staff role on this server ([`role`]) and permission bits ([`perm`]) (0.20.0).
     /// Only for showing buttons: the server checks every command itself.
     Role { role: u8, perms: u32 },
+    /// One line of the server rules (0.20.0, `caps::SERVER_GATE`): line `part` of `parts` of the
+    /// rules whose version is `version`. Once all arrived the client shows them with "I agree"
+    /// and answers `/rules accept <version>`.
+    RulesPart { version: String, part: u8, parts: u8, text: String },
+    /// Sign in to (or make) this server's own account (0.20.0): show the account form with
+    /// `note` (the last outcome, e.g. "Wrong name or password"). Answered with `/account`.
+    AccountPrompt { note: String },
+    /// Rules agreed and signed in: close the rules or account prompt, play.
+    GateDone,
     /// What the server knows of player `id` (console Players tab, `/pinfo`). Ping and time come
     /// from the server; kills/deaths from the players' death reports; money (server ledger) and
     /// weapons (the player's own loadout reports) only for staff who may see inventories.
@@ -178,15 +187,20 @@ pub mod perm {
     pub const SERVER_CONTROL: u32 = 1 << 16;
     /// `/mute`, `/unmute` (0.20.0 console).
     pub const MUTE: u32 = 1 << 17;
-    pub const ALL: u32 = (1 << 18) - 1;
+    /// Server accounts (0.20.0): `/accounts approve|deny|allow|remove`.
+    pub const ACCOUNTS: u32 = 1 << 18;
+    pub const ALL: u32 = (1 << 19) - 1;
     /// Names in bit order, as typed in `/staff perms <player> +ban -kick`.
-    pub const NAMES: [&str; 18] = [
+    pub const NAMES: [&str; 19] = [
         "kick", "ban", "ban_perm", "unban", "tp", "bring", "invisible", "noclip", "spectate", "economy", "see_inventory", "announce", "rules", "staff", "logs",
-        "update", "server_control", "mute",
+        "update", "server_control", "mute", "accounts",
     ];
 
-    /// The bit called `name` (case ignored).
+    /// The bit called `name` (case ignored). `edit_rules` is another name for `rules`.
     pub fn by_name(name: &str) -> Option<u32> {
+        if name.eq_ignore_ascii_case("edit_rules") {
+            return Some(RULES);
+        }
         NAMES.iter().position(|n| n.eq_ignore_ascii_case(name)).map(|i| 1 << i)
     }
 
@@ -195,6 +209,64 @@ pub mod perm {
         let v: Vec<&str> = NAMES.iter().enumerate().filter(|(i, _)| bits & (1 << i) != 0).map(|(_, n)| *n).collect();
         if v.is_empty() { "none".to_owned() } else { v.join(", ") }
     }
+}
+
+/// Most rules lines sent to a player (each one chat line, see [`encode_rules`]).
+pub const MAX_RULES_PARTS: usize = 60;
+/// Escaped bytes of rules text one `$VLMP:RL` line carries (the head takes at most 36 of 200).
+const RULES_LINE_BYTES: usize = 160;
+
+/// The rules as `$VLMP:RL:<version>:<i>/<n>:<line>` events: one per line of `text`, long lines
+/// wrapped at a space; at most [`MAX_RULES_PARTS`] (the rest is cut, the server logs that).
+pub fn encode_rules(version: &str, text: &str) -> Vec<EventPayload> {
+    let mut lines = rules_lines(text);
+    lines.truncate(MAX_RULES_PARTS);
+    let n = lines.len();
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| EventPayload::Chat { text: format!("{PREFIX}RL:{version}:{i}/{n}:{}", escape_field(l)) })
+        .collect()
+}
+
+/// The lines [`encode_rules`] sends for `text` (long lines wrapped), not cut.
+pub fn rules_lines(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let mut rest = line.trim_end();
+        if rest.is_empty() {
+            lines.push(String::new());
+        }
+        while !rest.is_empty() {
+            // As many characters as fit once escaped (`%3A` is 3 bytes).
+            let (mut end, mut used) = (0, 0);
+            for (i, c) in rest.char_indices() {
+                used += if matches!(c, '%' | ':' | ';' | '=') { 3 } else { c.len_utf8() };
+                if used > RULES_LINE_BYTES {
+                    break;
+                }
+                end = i + c.len_utf8();
+            }
+            if end < rest.len()
+                && let Some(sp) = rest[..end].rfind(' ').filter(|&sp| sp > 0)
+            {
+                end = sp;
+            }
+            lines.push(rest[..end].to_owned());
+            rest = rest[end..].trim_start();
+        }
+    }
+    lines
+}
+
+/// `$VLMP:GA:<note>`: show the server account form.
+pub fn encode_account_prompt(note: &str) -> EventPayload {
+    text_event(format!("{PREFIX}GA:"), note)
+}
+
+/// `$VLMP:GD:`: the rules and account prompts are done.
+pub fn encode_gate_done() -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}GD:") }
 }
 
 /// `$VLMP:ROLE:<role>:<perms hex>`.
@@ -704,6 +776,17 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
             let (inv, n) = body.split_once(':')?;
             Some(SessionEvent::StaffState { invisible: inv == "1", new_reports: n.parse().ok()? })
         }
+        "RL" => {
+            let (version, rest) = body.split_once(':')?;
+            let (spec, text) = rest.split_once(':')?;
+            let (part, parts) = spec.split_once('/')?;
+            let (part, parts) = (part.parse::<u8>().ok()?, parts.parse::<u8>().ok()?);
+            let ok = !version.is_empty() && version.len() <= 32 && version.bytes().all(|b| b.is_ascii_hexdigit()) && part < parts;
+            ok.then_some(())?;
+            Some(SessionEvent::RulesPart { version: version.to_owned(), part, parts, text: unescape_field(text)? })
+        }
+        "GA" => Some(SessionEvent::AccountPrompt { note: unescape_field(body)? }),
+        "GD" => Some(SessionEvent::GateDone),
         "S" => Some(SessionEvent::SpawnPoints(
             body.split(';').filter(|s| !s.is_empty()).map(parse_point).collect::<Option<Vec<_>>>()?,
         )),
@@ -765,9 +848,41 @@ mod tests {
     }
 
     #[test]
+    fn rules_lines_wrap_escape_fit_and_round_trip() {
+        let d = |p| decode_session_event(&server_ev(p));
+        // A long line with every escaped character, Arabic, and a blank line between rules.
+        let long = format!("1. Respect: {} no = ; % here", "word ".repeat(60));
+        let text = format!("{long}\n\n٢. احترم الجميع: لا غش");
+        let evs = encode_rules("0123456789abcdef", &text);
+        assert!(evs.len() > 3);
+        let mut back = Vec::new();
+        for (i, ev) in evs.iter().enumerate() {
+            let EventPayload::Chat { text } = ev else { panic!() };
+            assert!(text.len() <= MAX_CHAT_BYTES, "line {i} is {} bytes", text.len());
+            match d(ev.clone()) {
+                Some(SessionEvent::RulesPart { version, part, parts, text }) => {
+                    assert_eq!((version.as_str(), usize::from(part), usize::from(parts)), ("0123456789abcdef", i, evs.len()));
+                    back.push(text);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(back.join(" ").split_whitespace().collect::<Vec<_>>(), text.split_whitespace().collect::<Vec<_>>(), "nothing lost");
+        assert!(back.contains(&String::new()), "the blank line stays");
+        // At most MAX_RULES_PARTS lines go out.
+        assert_eq!(encode_rules("ab", &"x\n".repeat(100)).len(), MAX_RULES_PARTS);
+        // Bad versions or parts are not rules.
+        for bad in ["$VLMP:RL::0/1:x", "$VLMP:RL:zz:0/1:x", "$VLMP:RL:ab:1/1:x", "$VLMP:RL:ab:0/0:x", "$VLMP:RL:ab:x"] {
+            assert_eq!(d(EventPayload::Chat { text: bad.into() }), None, "{bad}");
+        }
+        assert_eq!(d(encode_account_prompt("Wrong: name")), Some(SessionEvent::AccountPrompt { note: "Wrong: name".into() }));
+        assert_eq!(d(encode_gate_done()), Some(SessionEvent::GateDone));
+    }
+
+    #[test]
     fn role_roundtrips_and_perm_names_parse() {
         let d = |p| decode_session_event(&server_ev(p));
-        assert_eq!(d(encode_role(role::OWNER, perm::ALL)), Some(SessionEvent::Role { role: 4, perms: 0x3ffff }));
+        assert_eq!(d(encode_role(role::OWNER, perm::ALL)), Some(SessionEvent::Role { role: 4, perms: 0x7ffff }));
         assert_eq!(d(encode_role(role::PLAYER, 0)), Some(SessionEvent::Role { role: 0, perms: 0 }));
         assert_eq!(d(EventPayload::Chat { text: "$VLMP:ROLE:9:1".into() }), None, "no such role");
         assert_eq!(d(EventPayload::Chat { text: "$VLMP:ROLE:1:zz".into() }), None);
@@ -775,6 +890,8 @@ mod tests {
         assert_eq!(perm::by_name("update"), Some(perm::UPDATE));
         assert_eq!(perm::by_name("server_control"), Some(perm::SERVER_CONTROL));
         assert_eq!(perm::by_name("fly"), None);
+        assert_eq!(perm::by_name("edit_rules"), Some(perm::RULES), "the task's name for the rules bit");
+        assert_eq!(perm::by_name("accounts"), Some(perm::ACCOUNTS));
         assert_eq!(perm::names(perm::KICK | perm::LOGS), "kick, logs");
         assert_eq!(perm::NAMES.len(), perm::ALL.count_ones() as usize);
         assert_eq!(perm::by_name("mute"), Some(perm::MUTE));

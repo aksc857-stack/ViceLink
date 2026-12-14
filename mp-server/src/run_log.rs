@@ -46,6 +46,7 @@ pub fn config_snapshot(c: &Config) -> String {
         ),
         format!("teleport = {:?}", c.teleport),
         format!("accounts_url = {}", if c.accounts_url.is_empty() { "(none)" } else { &c.accounts_url }),
+        format!("server_accounts = {} ({:?}), rules_file = {}", c.server_accounts, c.account_approval, path_set(&c.rules_file)),
         format!("bans_file = {}, economy_file = {}", path_set(&c.bans_file), path_set(&c.economy_file)),
         format!("tunnel = {}, ws_bridge = {}, ws_port = {}, upnp = {}", c.tunnel, c.ws_bridge, c.ws_port, c.upnp),
         format!("tunnel_token = {}, tunnel_url = {}", set_or_empty(&c.tunnel_token), set_or_empty(&c.tunnel_url)),

@@ -35,10 +35,12 @@ pub(crate) fn same_secret(a: &str, b: &str) -> bool {
 fn same_key(a: &[u8; 32], b: &[u8; 32]) -> bool {
     a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
+mod accounts; // server accounts (0.20.0, `server_accounts`)
 mod audit;
 mod bans;
 mod duel;
 mod economy;
+mod gate; // server rules and the join gate (0.20.0)
 mod guard;
 mod moderation; // mute, invisible, spectate, /pinfo, /rules (0.20.0 console tabs)
 mod npc;
@@ -142,6 +144,11 @@ pub struct Client {
     pub number_key: Option<String>,
     /// When this player last used `/report` (0.20.0, one a minute).
     pub last_report: Option<Instant>,
+    /// Held at the join gate (0.20.0): not signed in or not agreed to the rules yet; nothing
+    /// they send reaches the world ([`gate`]).
+    pub hold: Option<gate::Hold>,
+    /// Rules version agreed to on this visit (kept in `players.txt` once the key is known).
+    pub rules_agreed: Option<String>,
     pub reliable: ReliableChannel,
     pub needs_reliable_ack: bool,
     /// Smoothed round-trip time in milliseconds (`0` until first sample).
@@ -193,6 +200,14 @@ pub struct Server {
     /// Wrong join and `/login` passwords per IP and name (memory only, 0.20.0).
     join_tries: guard::TryGuard,
     login_tries: guard::TryGuard,
+    /// Server accounts (0.20.0): the accounts, their hashing workers, wrong passwords and
+    /// registrations per address.
+    accounts: accounts::AccountBook,
+    acct_work: accounts::AccountWork,
+    acct_tries: guard::TryGuard,
+    register_tries: guard::TryGuard,
+    /// Server rules (`rules.txt`, 0.20.0).
+    rules: gate::Rules,
     /// `/auth` checks running on their own threads: `(player id, name at ask time, result)`.
     account_checks: commands::AccountChecks,
     /// Console replies and the update countdown (`commands.rs`).
@@ -259,8 +274,22 @@ impl Server {
         if staff.bad_lines > 0 {
             cfg.logger.warn(format!("[staff] {} lines of staff.txt could not be read (skipped)", staff.bad_lines));
         }
-        if cfg.accounts_url.is_empty() && (staff.iter().next().is_some() || !cfg.owners.is_empty()) {
+        if !cfg.keys_by_account() && (staff.iter().next().is_some() || !cfg.owners.is_empty()) {
             cfg.logger.warn("[staff] this server checks no accounts: staff are known by name only, so their role counts only after /login with the admin password");
+        }
+        let accounts = accounts::AccountBook::load(cfg.accounts_file.clone());
+        if cfg.server_accounts {
+            cfg.logger.info(format!("[accounts] server accounts on ({:?}): {} accounts loaded", cfg.account_approval, accounts.len()));
+        }
+        if accounts.bad_lines > 0 {
+            cfg.logger.warn(format!("[accounts] {} lines of server_accounts.txt could not be read (skipped)", accounts.bad_lines));
+        }
+        let (rules, rules_note) = gate::Rules::load(cfg.rules_file.clone());
+        if let Some(n) = rules_note {
+            cfg.logger.warn(format!("[gate] {n}"));
+        }
+        if !rules.is_empty() {
+            cfg.logger.info(format!("[gate] server rules: {} lines, version {}", rules.text().lines().count(), rules.version()));
         }
         let scripts = crate::scripts::ScriptHost::new(cfg.scripts_dir.clone(), cfg.scripts.clone(), cfg.logger.clone(), now);
         Self {
@@ -270,6 +299,11 @@ impl Server {
             reports: audit::Reports::load(cfg.reports_file.clone()),
             join_tries: guard::TryGuard::default(),
             login_tries: guard::TryGuard::default(),
+            accounts,
+            acct_work: accounts::AccountWork::default(),
+            acct_tries: guard::TryGuard::default(),
+            register_tries: guard::TryGuard::default(),
+            rules,
             economy,
             players,
             bans,
@@ -467,6 +501,27 @@ impl Server {
         };
 
         let header = pkt.header;
+        // Held at the join gate: their world traffic keeps the session alive and acks the
+        // reliable channel, and goes no further.
+        if matches!(
+            pkt.payload,
+            Payload::PlayerState(_)
+                | Payload::PlayerPose(_)
+                | Payload::Voice(_)
+                | Payload::VehicleState(_)
+                | Payload::EntityAdmitRequest(_)
+                | Payload::EntityState(_)
+                | Payload::EntityDespawn(_)
+        ) && let Some(idx) = self.client_by_addr(src)
+            && self.held(idx)
+        {
+            let now_ms = self.server_time_ms_u64(now);
+            let c = &mut self.clients[idx];
+            c.last_rx = now;
+            c.packets_rx += 1;
+            c.reliable.process_header(&header, now_ms);
+            return Vec::new();
+        }
         match pkt.payload {
             Payload::InfoRequest(req) => self.on_info_request(src, req, now),
             Payload::Hello(hello) => self.on_hello(src, header, hello, now),
@@ -695,6 +750,11 @@ impl Server {
         let name = self.unique_name(&hello.player_name);
         let npc_mask = (if self.cfg.npc_sync || self.cfg.coop { u32::MAX } else { !caps::NPC_SYNC }) & if self.cfg.coop { u32::MAX } else { !caps::COOP };
         let negotiated_caps = hello.caps & self.cfg.server_caps & npc_mask;
+        if !is_host && let Some(msg) = self.gate_refusal(negotiated_caps) {
+            self.cfg.logger.warn(format!("[{}] Refused {src} ('{}'): {msg}", vicelink_diag::codes::NET_VERSION, hello.player_name)); // diag: code
+            out.extend(self.refuse_simple(src, RefuseReason::VersionMismatch, msg, now));
+            return out;
+        }
 
         let mut reliable = ReliableChannel::new();
         reliable.process_header(&header, now_ms);
@@ -751,6 +811,8 @@ impl Server {
             number: None,
             number_key: None,
             last_report: None,
+            hold: None,
+            rules_agreed: None,
             reliable,
             needs_reliable_ack: false,
             ping_ms: 0,
@@ -857,6 +919,7 @@ impl Server {
         out.extend(self.econ_attach(id, now));
         out.extend(self.number_attach(id, now));
         out.extend(self.send_role(id, now));
+        out.extend(self.gate_next(id, now));
         out.extend(self.scripts_on_join(id, now));
 
         out
@@ -1469,6 +1532,12 @@ impl Server {
             Self::sync_reliable_rtt(c);
             (c.id, evs)
         };
+        let extras = self.clients[idx].caps & caps::SERVER_EXTRAS != 0;
+        let mut delivered = delivered;
+        if self.held(idx) {
+            // Held at the join gate: only their commands (`/rules accept`, `/account ...`).
+            delivered.retain(|ev| extras && matches!(&ev.payload, EventPayload::Chat { text } if text.starts_with('/')));
+        }
         let mut delivered = self.police_pvp_events(sender_id, delivered);
         // Zone states come from the server only.
         delivered.retain(|ev| !matches!(ev.payload, EventPayload::ZoneState { .. }));
@@ -1478,7 +1547,6 @@ impl Server {
         let died = delivered.iter().any(|ev| matches!(ev.payload, EventPayload::Death { .. }));
         self.count_deaths(sender_id, &delivered);
         // Chat commands are answered by the server, never relayed (0.5.0).
-        let extras = self.clients[idx].caps & caps::SERVER_EXTRAS != 0;
         let (commands, mut delivered): (Vec<_>, Vec<_>) = delivered.into_iter().partition(|ev| {
             extras && matches!(&ev.payload, EventPayload::Chat { text } if text.starts_with('/'))
         });
@@ -1866,6 +1934,8 @@ impl Server {
         // diag: each part of the tick is a step, so a slow tick or a hang names its part.
         use vicelink_diag::SERVER as D;
         let mut out = { let _s = D.step("srv.accounts"); self.finish_account_checks(now) };
+        out.extend({ let _s = D.step("srv.server_accounts"); self.finish_account_work(now) });
+        out.extend({ let _s = D.step("srv.gate"); self.gate_tick(now) });
         out.extend({ let _s = D.step("srv.economy"); self.econ_tick(now) });
         out.extend({ let _s = D.step("srv.duel"); self.duel_tick(now) });
         out.extend({ let _s = D.step("srv.npc"); self.npc_tick(now) });
@@ -2774,7 +2844,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vl_tools_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::remove_file(dir.join("rules.txt"));
-        let cfg = Config { admin_password: "Adm1n-pass-strong".into(), ini_file: Some(dir.join("server.ini")), ..Config::default() };
+        let cfg = Config { admin_password: "Adm1n-pass-strong".into(), ini_file: Some(dir.join("server.ini")), rules_file: Some(dir.join("rules.txt")), ..Config::default() };
         let mut srv = Server::new(cfg, t0);
         for (n, name) in [(1u8, "Ann"), (2, "Bob"), (3, "Cid")] {
             let _ = srv.on_datagram(addr(n), &hello_bytes(u32::from(n), name), t0);
@@ -2879,12 +2949,17 @@ mod tests {
         let out = say(&mut srv, 1, chat("/reports"), t1);
         assert_eq!(badge(&out, 1), Some((false, 0)));
 
-        // Rules: none yet, then the file's lines without comments.
+        // Rules (the join gate's store): none yet, then the file after `rules reload`; players see
+        // the text, staff who may edit it see line numbers.
         let out = say(&mut srv, 2, chat("/rules"), t1);
-        assert_eq!(last(&out, 2), "This server has no rules text yet");
-        std::fs::write(dir.join("rules.txt"), "; comment\n1. Be nice\n\n2. No spawn killing\n").unwrap();
+        assert_eq!(last(&out, 2), "This server has no rules");
+        std::fs::write(dir.join("rules.txt"), "1. Be nice\n\n2. No spawn killing\n").unwrap();
+        srv.console_command("rules reload", t1);
+        assert_eq!(srv.take_console_out(), vec!["rules.txt read again (3 lines)".to_owned()]);
         let out = say(&mut srv, 2, chat("/rules"), t1);
         assert!(infos(&out, 2).ends_with(&["Server rules:".to_owned(), "1. Be nice".to_owned(), "2. No spawn killing".to_owned()]));
+        srv.console_command("rules", t1);
+        assert_eq!(srv.take_console_out(), vec!["Server rules:", "1: 1. Be nice", "2: ", "3: 2. No spawn killing"]);
         let actions: Vec<String> = srv.audit_log.last(50).iter().map(|e| e.action.clone()).collect();
         for a in ["mute", "unmute", "invisible", "spectate"] {
             assert!(actions.iter().any(|x| x == a), "{a} is audited");
@@ -4177,5 +4252,257 @@ mod tests {
             rx_bytes_per_client[7],
             rx_bytes_per_client[0]
         );
+    }
+
+    fn gate_events(out: &[Datagram], n: u8) -> Vec<SessionEvent> {
+        events_for(out, addr(n)).iter().filter_map(decode_session_event).collect()
+    }
+
+    /// The rules version in the `$VLMP:RL` lines `n` got, if any.
+    fn rules_shown(out: &[Datagram], n: u8) -> Option<String> {
+        gate_events(out, n).into_iter().find_map(|e| match e {
+            SessionEvent::RulesPart { version, .. } => Some(version),
+            _ => None,
+        })
+    }
+
+    fn gate_done(out: &[Datagram], n: u8) -> bool {
+        gate_events(out, n).contains(&SessionEvent::GateDone)
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("g2mp_gate_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn rules_hold_a_player_until_they_agree_and_again_after_a_change() {
+        let t0 = Instant::now();
+        let dir = temp_dir("rules");
+        std::fs::write(dir.join("rules.txt"), "1. Be nice\n2. No cheats\n").unwrap();
+        let cfg = Config { rules_file: Some(dir.join("rules.txt")), ..Config::default() };
+        let mut srv = Server::new(cfg, t0);
+        let version = srv.rules.version().to_owned();
+        // Bob has no rules to agree to yet? He does: everyone does. Bob agrees first.
+        let out = srv.on_datagram(addr(1), &hello_bytes(1, "Bob"), t0);
+        assert_eq!(rules_shown(&out, 1).as_deref(), Some(version.as_str()));
+        let _ = srv.on_datagram(addr(1), &chat_pkt(2, 0, &format!("/rules accept {version}")), t0);
+        assert!(srv.clients[0].hold.is_none());
+        // Ann joins and is held.
+        let out = srv.on_datagram(addr(2), &hello_bytes(2, "Ann"), t0);
+        assert!(rules_shown(&out, 2).is_some() && srv.held(1));
+        // Nothing Ann sends reaches Bob: no state, no chat, no command but the gate's.
+        let out = srv.on_datagram(addr(2), &pos_pkt(2, 1.0), t0);
+        assert!(decode_for(&out, addr(1)).is_empty(), "a held player's state is not relayed");
+        assert!(srv.clients[1].last_state.is_none());
+        let out = srv.on_datagram(addr(2), &chat_pkt(3, 0, "hello"), t0);
+        assert!(events_for(&out, addr(1)).is_empty(), "nor their chat");
+        let out = srv.on_datagram(addr(2), &chat_pkt(4, 1, "/me waves"), t0);
+        assert!(events_for(&out, addr(1)).is_empty() && events_for(&out, addr(2)).is_empty(), "nor other commands");
+        // Staff tools wait too: /invisible and /spectate are dropped before any permission check.
+        for (i, cmd) in ["/invisible on", "/spectate Bob"].iter().enumerate() {
+            let out = srv.on_datagram(addr(2), &chat_pkt(5 + i as u16, 2 + i as u16, cmd), t0);
+            assert!(events_for(&out, addr(2)).is_empty(), "{cmd}");
+        }
+        assert!(!srv.clients[1].tools.invisible && !srv.clients[1].tools.spectate_hid);
+        // A stale version shows the rules again; the right one lets her in.
+        let out = srv.on_datagram(addr(2), &chat_pkt(7, 4, "/rules accept 0000000000000000"), t0);
+        assert!(rules_shown(&out, 2).is_some() && srv.held(1));
+        let out = srv.on_datagram(addr(2), &chat_pkt(8, 5, &format!("/rules accept {version}")), t0);
+        assert!(gate_done(&out, 2) && !srv.held(1));
+        let out = srv.on_datagram(addr(2), &pos_pkt(9, 1.0), t0);
+        assert_eq!(decode_for(&out, addr(1)).len(), 1, "relayed once she agreed");
+        assert_eq!(srv.players.rules_of("name:ann"), Some(version.as_str()), "kept with her player number");
+        // A rejoin is not asked again.
+        let _ = srv.kick_by_name("Ann", None, t0);
+        let out = srv.on_datagram(addr(2), &hello_bytes(3, "Ann"), t0);
+        assert!(rules_shown(&out, 2).is_none() && !srv.clients.iter().any(|c| c.hold.is_some()));
+        // The owner adds a rule live: online players are told, and asked on their next join.
+        let out = srv.console_command("rules add 3. لا سب", t0);
+        assert_eq!(srv.take_console_out(), vec!["Added as rule line 3".to_owned()]);
+        assert!(infos(&out, 2).iter().any(|l| l.starts_with("The server rules changed")));
+        assert_eq!(std::fs::read_to_string(dir.join("rules.txt")).unwrap(), "1. Be nice\n2. No cheats\n3. لا سب\n");
+        assert_eq!(srv.audit_log.last(1)[0].action, "rules add");
+        let _ = srv.kick_by_name("Ann", None, t0);
+        let out = srv.on_datagram(addr(2), &hello_bytes(4, "Ann"), t0);
+        let v2 = srv.rules.version().to_owned();
+        assert_ne!(v2, version);
+        assert_eq!(rules_shown(&out, 2).as_deref(), Some(v2.as_str()), "asked again after the change");
+        // Only staff with the rules permission edit them.
+        let out = srv.on_datagram(addr(1), &chat_pkt(3, 1, "/rules clear"), t0);
+        assert_eq!(infos(&out, 1), vec!["You can't change the rules (needs the rules permission)".to_owned()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_player_who_never_agrees_is_kicked_after_the_timeout_and_old_mods_are_refused() {
+        let t0 = Instant::now();
+        let dir = temp_dir("timeout");
+        std::fs::write(dir.join("rules.txt"), "Be nice").unwrap();
+        let mut srv = Server::new(Config { rules_file: Some(dir.join("rules.txt")), ..Config::default() }, t0);
+        let _ = srv.on_datagram(addr(1), &hello_bytes(1, "Idle"), t0);
+        // Their game keeps the session alive (pings, states) while they don't answer.
+        let mut at = t0;
+        while at < t0 + gate::GATE_TIMEOUT - Duration::from_secs(5) {
+            at += Duration::from_secs(5);
+            let _ = srv.on_datagram(addr(1), &pos_pkt(2, 0.0), at);
+            assert!(refusal(&srv.tick(at), 1).is_none(), "not kicked before the timeout");
+        }
+        let out = srv.tick(t0 + gate::GATE_TIMEOUT);
+        assert_eq!(refusal(&out, 1).as_deref(), Some(gate::RULES_NOT_ACCEPTED));
+        assert!(srv.clients.is_empty());
+        // A mod that can't show the rules can never get in: refused at the door with the reason.
+        let old = Packet::new(1, 0, 0, 10, Payload::Hello(Hello { nonce: 9, mp_version: MP_VERSION.into(), player_name: "Old".into(), caps: caps::ALL_V3 & !caps::SERVER_GATE, password: String::new(), host_key: None }))
+            .encode()
+            .unwrap();
+        let out = srv.on_datagram(addr(2), &old, t0);
+        assert!(refusal(&out, 2).unwrap().contains("update Vice Link"));
+        assert!(srv.clients.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ticks until `n` gets a refusal or a session event matching `f` (hashing runs on threads);
+    /// gives up after 10 s.
+    fn wait_for(srv: &mut Server, t: Instant, mut f: impl FnMut(&[Datagram]) -> bool) -> Vec<Datagram> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let out = srv.tick(t);
+            if f(&out) {
+                return out;
+            }
+            assert!(Instant::now() < deadline, "no answer from the account worker in 10 s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn prompt_note(out: &[Datagram], n: u8) -> Option<String> {
+        gate_events(out, n).into_iter().find_map(|e| match e {
+            SessionEvent::AccountPrompt { note } => Some(note),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn server_accounts_register_sign_in_lock_out_and_key_the_player_data() {
+        let t0 = Instant::now();
+        let dir = temp_dir("accounts");
+        std::fs::write(dir.join("rules.txt"), "Be nice").unwrap();
+        let cfg = Config {
+            server_accounts: true,
+            accounts_file: Some(dir.join("server_accounts.txt")),
+            rules_file: Some(dir.join("rules.txt")),
+            accounts_url: "https://list.example.workers.dev".into(),
+            ..Config::default()
+        };
+        let mut srv = Server::new(cfg, t0);
+        let out = srv.on_datagram(addr(1), &hello_bytes(1, "Tide"), t0);
+        assert!(prompt_note(&out, 1).is_some(), "asked to sign in first");
+        assert!(infos(&out, 1).iter().any(|l| l.contains("never reuse")), "warned about reused passwords");
+        assert!(rules_shown(&out, 1).is_none(), "rules come after signing in");
+        // Weak passwords and bad names are refused before any hashing.
+        let out = srv.on_datagram(addr(1), &chat_pkt(2, 0, "/account register Tide password1234"), t0);
+        assert!(prompt_note(&out, 1).unwrap().starts_with("Password too weak"));
+        let out = srv.on_datagram(addr(1), &chat_pkt(3, 1, "/account register T Blue-Kettle-93!"), t0);
+        assert!(prompt_note(&out, 1).unwrap().starts_with("A name has"));
+        // Fluxer tickets are ignored on a server-account server.
+        let out = srv.on_datagram(addr(1), &chat_pkt(4, 2, &format!("/auth {}", "a".repeat(32))), t0);
+        assert!(infos(&out, 1).is_empty());
+        let _ = srv.on_datagram(addr(1), &chat_pkt(5, 3, "/account register Tide Blue-Kettle-93!"), t0);
+        let out = wait_for(&mut srv, t0, |o| rules_shown(o, 1).is_some());
+        assert!(infos(&out, 1).contains(&"Signed in as Tide".to_owned()));
+        assert_eq!(srv.clients[0].account_id.as_deref(), Some("acct:1"));
+        assert_eq!(srv.clients[0].number_key.as_deref(), Some("acct:1"), "number and money saved by account");
+        let version = srv.rules.version().to_owned();
+        let out = srv.on_datagram(addr(1), &chat_pkt(6, 4, &format!("/rules accept {version}")), t0);
+        assert!(gate_done(&out, 1));
+        let saved = std::fs::read_to_string(dir.join("server_accounts.txt")).unwrap();
+        assert!(saved.contains("\tTide\tactive\t") && saved.contains("$argon2id$") && !saved.contains("Blue-Kettle"), "{saved}");
+        // A staff role kept under the account counts for that account.
+        srv.console_command("staff add Tide moderator", t0);
+        assert_eq!(srv.role_of(srv.clients[0].id).0, crate::session_events::role::MODERATOR);
+
+        // Someone else tries the name with wrong passwords: 5 lock their address, then a kick.
+        let guesser = SocketAddr::from(([203, 0, 113, 5], 5000));
+        let _ = srv.on_datagram(guesser, &hello_bytes(7, "Guess"), t0);
+        let mut seq = 1u16;
+        let mut kicked = None;
+        for i in 0..guard::MAX_TRIES {
+            seq += 1;
+            let _ = srv.on_datagram(guesser, &chat_pkt(seq, seq - 2, &format!("/account login Tide wrong-{i}")), t0);
+            let out = wait_for(&mut srv, t0, |o| prompt_note_at(o, guesser).is_some() || refusal_at(o, guesser).is_some());
+            kicked = refusal_at(&out, guesser);
+            if i + 1 < guard::MAX_TRIES {
+                assert_eq!(prompt_note_at(&out, guesser).as_deref(), Some("Wrong name or password"));
+            }
+        }
+        assert_eq!(kicked.as_deref(), Some("Too many wrong passwords: try again in 15 min"));
+        // Even the right password waits now.
+        let _ = srv.on_datagram(guesser, &hello_bytes(8, "Guess"), t0);
+        let out = srv.on_datagram(guesser, &chat_pkt(2, 0, "/account login Tide Blue-Kettle-93!"), t0);
+        assert_eq!(refusal_at(&out, guesser).as_deref(), Some("Too many wrong passwords: try again in 15 min"));
+
+        // After a restart the account, its number and the agreed rules are still there.
+        let _ = srv.kick_by_name("Tide", None, t0);
+        let players = srv.players.rules_of("acct:1").map(str::to_owned);
+        assert_eq!(players.as_deref(), Some(version.as_str()));
+        let mut back = Server::new(srv.cfg.clone(), t0);
+        assert_eq!(back.accounts.get("tide").map(|a| a.id), Some(1));
+        let _ = back.on_datagram(addr(1), &hello_bytes(9, "AnyName"), t0);
+        let _ = back.on_datagram(addr(1), &chat_pkt(2, 0, "/account login tide Blue-Kettle-93!"), t0);
+        let out = wait_for(&mut back, t0, |o| gate_done(o, 1) || rules_shown(o, 1).is_some());
+        assert!(rules_shown(&out, 1).is_some(), "players.txt is memory-only here, so the rules are asked again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn prompt_note_at(out: &[Datagram], to: SocketAddr) -> Option<String> {
+        events_for(out, to).iter().filter_map(decode_session_event).find_map(|e| match e {
+            SessionEvent::AccountPrompt { note } => Some(note),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn join_requests_wait_for_approval_and_a_whitelist_takes_only_allowed_names() {
+        use crate::config::AccountApproval;
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config { server_accounts: true, account_approval: AccountApproval::Request, ..Config::default() }, t0);
+        let _ = srv.on_datagram(addr(1), &hello_bytes(1, "Neo"), t0);
+        let _ = srv.on_datagram(addr(1), &chat_pkt(2, 0, "/account register Neo Blue-Kettle-93!"), t0);
+        let out = wait_for(&mut srv, t0, |o| refusal(o, 1).is_some());
+        assert!(refusal(&out, 1).unwrap().starts_with("Join request sent"));
+        srv.console_command("accounts", t0);
+        assert!(srv.take_console_out()[0].contains("Waiting: Neo"));
+        // Signing in before approval: told to wait (only after the right password).
+        let _ = srv.on_datagram(addr(1), &hello_bytes(3, "Neo"), t0);
+        let _ = srv.on_datagram(addr(1), &chat_pkt(2, 0, "/account login neo Blue-Kettle-93!"), t0);
+        let out = wait_for(&mut srv, t0, |o| refusal(o, 1).is_some());
+        assert!(refusal(&out, 1).unwrap().contains("waits for staff approval"));
+        srv.console_command("accounts approve neo", t0);
+        assert_eq!(srv.take_console_out(), vec!["Neo approved: they can sign in now".to_owned()]);
+        let _ = srv.on_datagram(addr(1), &hello_bytes(4, "Neo"), t0);
+        let _ = srv.on_datagram(addr(1), &chat_pkt(2, 0, "/account login neo Blue-Kettle-93!"), t0);
+        let out = wait_for(&mut srv, t0, |o| gate_done(o, 1));
+        assert!(infos(&out, 1).contains(&"Signed in as Neo".to_owned()));
+        assert_eq!(srv.audit_log.last(1)[0].action, "accounts approve");
+
+        let mut wl = Server::new(Config { server_accounts: true, account_approval: AccountApproval::Whitelist, ..Config::default() }, t0);
+        let _ = wl.on_datagram(addr(2), &hello_bytes(1, "Zed"), t0);
+        let out = wl.on_datagram(addr(2), &chat_pkt(2, 0, "/account register Zed Blue-Kettle-93!"), t0);
+        assert!(prompt_note(&out, 2).unwrap().contains("only takes names its staff allowed"));
+        wl.console_command("accounts allow Zed", t0);
+        assert_eq!(wl.take_console_out(), vec!["Zed may register now".to_owned()]);
+        let out = wl.on_datagram(addr(2), &chat_pkt(3, 1, "/account login Zed Blue-Kettle-93!"), t0);
+        assert!(prompt_note(&out, 2).is_none(), "answered by the worker, not at once");
+        let out = wait_for(&mut wl, t0, |o| prompt_note(o, 2).is_some());
+        assert_eq!(prompt_note(&out, 2).as_deref(), Some("Wrong name or password"), "an allowed name has no password yet");
+        let _ = wl.on_datagram(addr(2), &chat_pkt(4, 2, "/account register Zed Blue-Kettle-93!"), t0);
+        let out = wait_for(&mut wl, t0, |o| gate_done(o, 2));
+        assert_eq!(wl.clients[0].account_id.as_deref(), Some("acct:1"));
+        assert!(infos(&out, 2).contains(&"Signed in as Zed".to_owned()));
+        // Players can't manage accounts.
+        let out = wl.on_datagram(addr(2), &chat_pkt(5, 3, "/accounts approve x1x"), t0);
+        assert_eq!(infos(&out, 2), vec!["You can't manage accounts (needs the accounts permission)".to_owned()]);
     }
 }

@@ -408,6 +408,7 @@ impl SessionDriver {
                         crate::duel::reset();
                         crate::economy::reset();
                         crate::staff::reset();
+                        crate::gate::reset();
                         let was_coop = crate::coop::active();
                         crate::coop::link(None);
                         crate::coop::set_active(false);
@@ -499,6 +500,18 @@ impl SessionDriver {
                             other => format!("{other:?}"),
                         };
                         l.coop(format!("[coop] server event: {what}"));
+                    }
+                    // Join gate (0.20.0): the rules or the account form; never logs what is typed.
+                    if crate::gate::on_notice(&notice) {
+                        if let Some(l) = self.logger.as_ref() {
+                            l.info(match crate::gate::view() {
+                                crate::gate::View::Rules { version, lines } => format!("[gate] server rules shown ({} lines, version {version})", lines.len()),
+                                crate::gate::View::Account { .. } => "[gate] the server asks to sign in to its own account".to_owned(),
+                                crate::gate::View::None if matches!(notice, Sev::GateDone) => "[gate] rules agreed and signed in: playing".to_owned(),
+                                crate::gate::View::None => continue,
+                            });
+                        }
+                        continue;
                     }
                     if crate::staff::on_notice(&notice) {
                         if let (Sev::Role { role, perms }, Some(l)) = (&notice, self.logger.as_ref()) {

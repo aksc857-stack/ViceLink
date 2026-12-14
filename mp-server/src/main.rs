@@ -73,10 +73,14 @@ Console (runs as the owner and can do everything, also to owners; no /login):
   unban <name|number|#ban id> | bans
   player <number>   (who has that player number here, their role and ban)
   mute <player> [10m|2h|1d] [reason] | unmute <player>   (memory only: a restart lifts mutes)
-  pinfo <player>   (ping, time here, kills/deaths, money) | rules   (rules.txt next to server.ini)
+  pinfo <player>   (ping, time here, kills/deaths, money)
   staff | staff add <player|number> <owner|admin|moderator|helper> | staff remove <player|number>
   staff perms <player|number> +ban -kick   (permissions: kick ban ban_perm unban tp bring invisible
-    noclip spectate economy see_inventory announce rules staff logs update server_control mute)
+    noclip spectate economy see_inventory announce rules staff logs update server_control mute accounts)
+  rules | rules add <line> | rules remove <n> | rules clear | rules reload   (rules.txt: every player
+    agrees on their first join and after a change; no answer in 5 min = kicked)
+  accounts | accounts approve|deny|allow|remove <name>   (server_accounts = true: join requests,
+    whitelist; passwords are Argon2id hashes in server_accounts.txt)
   audit [n] | undo <audit id> | reports [n]
   password <new> | password off   (join password, saved to server.ini; private = true needs one)
   money <player> | inv <player> | give/take <player> cash|bank <amount> | give/take <player> weapon <name>
@@ -294,7 +298,9 @@ fn main() {
     {
         cfg.accounts_url = url.trim().trim_end_matches('/').to_owned();
     }
-    if !cfg.accounts_url.is_empty() {
+    if cfg.server_accounts {
+        log.info("Server accounts are on: players sign in with this server's own accounts (Fluxer sign-ins are not used)");
+    } else if !cfg.accounts_url.is_empty() {
         log.info(format!("Fluxer sign-ins are checked with {}", cfg.accounts_url));
     }
 
@@ -314,6 +320,7 @@ fn main() {
         admins: !cfg.admin_password.is_empty(),
         strict_version: cfg.strict_mp_version,
         accounts: !cfg.accounts_url.is_empty(),
+        server_accounts: cfg.server_accounts.then_some(cfg.account_approval),
         listed: cfg.public && master_url.is_some(),
         public_addr,
     };
@@ -560,6 +567,7 @@ struct JoinFacts {
     admins: bool,
     strict_version: bool,
     accounts: bool,
+    server_accounts: Option<vicelink_mp_server::config::AccountApproval>,
     listed: bool,
     public_addr: Option<SocketAddr>,
 }
@@ -686,7 +694,9 @@ impl Console<'_> {
                     if f.strict_version { format!("exactly {MP_VERSION}") } else { format!("same major version as {MP_VERSION}") }
                 ));
                 out("  Banned players (by account, name or IP) are refused until their ban ends ('bans' lists them).");
-                if f.accounts {
+                if let Some(a) = f.server_accounts {
+                    out(&format!("  Server accounts: every player signs in with an account of this server (account_approval = {a:?}); then they agree to the rules, if rules.txt has any."));
+                } else if f.accounts {
                     out("  Fluxer sign-ins are verified; unsigned players can still join.");
                 }
                 if !f.admins {

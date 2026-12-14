@@ -9,6 +9,7 @@
 use vicelink_mp_proto::MP_VERSION;
 
 mod console;
+mod gate; // server rules and account prompt (0.20.0)
 mod tools;
 
 /// Release tag shown after the version in the HUD corner and About (change it with every release;
@@ -404,6 +405,9 @@ impl MpMenuController {
         if view != self.char_view {
             self.char_view = view;
             self.sync_character_pages();
+        }
+        if crate::gate::take_changed() {
+            self.sync_gate_page();
         }
         let tools_gen = crate::free_tools::generation();
         if tools_gen != self.tools_gen {
@@ -1010,7 +1014,8 @@ impl MpMenuController {
     }
 
     fn apply_action(&mut self, action: UiAction, fx: &mut MenuSideEffects) {
-        if self.tools_action(&action) || self.console_action(&action, fx) {
+        // The join gate first: while the server holds us nothing else takes the input.
+        if self.gate_action(&action, fx) || self.tools_action(&action) || self.console_action(&action, fx) {
             return;
         }
         match action {
@@ -2793,6 +2798,7 @@ fn build_mp_menu(
     ];
     pages.extend(tools::tools_pages());
     pages.push(console::detail_page());
+    pages.extend(gate::gate_pages());
     Menu::new(pages).with_placement(config.menu_placement())
 }
 

@@ -23,6 +23,8 @@ log = "0.4"
 ed25519-dalek = { version = "2", default-features = false }
 # SHA-256: release checks (always) and script hashes.
 sha2 = "0.10"
+# Server accounts (0.20.0): Argon2id password hashes (RustCrypto, reviewed; no home-made crypto).
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
 # Server scripts (docs/SCRIPTING.md): a pure-Rust Wasm interpreter with fuel metering, no JIT.
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"], optional = true }
 

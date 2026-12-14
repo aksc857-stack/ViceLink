@@ -29,7 +29,7 @@ pub const MAX_LOGIN_FAILURES: u8 = 3;
 const HELP: &str = "/w <player> <text>   /r <text>   /me <action>   /l <text> (nearby)   /players   /tp <player>   /duel <player>   /forfeit   /accept   /deny   /money   /pay <player> <amount>   /deposit <amount>   /withdraw <amount>   /report <player> <what happened>   /rules   /whoami";
 
 /// Staff commands and the permission each needs, for a role-aware `/help`.
-const STAFF_HELP: [(u32, &str); 17] = [
+const STAFF_HELP: [(u32, &str); 18] = [
     (perm::KICK, "/kick <player> [reason]"),
     (perm::MUTE, "/mute <player> [10m|2h|1d] [reason]   /unmute <player>"),
     (perm::INVISIBLE, "/invisible [on|off]"),
@@ -41,7 +41,8 @@ const STAFF_HELP: [(u32, &str); 17] = [
     (perm::ECONOMY, "/give <player> cash|bank <amount>   /give <player> weapon <name>   /take <player> cash|bank|weapon ..."),
     (perm::SEE_INVENTORY, "/inv <player>"),
     (perm::ANNOUNCE, "/announce <text>"),
-    (perm::RULES, "/duelrules <kills> <minutes> <arena m> [own|set]"),
+    (perm::RULES, "/duelrules <kills> <minutes> <arena m> [own|set]   /rules add <line>   /rules remove <n>   /rules clear   /rules reload"),
+    (perm::ACCOUNTS, "/accounts   /accounts approve|deny|allow|remove <name>"),
     (perm::STAFF, "/staff add <player|number> <admin|moderator|helper>   /staff remove <player|number>   /staff perms <player|number> +ban -kick"),
     (perm::LOGS, "/audit [n]   /reports [n]   /staff"),
     (perm::BAN | perm::UNBAN | perm::STAFF, "/undo <audit id>"),
@@ -119,9 +120,9 @@ fn json_str_field(json: &str, key: &str) -> Option<String> {
 pub const CONSOLE_ID: u16 = 0;
 
 /// Console commands run on the server thread (the rest are handled by the executable).
-pub const CONSOLE_SERVER_COMMANDS: [&str; 28] = [
+pub const CONSOLE_SERVER_COMMANDS: [&str; 29] = [
     "ban", "unban", "bans", "announce", "say", "give", "take", "inv", "money", "player", "kick", "save", "update-notice", "update-cancel", "staff", "audit", "undo",
-    "reports", "password", "restart", "shutdown", "cancel", "mods", "backup", "mute", "unmute", "rules", "pinfo",
+    "reports", "password", "restart", "shutdown", "cancel", "mods", "backup", "mute", "unmute", "rules", "pinfo", "accounts",
 ];
 
 /// Commands that talk to other players: refused while muted.
@@ -418,6 +419,7 @@ impl Server {
                     out.extend(self.econ_attach(id, now));
                     out.extend(self.number_attach(id, now));
                     out.extend(self.send_role(id, now));
+                    out.extend(self.gate_next(id, now));
                 }
                 Err(e) => {
                     self.cfg.logger.warn(format!("[account] {asked_as} (id={id}) not verified: {e}"));
@@ -646,6 +648,16 @@ impl Server {
             Some((c, r)) => (c.to_lowercase(), r.trim().to_owned()),
             None => (raw.to_lowercase(), String::new()),
         };
+        // Held at the join gate: only what gets them in (the mod's own commands wait).
+        if let Some(i) = self.clients.iter().position(|c| c.id == sender)
+            && self.held(i)
+            && !Self::allowed_while_held(&cmd)
+        {
+            return Vec::new();
+        }
+        if cmd == "/account" {
+            return self.account_command(sender, &rest, now);
+        }
         let perms = self.perms_of(sender);
         let me = self.name_of(sender);
         if let Some(out) = self.econ_command(sender, &cmd, &rest, perms, now) {
@@ -774,9 +786,12 @@ impl Server {
                     out.extend(self.tell(sender, "Teleport refused", now));
                 }
             }
+            "/rules" => out.extend(self.rules_command(sender, &rest, now)),
+            "/accounts" => out.extend(self.accounts_command(sender, &rest, now)),
             "/auth" => {
-                if self.cfg.accounts_url.is_empty() {
+                if self.cfg.accounts_url.is_empty() || self.cfg.server_accounts {
                     // Mods send this on every join; a server that doesn't check stays quiet.
+                    // With server accounts players are known by those, not by Fluxer.
                     return Vec::new();
                 }
                 if rest.len() != 32 || !rest.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -842,7 +857,6 @@ impl Server {
             "/invisible" | "/invis" => out.extend(self.invisible_command(sender, &rest, now)),
             "/spectate" | "/spec" => out.extend(self.spectate_command(sender, &rest, now)),
             "/pinfo" => out.extend(self.pinfo_command(sender, &rest, now)),
-            "/rules" => out.extend(self.rules_command(sender, now)),
             "/reports" => out.extend(self.reports_command(sender, &rest, now)),
             "/audit" | "/log" => out.extend(self.audit_command(sender, &rest, now)),
             "/undo" => out.extend(self.undo_command(sender, &rest, now)),

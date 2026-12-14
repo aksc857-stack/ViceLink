@@ -199,6 +199,10 @@ pub mod caps {
     /// Encrypted transport (0.20.0, protocol v5): every packet is sealed ([`crate::secure`]).
     /// Always on in v5, where it is the only way in; the bit says so in `Welcome`.
     pub const ENCRYPTED: u32 = 1 << 20;
+    /// Server rules and server accounts (0.20.0): the client shows the `$VLMP:RL` rules prompt
+    /// and the `$VLMP:GA` account form, and answers with `/rules accept` and `/account`. A
+    /// server with rules or its own accounts refuses a client without it (it could never get in).
+    pub const SERVER_GATE: u32 = 1 << 21;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY
@@ -220,7 +224,8 @@ pub mod caps {
         | ECONOMY_KEYS
         | COOP
         | NPC_FULL
-        | ENCRYPTED;
+        | ENCRYPTED
+        | SERVER_GATE;
 }
 
 /// Returns `true` if wrapping 16-bit sequence `a` is strictly newer than `b`.

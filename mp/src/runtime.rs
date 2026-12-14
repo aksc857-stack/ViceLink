@@ -300,7 +300,9 @@ fn init_main() {
     // Start header: versions, launcher, mods folder, machine and the full settings (secrets hidden).
     logger.important(crate::diag::start_header(&paths, &config));
 
-    crate::account::load(&paths.data_dir);
+    if let Some(note) = crate::account::load(&paths.data_dir) {
+        logger.warn(note);
+    }
     crate::stats::init(&paths.data_dir, Some(logger.clone()));
     crate::sound::set_invite_choice(config.invite_sound);
     if let Some(name) = crate::account::status().name {
@@ -935,6 +937,12 @@ fn run_ui_input_loop(
             let tx = auth_tx.clone();
             let log = logger.clone();
             crate::account::request_join_ticket(ctrl.config.master_url.clone(), move |line| { let _ = tx.send(line); }, move |m| log.warn(m));
+        }
+        // Join gate answers (0.20.0): "I agree", sign in. Straight to the server, never shown.
+        for line in crate::gate::take_outbox() {
+            if !crate::chat::server_commands() || !bridge.send_reliable_event(vicelink_mp_proto::EventPayload::Chat { text: line }) {
+                logger.warn("[gate] answer not sent (not connected)");
+            }
         }
         while let Ok(line) = auth_rx.try_recv() {
             // Only while still in a session that answers commands; never shown in chat.
