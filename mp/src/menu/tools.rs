@@ -44,6 +44,33 @@ pub(super) fn tools_pages() -> Vec<MenuPage> {
     vec![tools, empty("weapons", "Weapons"), empty("cars", "Spawn a Car"), empty("saved_cars", "My Saved Cars"), empty("tune", "Tune This Car")]
 }
 
+/// The Tune page: the factory looks, then one row per slot (Stock, then its parts), named slots
+/// first and the slots the game gives no name under their own heading.
+pub(super) fn tune_items(t: &ft::Tune) -> Vec<MenuItem> {
+    let mut items = vec![MenuItem::action("tune_read", "Read This Car Again").with_detail("After a change, or in another car")];
+    if t.slots.is_empty() && t.presets.len() < 2 {
+        items.push(MenuItem::label("tune_none", "No parts read yet", "Sit at the wheel, then Read"));
+        return items;
+    }
+    if t.presets.len() > 1 {
+        let n = t.presets.len();
+        let looks = (1..=n).map(|k| format!("Look {k} of {n}")).collect();
+        items.push(MenuItem::choice("tune_preset", "Factory Look", looks, t.preset.unwrap_or(0)).with_detail("The maker's paint and parts sets for this car"));
+    }
+    let mut heading = false;
+    for s in &t.slots {
+        if ft::slot_known_name(s.slot).is_none() && !heading {
+            heading = true;
+            items.push(MenuItem::label("tune_more", "More Parts", "The game gives these no name"));
+        }
+        let n = s.items.len();
+        let mut labels = vec!["Stock".to_owned()];
+        labels.extend((1..=n).map(|k| format!("Option {k} of {n}")));
+        items.push(MenuItem::choice(format!("tune_{:08x}", s.slot), ft::slot_name(s.slot), labels, s.current.map_or(0, |i| i + 1)));
+    }
+    items
+}
+
 pub(super) fn replace_items(m: &mut vicelink_mp_ui::Menu, id: &str, items: Vec<MenuItem>) {
     if let Some(page) = m.page_mut(id) {
         let sel = page.selected;
@@ -91,16 +118,7 @@ impl MpMenuController {
             }
         }
 
-        let slots = ft::tune_slots();
-        let mut tune = vec![MenuItem::action("tune_read", "Read This Car Again")];
-        if slots.is_empty() {
-            tune.push(MenuItem::label("tune_none", "No parts read yet", "Sit at the wheel, then Read"));
-        }
-        for s in &slots {
-            let n = s.items.len();
-            let labels: Vec<String> = (1..=n).map(|k| format!("{k} / {n}")).collect();
-            tune.push(MenuItem::choice(format!("tune_{:08x}", s.slot), ft::slot_name(s.slot), labels, s.current.unwrap_or(0)));
-        }
+        let tune = tune_items(&ft::tune());
 
         self.ui.with_menu_mut(|m| {
             replace_items(m, "weapons", weapons);
@@ -126,9 +144,19 @@ impl MpMenuController {
                 self.car_cat = *index;
                 self.sync_tools_pages();
             }
+            UiAction::ChoiceChanged { id, index, .. } if id == "tune_preset" => {
+                if let Some(&p) = ft::tune().presets.get(*index) {
+                    refused(ft::push_car(CarReq::Preset(p)));
+                }
+            }
             UiAction::ChoiceChanged { id, index, .. } if id.starts_with("tune_") => {
                 let Ok(slot) = u32::from_str_radix(&id["tune_".len()..], 16) else { return true };
-                if let Some(item) = ft::tune_slots().iter().find(|s| s.slot == slot).and_then(|s| s.items.get(*index).copied()) {
+                // Row 0 is Stock (item 0), then the parts.
+                let item = match index.checked_sub(1) {
+                    None => Some(0),
+                    Some(i) => ft::tune().slots.iter().find(|s| s.slot == slot).and_then(|s| s.items.get(i).copied()),
+                };
+                if let Some(item) = item {
                     refused(ft::push_car(CarReq::Tune { slot, item }));
                 }
             }

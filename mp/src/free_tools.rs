@@ -34,8 +34,11 @@ pub enum CarReq {
     Repair,
     /// Read the parts the current car can take (for the Tune page).
     ReadTune,
-    /// Put `item` in `slot` of the current car.
+    /// Put `item` in `slot` of the current car; `item` 0: put back what the car had there when
+    /// it was first read (Stock).
     Tune { slot: u32, item: u32 },
+    /// Put one of the car's factory presets (looks) on it.
+    Preset(u32),
 }
 
 /// One saved car: model and every fitted `(slot, item)` part.
@@ -56,6 +59,14 @@ pub struct TuneSlot {
     pub current: Option<usize>,
 }
 
+/// The Tune page: the slots, and the car's factory presets with the one it has now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tune {
+    pub slots: Vec<TuneSlot>,
+    pub presets: Vec<u32>,
+    pub preset: Option<usize>,
+}
+
 #[derive(Default)]
 struct State {
     weapons: VecDeque<WeaponReq>,
@@ -63,7 +74,7 @@ struct State {
     waypoint: bool,
     loadout: Vec<u32>,
     saved: Vec<SavedCar>,
-    tune: Vec<TuneSlot>,
+    tune: Tune,
     path: Option<PathBuf>,
     /// When the loadout or the saved cars last changed (Unix ms, 0 = never).
     changed_ms: u64,
@@ -173,11 +184,11 @@ pub fn saved_cars() -> Vec<SavedCar> {
     state().saved.clone()
 }
 
-pub fn tune_slots() -> Vec<TuneSlot> {
+pub fn tune() -> Tune {
     state().tune.clone()
 }
 
-pub fn set_tune_slots(t: Vec<TuneSlot>) {
+pub fn set_tune(t: Tune) {
     state().tune = t;
     bump();
 }
@@ -334,7 +345,7 @@ pub fn parse(text: &str) -> (Vec<u32>, Vec<SavedCar>, u64) {
                         let (s, i) = p.split_once(':')?;
                         Some((hex32(s)?, hex32(i)?))
                     })
-                    .take(vicelink_game::vehicle::MAX_VEHICLE_LOOKS_PARTS)
+                    .take(vicelink_game::vehicle::MAX_FITTED_PARTS)
                     .collect();
                 if model != 0 {
                     saved.push(SavedCar { name: f[0].trim().to_owned(), model, kit: hex32(f[2]).unwrap_or(0), preset: hex32(f[3]).unwrap_or(0), parts });
@@ -346,22 +357,94 @@ pub fn parse(text: &str) -> (Vec<u32>, Vec<SavedCar>, u64) {
     (loadout, saved, changed_ms)
 }
 
-/// Shown name of a tune slot.
-pub fn slot_name(slot: u32) -> String {
-    use vicelink_game::vehicle as v;
-    match slot {
-        v::SLOT_PAINT_PRIMARY => "Paint".into(),
-        v::SLOT_PAINT_SECONDARY => "Second Paint".into(),
-        v::SLOT_PAINT_TERTIARY => "Third Paint".into(),
-        v::SLOT_PAINT_TRIM => "Accent Paint".into(),
-        v::SLOT_LIVERY => "Livery".into(),
-        v::SLOT_STICKER => "Stickers".into(),
-        v::SLOT_WHEELS => "Wheels".into(),
-        v::SLOT_RIMS => "Rims".into(),
-        v::SLOT_TYRES => "Tyres".into(),
-        v::SLOT_WINDOWS_TINT => "Window Tint".into(),
-        other => format!("Part {other:08X}"),
+/// The game's slot hash of a slot word (joaat, lower case), as the kit lists slots.
+const fn joaat(word: &str) -> u32 {
+    let b = word.as_bytes();
+    let mut h: u32 = 0;
+    let mut i = 0;
+    while i < b.len() {
+        h = h.wrapping_add(b[i].to_ascii_lowercase() as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+        i += 1;
     }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+/// Names of the slots the game lists. A slot hash is the joaat of the game's slot word, so a word
+/// names exactly one hash and a word no kit uses never shows. Words: the slot constants, the words
+/// the game's scripts use (`joaat("roof")`, `joaat("bumper_f")` ... in the decompiled scripts), and
+/// words found by hashing against the slots the 0.20.0 test car listed. Last: slots whose hash is
+/// also the key of the mod shop's own text for it (`idb_shop_menu`: Material, Calipers ...).
+static SLOT_NAMES: &[(u32, &str)] = &[
+    (joaat("paint1_colour"), "Paint"),
+    (joaat("paint2_colour"), "Second Paint"),
+    (joaat("paint3_colour"), "Third Paint"),
+    (joaat("paint4_colour"), "Fourth Paint"),
+    (vicelink_game::vehicle::SLOT_PAINT_TRIM, "Accent Paint"),
+    (joaat("paint1_type"), "Paint Finish"),
+    (joaat("paint2_type"), "Second Paint Finish"),
+    (joaat("paint3_type"), "Third Paint Finish"),
+    (joaat("paint4_type"), "Fourth Paint Finish"),
+    (joaat("livery"), "Livery"),
+    (joaat("sticker"), "Stickers"),
+    (joaat("badges"), "Badges"),
+    (joaat("wheels"), "Wheels"),
+    (joaat("rims"), "Rims"),
+    (joaat("tyres"), "Tyres"),
+    (joaat("tyre"), "Tyre"),
+    (joaat("tyres_wall"), "Tyre Walls"),
+    (joaat("tyres_performance"), "Performance Tyres"),
+    (joaat("wheel_rim_size"), "Rim Size"),
+    (joaat("wheel_width_front"), "Front Wheel Width"),
+    (joaat("wheel_width_rear"), "Rear Wheel Width"),
+    (joaat("windows"), "Window Tint"),
+    (joaat("spoiler"), "Spoiler"),
+    (joaat("bonnet"), "Hood"),
+    (joaat("roof"), "Roof"),
+    (joaat("bumper_f"), "Front Bumper"),
+    (joaat("bumper_r"), "Rear Bumper"),
+    (joaat("side"), "Sides"),
+    (joaat("exhaust"), "Exhaust"),
+    (joaat("exhaust_audio"), "Exhaust Sound"),
+    (joaat("exhaust_vfx"), "Exhaust Flame"),
+    (joaat("engine"), "Engine"),
+    (joaat("plate"), "Plate"),
+    (joaat("plaque"), "Plaque"),
+    (joaat("aerials"), "Aerials"),
+    (joaat("cosmetics"), "Cosmetics"),
+    (joaat("truckbed"), "Truck Bed"),
+    (joaat("seat_f"), "Front Seats"),
+    (joaat("shifter"), "Shifter"),
+    (joaat("handlebars"), "Handlebars"),
+    (joaat("sprocket"), "Sprocket"),
+    (joaat("alarm"), "Alarm"),
+    (joaat("tracker"), "Tracker"),
+    (joaat("security_level"), "Security"),
+    (joaat("dirt"), "Dirt"),
+    (joaat("wear"), "Wear"),
+    (joaat("wear_bodywork"), "Body Wear"),
+    (joaat("wear_engine"), "Engine Wear"),
+    (joaat("wear_exhaust"), "Exhaust Wear"),
+    (joaat("wear_tires"), "Tyre Wear"),
+    (joaat("wear_wheels"), "Wheel Wear"),
+    (0x138D_FF3F, "Material"),
+    (0x1713_BFAF, "Calipers"),
+    (0x18EC_47FB, "Colour"),
+    (0x4508_0836, "Respray"),
+    (0xFF4F_B4A6, "Roof Attachments"),
+];
+
+/// The game's name of a tune slot, when one is known.
+pub fn slot_known_name(slot: u32) -> Option<&'static str> {
+    SLOT_NAMES.iter().find(|n| n.0 == slot).map(|n| n.1)
+}
+
+/// Shown name of a tune slot: its name, else a short form of its hash.
+pub fn slot_name(slot: u32) -> String {
+    slot_known_name(slot).map_or_else(|| format!("Part {:04X}", slot >> 16), str::to_owned)
 }
 
 #[cfg(test)]
@@ -406,6 +489,34 @@ mod tests {
         let full = SavedCar { name: String::new(), model: u64::MAX, kit: u32::MAX, preset: u32::MAX, parts: vec![(u32::MAX, u32::MAX); 64] };
         let size = 64 * 11 + 12 * (crate::free_tools::encode_car(&full).len() + 3) + 64;
         assert!(size + 2_000 < crate::stats::PROFILE_MAX_BYTES, "{size} bytes plus the character and stats");
+    }
+
+    #[test]
+    fn slot_names_are_the_game_words() {
+        use vicelink_game::vehicle as v;
+        // The slot constants checked against the hashes of their words (the hash is joaat).
+        assert_eq!(joaat("livery"), v::SLOT_LIVERY);
+        assert_eq!(joaat("paint1_colour"), v::SLOT_PAINT_PRIMARY);
+        assert_eq!(joaat("paint2_colour"), v::SLOT_PAINT_SECONDARY);
+        assert_eq!(joaat("paint3_colour"), v::SLOT_PAINT_TERTIARY);
+        assert_eq!(joaat("sticker"), v::SLOT_STICKER);
+        assert_eq!((joaat("wheels"), joaat("rims"), joaat("tyres"), joaat("windows")), (v::SLOT_WHEELS, v::SLOT_RIMS, v::SLOT_TYRES, v::SLOT_WINDOWS_TINT));
+        // Slots the 0.20.0 test car listed.
+        assert_eq!(joaat("wear_bodywork"), 0xFDE3_4AD2);
+        assert_eq!(joaat("paint4_colour"), 0xE2A9_482F);
+        assert_eq!(slot_name(v::SLOT_PAINT_PRIMARY), "Paint");
+        assert_eq!(slot_name(0x2A1B_3FE0), "Exhaust Flame");
+        assert_eq!(slot_name(0x1B58_79F1), "Part 1B58", "no name: a short form, not the whole hash");
+        let mut seen = std::collections::BTreeSet::new();
+        assert!(SLOT_NAMES.iter().all(|n| seen.insert(n.0)), "one name per slot");
+    }
+
+    #[test]
+    fn a_car_with_more_than_64_parts_is_saved_whole() {
+        let parts: Vec<(u32, u32)> = (1..=90).map(|i| (i, 0x1000 + i)).collect();
+        let car = SavedCar { name: "Itali RSX".into(), model: 0xfc18_ef4c_ce88_602d, kit: 0x861c_5263, preset: 0x47_844df, parts: parts.clone() };
+        let (_, c, _) = parse(&format_file(&[], &[car], 1));
+        assert_eq!(c[0].parts, parts, "every part comes back, not only the first 64");
     }
 
     #[test]

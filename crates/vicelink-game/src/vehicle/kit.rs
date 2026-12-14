@@ -217,6 +217,25 @@ pub fn kit_parts<M: KitMem>(m: &M, t: &KitTables, comp: u64) -> BTreeMap<u32, Ve
     slots_of(m, kit).into_iter().map(|s| (s, items_for_slot(m, t, kit, s))).collect()
 }
 
+/// The factory presets (looks) of the car whose mod component is at `comp`, in the kit's order,
+/// read as `_GET_POSSIBLE_PRESETS_FOR_VEHICLE`'s worker `0x3816a70` reads them (1.0.2.1): the
+/// same kit lookup (tables at `0xA922F20` / `0xAB83EC0`, enabled byte `+0x19`), then the kit's
+/// list at `+0x28` (count `+0x2C`, pointers `+0x30`), each preset's key at `+0x20`. The native
+/// itself builds a script array (closed the game for the mod-slot natives), so it is not called.
+pub fn kit_presets<M: KitMem>(m: &M, t: &KitTables, comp: u64) -> Vec<u32> {
+    let Some(kit) = kit_of(m, t, comp) else { return Vec::new() };
+    let mut out: Vec<u32> = Vec::new();
+    for p in ptr_list(m, kit + 0x28) {
+        if readable(p)
+            && let Some(key) = m.u32_at(p + 0x20).filter(|&k| k != 0 && !out.contains(&k))
+            && out.len() < MAX_ITEMS_PER_SLOT
+        {
+            out.push(key);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,7 +385,14 @@ mod tests {
         assert_eq!(parts.keys().copied().collect::<Vec<_>>(), vec![7, 9, 11, 12]);
         assert_eq!(lookup(&f, &t, t.item_table, 0xB1), Some(base + 0x3000), "binary search on a sorted table");
         assert_eq!(lookup(&f, &t, t.item_table, 0xFF), None);
+        // Presets: the kit's list at +0x28 of pointers, key at +0x20 (worker 0x3816a70).
+        let (p1, p2) = (M + 0x7000, M + 0x7100);
+        f.w32(p1 + 0x20, 0x0100_0001);
+        f.w32(p2 + 0x20, 0x0100_0002);
+        f.list64(kit + 0x28, M + 0x7200, &[p1, p2, p1]);
+        assert_eq!(kit_presets(&f, &t, comp), vec![0x0100_0001, 0x0100_0002], "in order, none twice");
         f.w32(comp + OFF_KIT_KEY, 0x56);
         assert!(kit_parts(&f, &t, comp).is_empty(), "an unknown kit gives nothing");
+        assert!(kit_presets(&f, &t, comp).is_empty());
     }
 }

@@ -67,7 +67,7 @@ pub use read::{
     probe_aircraft_ci_defs, read_aircraft_controls_from_comp, read_angular_velocity_with_handle,
     read_car_parts_with_handle, read_ci_key_def, read_driver_inputs_from_comp,
     read_lights_state_channel, read_vehicle, read_vehicle_doors_with_handle,
-    read_vehicle_lights_raw, read_vehicle_looks, read_vehicle_seats, resolve_ped_handle_in_slab,
+    read_vehicle_lights_raw, read_vehicle_looks, read_vehicle_looks_all, read_vehicle_seats, resolve_ped_handle_in_slab,
     resolve_seat_count, sanitize_driver_seat_raw, siren_state_of,
 };
 pub use spawn::{
@@ -850,6 +850,9 @@ impl SeatOccupancy {
 
 /// Maximum fitted mod parts retained in [`VehicleLooks`] (matching `MAX_VEHICLE_LOOKS_PARTS`).
 pub const MAX_VEHICLE_LOOKS_PARTS: usize = 64;
+/// Most fitted parts one car's mod component is read with (its list is refused above this). A
+/// tuned car carries more than [`MAX_VEHICLE_LOOKS_PARTS`]: the Itali RSX of the 0.20.0 test had 64+.
+pub const MAX_FITTED_PARTS: usize = 256;
 
 /// Verified `1.0.2.1` vehicle mod slot JOAAT hashes (`config/rvas.json:109-112, 1082-1117`).
 pub const SLOT_PAINT_PRIMARY: u32 = 0xFDB5_08CB;
@@ -882,6 +885,14 @@ pub const PRIORITY_LOOK_SLOTS: [u32; 6] = [
 pub fn order_vehicle_looks_parts(
     parts: impl IntoIterator<Item = (u32, u32)>,
 ) -> (Vec<(u32, u32)>, bool) {
+    order_vehicle_looks_parts_capped(parts, MAX_VEHICLE_LOOKS_PARTS)
+}
+
+/// [`order_vehicle_looks_parts`] keeping at most `cap` parts.
+pub fn order_vehicle_looks_parts_capped(
+    parts: impl IntoIterator<Item = (u32, u32)>,
+    cap: usize,
+) -> (Vec<(u32, u32)>, bool) {
     let mut all: Vec<(u32, u32)> = Vec::new();
     for (slot, item) in parts {
         if item != 0 && !all.iter().any(|&(_, i)| i == item) {
@@ -895,8 +906,8 @@ pub fn order_vehicle_looks_parts(
             .unwrap_or(PRIORITY_LOOK_SLOTS.len())
     };
     all.sort_by_key(|&(slot, item)| (rank(slot), slot, item));
-    let complete = all.len() <= MAX_VEHICLE_LOOKS_PARTS;
-    all.truncate(MAX_VEHICLE_LOOKS_PARTS);
+    let complete = all.len() <= cap;
+    all.truncate(cap);
     (all, complete)
 }
 

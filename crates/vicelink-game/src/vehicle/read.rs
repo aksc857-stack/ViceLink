@@ -35,7 +35,7 @@ use crate::vehicle::{
     SeatCountSource, SeatOccupancy, VEH_ENGINE_RUNNING_BIT,
     VEH_LIGHT_DIRTY_BIT, VEH_SIREN_BITS, VehicleClass, VehicleControls, VehicleLightsRaw,
     VehicleLooks, VehicleSnapshot, WireVehicleState, ci_key64, classify, ecs_comp,
-    order_vehicle_looks_parts, read_entity_id, read_model_hash64, resolve_rva, vdoor, vflag,
+    read_entity_id, read_model_hash64, resolve_rva, vdoor, vflag,
 };
 
 /// Options controlling optional fields sampled by [`read_vehicle`].
@@ -730,6 +730,30 @@ pub fn read_vehicle_looks(
     veh_slab: Option<&PoolSlab>,
     veh: u64,
 ) -> Option<VehicleLooks> {
+    read_looks_capped(gt, base, rvas, veh_slab, veh, crate::vehicle::MAX_VEHICLE_LOOKS_PARTS)
+}
+
+/// [`read_vehicle_looks`] with every fitted part (up to [`crate::vehicle::MAX_FITTED_PARTS`]), not
+/// only the first [`crate::vehicle::MAX_VEHICLE_LOOKS_PARTS`] sent over the network. Tuning, saving
+/// and fitting use it: with the cap, parts past the 64th were invisible and never fitted (0.20.0).
+pub fn read_vehicle_looks_all(
+    gt: &GameThread,
+    base: u64,
+    rvas: &RvaTable,
+    veh_slab: Option<&PoolSlab>,
+    veh: u64,
+) -> Option<VehicleLooks> {
+    read_looks_capped(gt, base, rvas, veh_slab, veh, crate::vehicle::MAX_FITTED_PARTS)
+}
+
+fn read_looks_capped(
+    gt: &GameThread,
+    base: u64,
+    rvas: &RvaTable,
+    veh_slab: Option<&PoolSlab>,
+    veh: u64,
+    cap: usize,
+) -> Option<VehicleLooks> {
     if !classify(veh, veh_slab, rvas).is_road_or_bike() {
         return None;
     }
@@ -750,7 +774,7 @@ pub fn read_vehicle_looks(
     let kit = veh_read::<u32>((comp + off_kit) as usize)?;
     let preset = veh_read::<u32>((comp + off_preset) as usize)?;
     let count = veh_read::<u32>((comp + off_count) as usize)?;
-    if count > 256 {
+    if count as usize > crate::vehicle::MAX_FITTED_PARTS {
         return None;
     }
     let mut raw_parts = Vec::with_capacity(count as usize);
@@ -776,7 +800,7 @@ pub fn read_vehicle_looks(
             }
         }
     }
-    let (parts, parts_complete) = order_vehicle_looks_parts(raw_parts);
+    let (parts, parts_complete) = crate::vehicle::order_vehicle_looks_parts_capped(raw_parts, cap);
     Some(VehicleLooks {
         kit,
         preset,
@@ -801,12 +825,33 @@ pub fn read_kit_parts(
     }
     let fn_mod = resolve_rva(rvas, "get_veh_mod_comp", RVA_GET_VEH_MOD_COMP);
     let Some(comp) = ecs_comp(gt, base, rvas, fn_mod, veh_slab, veh) else { return std::collections::BTreeMap::new() };
-    let t = crate::vehicle::kit::KitTables {
+    let t = kit_tables(base, rvas);
+    crate::vehicle::kit::kit_parts(&crate::vehicle::kit::GameMem, &t, comp)
+}
+
+/// The factory presets of this car's kit (memory reads only, see
+/// [`crate::vehicle::kit::kit_presets`]). Empty for cars without a kit, aircraft and boats.
+pub fn read_kit_presets(
+    gt: &GameThread,
+    base: u64,
+    rvas: &RvaTable,
+    veh_slab: Option<&PoolSlab>,
+    veh: u64,
+) -> Vec<u32> {
+    if base == 0 || !classify(veh, veh_slab, rvas).is_road_or_bike() {
+        return Vec::new();
+    }
+    let fn_mod = resolve_rva(rvas, "get_veh_mod_comp", RVA_GET_VEH_MOD_COMP);
+    let Some(comp) = ecs_comp(gt, base, rvas, fn_mod, veh_slab, veh) else { return Vec::new() };
+    crate::vehicle::kit::kit_presets(&crate::vehicle::kit::GameMem, &kit_tables(base, rvas), comp)
+}
+
+fn kit_tables(base: u64, rvas: &RvaTable) -> crate::vehicle::kit::KitTables {
+    crate::vehicle::kit::KitTables {
         kit_table: base + resolve_rva(rvas, "veh_kit_table", crate::vehicle::kit::RVA_KIT_TABLE),
         item_table: base + resolve_rva(rvas, "veh_kit_item_table", crate::vehicle::kit::RVA_ITEM_TABLE),
         entry_base: base + resolve_rva(rvas, "veh_kit_entry_base", crate::vehicle::kit::RVA_ENTRY_BASE),
-    };
-    crate::vehicle::kit::kit_parts(&crate::vehicle::kit::GameMem, &t, comp)
+    }
 }
 
 /// Validates a raw driver seat byte read from `seat_list + 0x00` against `seat_count` (`0..=16`),

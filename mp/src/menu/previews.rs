@@ -342,6 +342,33 @@ fn screens() -> Vec<(&'static str, MpMenuController)> {
     open(&mut c, &["root", "me", "sessions"]);
     c.ui.with_menu_mut(|m| super::tools::replace_items(m, "sessions", super::saves::sessions_items(&sessions, now)));
     v.push(("v18-sessions", c));
+    // 0.20.0 Tune: the slots of the test car (Itali RSX), named ones first, Stock on each row.
+    {
+        use crate::free_tools::{Tune, TuneSlot};
+        use vicelink_game::vehicle as veh;
+        let slot = |slot: u32, n: u32, current: Option<usize>| TuneSlot { slot, items: (1..=n).collect(), current };
+        let tune = Tune {
+            slots: vec![
+                slot(0x2A1B_3FE0, 4, Some(1)),
+                slot(veh::SLOT_LIVERY, 12, Some(3)),
+                slot(veh::SLOT_PAINT_PRIMARY, 400, Some(57)),
+                slot(0x1FD5_96CB, 6, Some(0)),
+                slot(0xE2A9_482F, 400, None),
+                slot(0x39D5_E253, 5, Some(2)),
+                slot(0x8C57_0222, 1, Some(0)),
+                slot(0xFDE3_4AD2, 6, None),
+                slot(0x1B58_79F1, 9, Some(4)),
+                slot(0x25A8_7527, 3, None),
+            ],
+            presets: vec![0x0100_0001, 0x0100_0002, 0x0100_0003, 0x0100_0004],
+            preset: Some(1),
+        };
+        let mut c = controller();
+        open(&mut c, &["root", "tools", "tune"]);
+        c.ui.with_menu_mut(|m| super::tools::replace_items(m, "tune", super::tools::tune_items(&tune)));
+        select(&mut c, &format!("tune_{:08x}", veh::SLOT_LIVERY));
+        v.push(("v30-tune", c));
+    }
     // 0.20.0 browser v3: quick chips, favourites, Quick Join.
     let mut c = controller();
     with_list(&mut c);

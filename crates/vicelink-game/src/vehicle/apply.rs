@@ -27,7 +27,7 @@ use crate::vehicle::math::{
 };
 use crate::vehicle::read::{
     fetch_ci_float, read_ci_key_def, read_vehicle_doors_with_handle, read_vehicle_lights_raw,
-    read_vehicle_looks, siren_state_of,
+    read_vehicle_looks_all, siren_state_of,
 };
 use crate::vehicle::{
     AircraftControls, CI_FORCED, CI_KEY_BRAKE, CI_KEY_HANDBRAKE, CI_KEY_PITCH, CI_KEY_ROLL,
@@ -2077,7 +2077,7 @@ pub fn apply_vehicle_looks_detailed(
             has_mod_comp,
         };
     };
-    let Some(mut have) = read_vehicle_looks(gt, base, rvas, veh_slab, veh) else {
+    let Some(mut have) = read_vehicle_looks_all(gt, base, rvas, veh_slab, veh) else {
         return VehicleLooksApplyOutcome::NotReady {
             model_loaded,
             has_draw_handler,
@@ -2126,7 +2126,7 @@ pub fn apply_vehicle_looks_detailed(
                     has_mod_comp: false,
                 };
             }
-            if let Some(updated) = read_vehicle_looks(gt, base, rvas, veh_slab, veh) {
+            if let Some(updated) = read_vehicle_looks_all(gt, base, rvas, veh_slab, veh) {
                 have = updated;
                 report.kit_after = have.kit;
                 report.preset_after = have.preset;
@@ -2190,7 +2190,7 @@ pub fn apply_vehicle_looks_detailed(
     }
 
     // 5. Post-apply readback to verify convergence and report any remaining gaps.
-    if let Some(after) = read_vehicle_looks(gt, base, rvas, veh_slab, veh) {
+    if let Some(after) = read_vehicle_looks_all(gt, base, rvas, veh_slab, veh) {
         report.kit_after = after.kit;
         report.preset_after = after.preset;
         let rem_plan = plan_vehicle_looks_fit(want, &after, keep_extra);

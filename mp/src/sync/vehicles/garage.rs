@@ -7,9 +7,11 @@
 //! finished car is ours: we are warped into the driver seat and it is sent to the others like any
 //! car we drive. One personal car at a time: the previous one is let go.
 //!
-//! Tuning reads the parts the game offers for each slot of this car
-//! (`_GET_MOD_SLOTS_FOR_VEHICLE` / `_GET_MOD_ITEMS_IN_SLOT_ON_VEHICLE`, signatures read in the exe
-//! and the same as VISE documents), and fits one through the proven looks path.
+//! Tuning reads the parts and factory presets of this car's kit from memory
+//! (`vicelink_game::vehicle::kit`) and fits one through the proven looks path, reading every fitted
+//! part (0.20.0: reading only the first 64 hid the rest, so a part for a slot past them was never
+//! fitted: half the Tune page did nothing). The game fits a part a moment after it is asked, so the
+//! car is read again [`TUNE_CHECK_AFTER`] later: a part it did not keep leaves the page.
 
 use std::time::{Duration, Instant};
 
@@ -19,8 +21,8 @@ use vicelink_game::ped::PedContext;
 use vicelink_game::rva::RvaTable;
 use vicelink_game::vehicle::math::quat_from_heading_deg;
 use vicelink_game::vehicle::{
-    MAX_VEHICLE_LOOKS_PARTS, SpawnPurpose, SpawnResult, VehicleLooks, apply_vehicle_looks_detailed,
-    read_vehicle_looks, spawn_vehicle_copy,
+    SpawnPurpose, SpawnResult, VehicleLooks, VehicleLooksApplyOutcome, apply_vehicle_looks_detailed, read_vehicle_looks_all,
+    spawn_vehicle_copy,
 };
 
 use super::{LocalVehicleInput, VehiclesModule};
@@ -53,9 +55,18 @@ fn spawn_z_on_ground(ground: Option<f32>, min_z: Option<f32>) -> Result<f32, &'s
 }
 /// Cars of the same model read per Tune read.
 const TUNE_LEARN_CARS: usize = 24;
+/// When a tuned car is read again. The 0.20.0 log: every part the game took (`items_added: 1`)
+/// was still missing on the read right after it (`remaining_missing: 1`), yet showed on the car.
+const TUNE_CHECK_AFTER: Duration = Duration::from_millis(1500);
+/// A spawned saved car is fitted again while parts are missing, once a second, this many times.
+const SETTLE_TRIES: u8 = 3;
+const SETTLE_EVERY: Duration = Duration::from_secs(1);
 
 /// Parts seen per car model, per slot, in the order seen (this session).
 static TUNE_SEEN: std::sync::Mutex<std::collections::BTreeMap<u64, std::collections::BTreeMap<u32, Vec<u32>>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Parts a car of this model did not keep (this session): left off the Tune page.
+static TUNE_REFUSED: std::sync::Mutex<std::collections::BTreeSet<(u64, u32)>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 /// Remembers the fitted `parts` (0 is an empty slot, not a part).
 fn learn_parts(book: &mut std::collections::BTreeMap<u32, Vec<u32>>, parts: &[(u32, u32)]) {
@@ -67,13 +78,29 @@ fn learn_parts(book: &mut std::collections::BTreeMap<u32, Vec<u32>>, parts: &[(u
     }
 }
 
-/// The slots with a choice (two parts or more seen), with what the car has now.
-fn tune_slots_from(book: &std::collections::BTreeMap<u32, Vec<u32>>, fitted: &[(u32, u32)]) -> Vec<TuneSlot> {
-    book.iter()
-        .filter(|(_, items)| items.len() > 1)
+/// The slots with something to change, with what the car has now: named slots first (by name),
+/// then the rest. A slot whose one part is fitted and was also there at first (`stock`) has none.
+fn tune_slots_from(book: &std::collections::BTreeMap<u32, Vec<u32>>, fitted: &[(u32, u32)], stock: &[(u32, u32)]) -> Vec<TuneSlot> {
+    let in_slot = |parts: &[(u32, u32)], slot: u32| parts.iter().filter(|p| p.0 == slot).map(|p| p.1).collect::<Vec<_>>();
+    let mut out: Vec<TuneSlot> = book
+        .iter()
+        .filter(|&(&slot, items)| items.len() > 1 || (items.len() == 1 && (in_slot(fitted, slot) != *items || in_slot(stock, slot) != *items)))
         .take(MAX_SLOTS as usize)
         .map(|(&slot, items)| TuneSlot { slot, items: items.clone(), current: fitted.iter().find(|p| p.0 == slot).and_then(|p| items.iter().position(|&i| i == p.1)) })
-        .collect()
+        .collect();
+    out.sort_by_key(|t| (ft::slot_known_name(t.slot).is_none(), ft::slot_known_name(t.slot), t.slot));
+    out
+}
+
+/// The parts `want` gets for `slot`: `item`, or with 0 what the car had there at first (`stock`).
+fn tuned_parts(have: &[(u32, u32)], slot: u32, item: u32, stock: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut parts: Vec<(u32, u32)> = have.iter().copied().filter(|p| p.0 != slot).collect();
+    if item != 0 {
+        parts.push((slot, item));
+    } else {
+        parts.extend(stock.iter().copied().filter(|p| p.0 == slot));
+    }
+    parts
 }
 /// What the last kit read found `(slots listed, slots with parts, parts)`, for the log line after it.
 static LAST_KIT: std::sync::Mutex<(usize, usize, usize)> = std::sync::Mutex::new((0, 0, 0));
@@ -93,12 +120,20 @@ pub(super) struct Garage {
     seat: Option<(u64, u64, Option<VehicleLooks>, u8)>,
     /// Our current spawned car.
     personal: u64,
+    /// The car first read for tuning, and its parts then (what Stock puts back).
+    tune_stock: Option<(u64, Vec<(u32, u32)>)>,
+    /// A tune change to read again once the game has fitted it: car, model, part (0: none), when.
+    tune_check: Option<(u64, u64, u32, Instant)>,
+    /// A spawned saved car, fitted again while parts are missing: car, model, looks, tries, next.
+    settle: Option<(u64, u64, VehicleLooks, u8, Instant)>,
 }
 
 impl VehiclesModule {
     /// One car request per frame, plus the spawn that is under way.
     pub(super) fn step_garage_game(&mut self, gt: &GameThread, base: u64, rvas: &RvaTable, input: &LocalVehicleInput, now: Instant, logger: Option<&LogHandle>) {
         self.garage_seat(gt, base, rvas, input, now, logger);
+        self.garage_settle(gt, base, rvas, input, now, logger);
+        self.tune_recheck(gt, base, rvas, input, now, logger);
         if let Some((model, _, since)) = self.garage.pending
             && now.saturating_duration_since(since) > SPAWN_TIMEOUT
         {
@@ -127,7 +162,10 @@ impl VehiclesModule {
                     return;
                 }
                 let slab = self.pools.vehicles.as_ref().map(|p| &p.slab);
-                let looks = read_vehicle_looks(gt, base, rvas, slab, veh).unwrap_or_default();
+                let Some(looks) = read_vehicle_looks_all(gt, base, rvas, slab, veh) else {
+                    push(ToastKind::Warn, "This car's parts can't be read now: try again", now);
+                    return;
+                };
                 let name = crate::cars_table::name_of(input.vehicle_model).map_or_else(|| format!("Car {:08X}", input.vehicle_model as u32), str::to_owned);
                 let n = looks.parts.len();
                 ft::save_car(SavedCar { name: name.clone(), model: input.vehicle_model, kit: looks.kit, preset: looks.preset, parts: looks.parts });
@@ -144,15 +182,15 @@ impl VehiclesModule {
                 push(ToastKind::Info, if ok { "Car repaired" } else { "Repair failed" }, now);
             }
             CarReq::ReadTune => {
-                let slots: Vec<TuneSlot> = if at_wheel { self.read_tune(gt, base, rvas, veh, input.vehicle_model) } else { Vec::new() };
+                let tune = if at_wheel { self.read_tune(gt, base, rvas, veh, input.vehicle_model) } else { ft::Tune::default() };
                 if !at_wheel {
                     push(ToastKind::Warn, "Sit at the wheel to tune", now);
-                } else if slots.is_empty() {
+                } else if tune.slots.is_empty() && tune.presets.len() < 2 {
                     push(ToastKind::Info, "This car has no parts to change", now);
                 }
                 let (kl, ks, kp) = *LAST_KIT.lock().unwrap_or_else(|e| e.into_inner());
-                self.log_info(logger, format!("[free_tools] tune: {} slots, {} parts (the car's kit: {kl} slots listed, {ks} with parts, {kp} parts)", slots.len(), slots.iter().map(|s| s.items.len()).sum::<usize>()));
-                ft::set_tune_slots(slots);
+                self.log_info(logger, format!("[free_tools] tune: {} slots ({} named), {} parts, {} presets (the car's kit: {kl} slots listed, {ks} with parts, {kp} parts)", tune.slots.len(), tune.slots.iter().filter(|s| ft::slot_known_name(s.slot).is_some()).count(), tune.slots.iter().map(|s| s.items.len()).sum::<usize>(), tune.presets.len()));
+                ft::set_tune(tune);
             }
             CarReq::Tune { slot, item } => {
                 if !at_wheel {
@@ -160,15 +198,41 @@ impl VehiclesModule {
                     return;
                 }
                 let slab = self.pools.vehicles.as_ref().map(|p| &p.slab);
-                let mut want = read_vehicle_looks(gt, base, rvas, slab, veh).unwrap_or_default();
-                want.parts.retain(|&(s, _)| s != slot);
-                if item != 0 && want.parts.len() < MAX_VEHICLE_LOOKS_PARTS {
-                    want.parts.push((slot, item));
-                }
+                let Some(mut want) = read_vehicle_looks_all(gt, base, rvas, slab, veh) else {
+                    push(ToastKind::Warn, "This car's parts can't be read now: try again", now);
+                    return;
+                };
+                let stock = match &self.garage.tune_stock {
+                    Some((car, parts)) if *car == veh => parts.as_slice(),
+                    _ if item == 0 => {
+                        push(ToastKind::Warn, "Read This Car Again first", now);
+                        return;
+                    }
+                    _ => &[],
+                };
+                want.parts = tuned_parts(&want.parts, slot, item, stock);
                 want.parts_complete = true;
                 let outcome = apply_vehicle_looks_detailed(gt, base, rvas, slab, veh, input.vehicle_model, &want, false);
                 // Others see it with the next looks poll of our car (the tracker sends changes).
-                self.log_info(logger, format!("[free_tools] tune slot {slot:#x} -> {item:#x}: {outcome:?}"));
+                self.log_info(logger, format!("[free_tools] tune slot {slot:#x} ({}) -> {item:#x}: {outcome:?}", ft::slot_name(slot)));
+                self.garage.tune_check = Some((veh, input.vehicle_model, item, now + TUNE_CHECK_AFTER));
+            }
+            CarReq::Preset(preset) => {
+                if !at_wheel {
+                    push(ToastKind::Warn, "Sit at the wheel to tune", now);
+                    return;
+                }
+                let slab = self.pools.vehicles.as_ref().map(|p| &p.slab);
+                let Some(have) = read_vehicle_looks_all(gt, base, rvas, slab, veh) else {
+                    push(ToastKind::Warn, "This car's parts can't be read now: try again", now);
+                    return;
+                };
+                // No parts asked: the plan puts the preset on (the game's preset call sets its
+                // parts) and removes nothing else.
+                let want = VehicleLooks { kit: have.kit, preset, parts: Vec::new(), parts_complete: false, extras_mask: None, dirt_level: None };
+                let outcome = apply_vehicle_looks_detailed(gt, base, rvas, slab, veh, input.vehicle_model, &want, false);
+                self.log_info(logger, format!("[free_tools] tune preset {:#x} -> {preset:#x}: {outcome:?}", have.preset));
+                self.garage.tune_check = Some((veh, input.vehicle_model, 0, now + TUNE_CHECK_AFTER));
             }
         }
     }
@@ -237,6 +301,9 @@ impl VehiclesModule {
                 // deletes a car someone still sits in (retried, then left to the game).
                 self.pending_releases.push(super::PendingRelease { entity: old, spawned_here: true, ..Default::default() });
             }
+            if let Some(l) = looks {
+                self.garage.settle = Some((entity, model, l, 0, now + SETTLE_EVERY));
+            }
             let name = crate::cars_table::name_of(model).unwrap_or("Your car");
             // Slots from the 1.0.2.1 handler: (vehicle[2], bool, i32, bool) -> bool. Its body
             // (0xF26720 -> 0xF26870) only stores a place-on-ground request in the car's component
@@ -253,23 +320,71 @@ impl VehiclesModule {
         }
     }
 
-    /// The parts this car can take, without the game's list natives (they build script arrays
-    /// through the running script's allocator and closed the game when called from here, 0.20.0).
-    /// As the Z-ROX trainer does: the parts fitted on this car and on cars of the same model
-    /// around, read from memory and remembered for the session.
-    fn read_tune(&self, gt: &GameThread, base: u64, rvas: &RvaTable, veh: u64, model: u64) -> Vec<TuneSlot> {
+    /// A spawned saved car: fitted again while we sit in it and parts are missing (the game fits
+    /// parts a moment after it is asked), at most [`SETTLE_TRIES`] times; the last result is logged.
+    fn garage_settle(&mut self, gt: &GameThread, base: u64, rvas: &RvaTable, input: &LocalVehicleInput, now: Instant, logger: Option<&LogHandle>) {
+        let Some((entity, model, looks, tries, at)) = self.garage.settle.take() else { return };
+        if now < at {
+            self.garage.settle = Some((entity, model, looks, tries, at));
+            return;
+        }
+        if input.vehicle_entity != entity {
+            self.log_info(logger, format!("[free_tools] saved car {entity:#x}: left before its parts were checked"));
+            return;
+        }
         let slab = self.pools.vehicles.as_ref().map(|p| &p.slab);
-        let fitted = read_vehicle_looks(gt, base, rvas, slab, veh).unwrap_or_default();
+        let outcome = apply_vehicle_looks_detailed(gt, base, rvas, slab, entity, model, &looks, false);
+        let converged = matches!(outcome, VehicleLooksApplyOutcome::Applied(r) if r.converged);
+        if converged || tries + 1 >= SETTLE_TRIES {
+            self.log_info(logger, format!("[free_tools] saved car {entity:#x} fitted ({} parts), check {}: {outcome:?}", looks.parts.len(), tries + 1));
+        } else {
+            self.garage.settle = Some((entity, model, looks, tries + 1, now + SETTLE_EVERY));
+        }
+    }
+
+    /// After a tune change: whether the car kept the part (a part it did not keep leaves the page
+    /// for this model), then the page is read again so it shows what the car has now.
+    fn tune_recheck(&mut self, gt: &GameThread, base: u64, rvas: &RvaTable, input: &LocalVehicleInput, now: Instant, logger: Option<&LogHandle>) {
+        let Some((veh, model, item, at)) = self.garage.tune_check else { return };
+        if now < at {
+            return;
+        }
+        self.garage.tune_check = None;
+        if input.vehicle_entity != veh || input.seat != Some(0) {
+            return;
+        }
+        let slab = self.pools.vehicles.as_ref().map(|p| &p.slab);
+        let kept = read_vehicle_looks_all(gt, base, rvas, slab, veh).map(|l| item == 0 || l.parts.iter().any(|p| p.1 == item));
+        if kept == Some(false) {
+            TUNE_REFUSED.lock().unwrap_or_else(|e| e.into_inner()).insert((model, item));
+            push(ToastKind::Warn, "This car didn't take that part: it is off the list now", now);
+        }
+        self.log_info(logger, format!("[free_tools] tune check {item:#x}: kept {kept:?}"));
+        let tune = self.read_tune(gt, base, rvas, veh, model);
+        ft::set_tune(tune);
+    }
+
+    /// The parts this car can take, without the game's list natives (they build script arrays
+    /// through the running script's allocator and closed the game when called from here, 0.20.0):
+    /// the car's kit read from memory, plus the parts fitted on this car and on cars of the same
+    /// model around, remembered for the session; parts a car of this model did not keep left out.
+    fn read_tune(&mut self, gt: &GameThread, base: u64, rvas: &RvaTable, veh: u64, model: u64) -> ft::Tune {
+        let slab = self.pools.vehicles.as_ref().map(|p| &p.slab);
+        let Some(fitted) = read_vehicle_looks_all(gt, base, rvas, slab, veh) else { return ft::Tune::default() };
         let others: Vec<VehicleLooks> = self
             .pools
             .vehicles
             .as_ref()
-            .map(|p| p.iter_live().filter(|e| e.model_hash64 == model && e.ptr as u64 != veh).take(TUNE_LEARN_CARS).filter_map(|e| read_vehicle_looks(gt, base, rvas, slab, e.ptr as u64)).collect())
+            .map(|p| p.iter_live().filter(|e| e.model_hash64 == model && e.ptr as u64 != veh).take(TUNE_LEARN_CARS).filter_map(|e| read_vehicle_looks_all(gt, base, rvas, slab, e.ptr as u64)).collect())
             .unwrap_or_default();
-        // 0.20.0 after the test: every part the car's kit lists, read like the game's own list
-        // native reads it (memory only); same-model cars around still add what they wear.
         let kit = vicelink_game::vehicle::read::read_kit_parts(gt, base, rvas, slab, veh);
+        let presets = vicelink_game::vehicle::read::read_kit_presets(gt, base, rvas, slab, veh);
         note_kit(&kit);
+        if self.garage.tune_stock.as_ref().is_none_or(|s| s.0 != veh) {
+            self.garage.tune_stock = Some((veh, fitted.parts.clone()));
+        }
+        let stock = self.garage.tune_stock.as_ref().map_or(&[][..], |s| s.1.as_slice());
+        let refused = TUNE_REFUSED.lock().unwrap_or_else(|e| e.into_inner());
         let mut seen = TUNE_SEEN.lock().unwrap_or_else(|e| e.into_inner());
         let book = seen.entry(model).or_default();
         for parts in std::iter::once(&fitted.parts).chain(others.iter().map(|l| &l.parts)) {
@@ -279,7 +394,10 @@ impl VehiclesModule {
             let parts: Vec<(u32, u32)> = items.iter().map(|&i| (slot, i)).collect();
             learn_parts(book, &parts);
         }
-        tune_slots_from(book, &fitted.parts)
+        for items in book.values_mut() {
+            items.retain(|&i| !refused.contains(&(model, i)));
+        }
+        ft::Tune { slots: tune_slots_from(book, &fitted.parts, stock), preset: presets.iter().position(|&p| p == fitted.preset), presets }
     }
 }
 
@@ -321,11 +439,51 @@ mod tune_learn_tests {
     fn parts_seen_on_same_model_cars_become_choices() {
         let mut book = std::collections::BTreeMap::new();
         learn_parts(&mut book, &[(1, 10), (2, 20), (3, 0)]);
-        assert!(tune_slots_from(&book, &[(1, 10)]).is_empty(), "one part each: nothing to choose yet");
+        assert!(tune_slots_from(&book, &[(1, 10), (2, 20)], &[(1, 10), (2, 20)]).is_empty(), "one part each, on the car from the start: nothing to change");
         learn_parts(&mut book, &[(1, 11), (2, 20)]);
         learn_parts(&mut book, &[(1, 11)]);
-        let slots = tune_slots_from(&book, &[(1, 10), (2, 20)]);
+        let slots = tune_slots_from(&book, &[(1, 10), (2, 20)], &[(1, 10), (2, 20)]);
         assert_eq!(slots, vec![TuneSlot { slot: 1, items: vec![10, 11], current: Some(0) }]);
         assert!(book.get(&3).is_some_and(Vec::is_empty), "an empty slot is not a part");
+        // One part, not on the car: it can be put on (Stock takes it off again).
+        let one = std::collections::BTreeMap::from([(2u32, vec![20u32])]);
+        assert_eq!(tune_slots_from(&one, &[], &[]).len(), 1);
+        // One part, fitted but not there at first: Stock can still put the first state back.
+        assert_eq!(tune_slots_from(&one, &[(2, 20)], &[]).len(), 1);
+    }
+
+    #[test]
+    fn named_slots_come_first_by_name() {
+        use vicelink_game::vehicle as v;
+        let book = std::collections::BTreeMap::from([(0x1B58_79F1u32, vec![1, 2]), (v::SLOT_LIVERY, vec![3, 4]), (0x2A1B_3FE0, vec![5, 6])]);
+        let order: Vec<u32> = tune_slots_from(&book, &[], &[]).iter().map(|s| s.slot).collect();
+        assert_eq!(order, vec![0x2A1B_3FE0, v::SLOT_LIVERY, 0x1B58_79F1], "Exhaust Flame, Livery, then the unnamed");
+    }
+
+    #[test]
+    fn a_part_goes_in_its_slot_and_stock_puts_the_first_parts_back() {
+        // A slot can hold two parts (the 0.20.0 car had two in 0x1d62311d).
+        let have = [(1, 10), (2, 20), (2, 21), (3, 30)];
+        let stock = [(1, 10), (2, 22)];
+        assert_eq!(tuned_parts(&have, 2, 25, &stock), vec![(1, 10), (3, 30), (2, 25)]);
+        assert_eq!(tuned_parts(&have, 2, 0, &stock), vec![(1, 10), (3, 30), (2, 22)], "Stock: the slot's first part");
+        assert_eq!(tuned_parts(&have, 3, 0, &stock), vec![(1, 10), (2, 20), (2, 21)], "Stock of a slot that was empty takes the part off");
+        // The fit plan then adds the new part and removes the one Stock takes off.
+        let want = VehicleLooks { parts: tuned_parts(&have, 3, 0, &stock), ..VehicleLooks::default() };
+        let have = VehicleLooks { parts: have.to_vec(), ..VehicleLooks::default() };
+        let plan = vicelink_game::vehicle::plan_vehicle_looks_fit(&want, &have, false);
+        assert!(plan.add.is_empty());
+        assert_eq!(plan.remove, vec![30]);
+    }
+
+    #[test]
+    fn more_than_64_parts_still_fit_a_new_part() {
+        // 0.20.0: the car had 64+ parts; read capped at 64, a part for a slot past them never
+        // reached the plan. Every part is read now, so the plan asks for it.
+        let have: Vec<(u32, u32)> = (1..=90).map(|i| (i, 0x1000 + i)).collect();
+        let want = VehicleLooks { parts: tuned_parts(&have, 200, 0x9999, &[]), ..VehicleLooks::default() };
+        let have = VehicleLooks { parts: have, ..VehicleLooks::default() };
+        let plan = vicelink_game::vehicle::plan_vehicle_looks_fit(&want, &have, false);
+        assert_eq!((plan.add, plan.remove), (vec![0x9999], vec![]));
     }
 }
