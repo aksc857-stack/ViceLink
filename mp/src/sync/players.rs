@@ -4236,24 +4236,21 @@ fn tick_free_weapons(
         }
         R::Class(i) => {
             let Some(&(class, name)) = crate::weapons::MENU_CLASSES.get(i) else { return false };
-            let list = crate::weapons::of_class(class);
-            push(ToastKind::Info, format!("{name}: {} weapons", list.len()), ctx.now);
+            let list = ft::group_weapons(Some(class));
+            let line = if list.is_empty() { "You carry one melee weapon: pick it from the list".to_owned() } else { format!("{name}: {} weapons", list.len()) };
+            push(ToastKind::Info, line, ctx.now);
             ft::queue_weapons_first(list);
             false
         }
         R::All => {
-            // Weapons only: sports items and tools (camera, rod, detector...) fill the wheel and swap what is in hand.
-            let list: Vec<u32> = crate::weapons::MENU_CLASSES
-                .iter()
-                .filter(|&&(c, _)| !matches!(c, crate::weapons::WeaponClass::Sports | crate::weapons::WeaponClass::Tool))
-                .flat_map(|&(c, _)| crate::weapons::of_class(c))
-                .collect();
-            push(ToastKind::Info, format!("Every weapon (no tools): {}", list.len()), ctx.now);
+            let list = ft::group_weapons(None);
+            push(ToastKind::Info, format!("Every weapon (no melee or tools): {}", list.len()), ctx.now);
+            log_line(log, format!("[free_tools] every weapon: {} (no melee, sports items or tools)", list.len()));
             ft::queue_weapons_first(list);
             false
         }
         R::LoadLoadout => {
-            let list = ft::loadout();
+            let list = ft::one_melee(ft::loadout());
             let line = if list.is_empty() { "No saved loadout yet".to_owned() } else { format!("Saved loadout: {} weapons", list.len()) };
             push(ToastKind::Info, line, ctx.now);
             ft::queue_weapons_first(list);
@@ -4267,9 +4264,13 @@ fn tick_free_weapons(
         }
         R::RemoveAll => {
             let Some(h) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, local.entity) else { return false };
-            let gone = carried.iter().filter(|&&w| vicelink_game::weapon_mods::remove_weapon(gt, ped_ctx.base, h, w)).count();
-            push(ToastKind::Info, format!("Removed {gone} weapons"), ctx.now);
-            gone > 0
+            // Every weapon carried, not only the 16 sent to the server (`carried`).
+            let all = carried_weapons(gt, ped_ctx, h);
+            let (gone, kept): (Vec<u32>, Vec<u32>) = all.iter().partition(|&&w| vicelink_game::weapon_mods::remove_weapon(gt, ped_ctx.base, h, w));
+            let names = |l: &[u32]| l.iter().map(|&w| crate::weapons::display_name(w)).collect::<Vec<_>>().join(", ");
+            log_line(log, format!("[free_tools] remove all: {} of {} gone; still carried: [{}]", gone.len(), all.len(), names(&kept)));
+            push(if kept.is_empty() { ToastKind::Info } else { ToastKind::Warn }, format!("Removed {} of {} weapons", gone.len(), all.len()), ctx.now);
+            !gone.is_empty()
         }
     }
 }
@@ -4353,23 +4354,13 @@ struct LocalLoadout {
 impl LocalLoadout {
     /// The carried weapons when they changed since the last send (or a newcomer needs them).
     fn poll(&mut self, gt: &GameThread, ped_ctx: &PedContext<'_>, ped: u64, now: Instant) -> Option<Vec<u32>> {
-        use vicelink_game::natives::{self, Arg, rva};
         if self.polled_at.is_some_and(|t| now.saturating_duration_since(t) < LOADOUT_POLL) && !self.due.is_some_and(|d| now >= d) {
             return None;
         }
         self.polled_at = Some(now);
         self.due = None;
         let h = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped)?;
-        let has = ped_ctx.rvas.get("native.has_ped_got_weapon").unwrap_or(rva::HAS_PED_GOT_WEAPON);
-        // Tools and toys (binoculars, camera, balls, fishing rod) stay with the game: only real
-        // weapons count toward the 16 the server keeps (0.20.0 test: tools took the places).
-        let mut now_carried: Vec<u32> = crate::weapons::carriable_hashes()
-            .filter(|&w| !matches!(crate::weapons::class_of(w), Some(crate::weapons::WeaponClass::Tool | crate::weapons::WeaponClass::Sports)))
-            .filter(|&w| {
-                natives::call(gt, ped_ctx.base, has, &[Arg::Handle(h), Arg::U32(w), Arg::I32(0), Arg::Bool(false)])
-                    .is_some_and(natives::ret_bool)
-            })
-            .collect();
+        let mut now_carried = carried_weapons(gt, ped_ctx, h);
         if now_carried.len() > vicelink_mp_proto::MAX_LOADOUT_WEAPONS && now_carried.len() != self.over {
             // Weapons past the limit never reach the server, so their drops are refused there.
             crate::economy::note(format!("carrying {} weapons, only the first {} are sent", now_carried.len(), vicelink_mp_proto::MAX_LOADOUT_WEAPONS));
@@ -4384,6 +4375,18 @@ impl LocalLoadout {
         self.sent = now_carried.clone();
         Some(now_carried)
     }
+}
+
+/// Every weapon `h` carries, unsorted and uncapped. Tools and toys (binoculars, camera, balls,
+/// fishing rod) stay with the game: only real weapons count toward the 16 the server keeps
+/// (0.20.0 test: tools took the places).
+fn carried_weapons(gt: &GameThread, ped_ctx: &PedContext<'_>, h: vicelink_game::entity::ScriptHandle) -> Vec<u32> {
+    use vicelink_game::natives::{self, Arg, rva};
+    let has = ped_ctx.rvas.get("native.has_ped_got_weapon").unwrap_or(rva::HAS_PED_GOT_WEAPON);
+    crate::weapons::carriable_hashes()
+        .filter(|&w| !matches!(crate::weapons::class_of(w), Some(crate::weapons::WeaponClass::Tool | crate::weapons::WeaponClass::Sports)))
+        .filter(|&w| natives::call(gt, ped_ctx.base, has, &[Arg::Handle(h), Arg::U32(w), Arg::I32(0), Arg::Bool(false)]).is_some_and(natives::ret_bool))
+        .collect()
 }
 
 /// A remote player's carried weapons and which of them their current copy was given.
