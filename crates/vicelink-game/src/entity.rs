@@ -883,6 +883,7 @@ mod tests {
             SET_POS_CALLED.store(true, Ordering::SeqCst);
         }
 
+        let _veh_lock = crate::mem::veh_test_lock();
         let _veh = VehGuard::install().expect("install VEH");
         let mut vtable = [0u64; 0x200 / 8];
         vtable[0x170 / 8] = mock_set_matrix as *const () as usize as u64;
@@ -978,6 +979,7 @@ mod tests {
             TP_SET_MAT_WARP.store(u32::from(warp), Ordering::SeqCst);
         }
 
+        let _veh_lock = crate::mem::veh_test_lock();
         let _veh = VehGuard::install().expect("install VEH");
 
         let addrs = [

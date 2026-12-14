@@ -1533,6 +1533,13 @@ impl ImageSlab {
     }
 }
 
+/// Tests that install the VEH share this lock, so the refcount test sees only its own guards.
+#[cfg(test)]
+pub(crate) fn veh_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 mod tests {
     use super::*;
@@ -1547,8 +1554,7 @@ mod tests {
 
     /// The VEH is process-wide: its tests take turns (some check it is not installed).
     fn veh_lock() -> std::sync::MutexGuard<'static, ()> {
-        static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        L.lock().unwrap_or_else(|e| e.into_inner())
+        super::veh_test_lock()
     }
 
     #[test]

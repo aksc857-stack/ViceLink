@@ -611,6 +611,7 @@ fn blip_classification_keep_and_hide_rules() {
 
 #[test]
 fn exact_restore_preserves_pre_existing_hidden_blips() {
+    let _veh_lock = crate::mem::veh_test_lock();
     let _veh = VehGuard::install().expect("install VEH");
     let gt = fake_gt();
     let mut backend = FakeMissionBackend::new(32);
@@ -704,6 +705,7 @@ fn exact_restore_preserves_pre_existing_hidden_blips() {
 
 #[test]
 fn generation_recycling_prunes_stale_handles_and_protects_new_blips() {
+    let _veh_lock = crate::mem::veh_test_lock();
     let _veh = VehGuard::install().expect("install VEH");
     let gt = fake_gt();
     let mut backend = FakeMissionBackend::new(32);
@@ -797,6 +799,7 @@ fn generation_recycling_prunes_stale_handles_and_protects_new_blips() {
 
 #[test]
 fn lifecycle_idempotency_double_enter_double_leave_and_leave_without_enter() {
+    let _veh_lock = crate::mem::veh_test_lock();
     let _veh = VehGuard::install().expect("install VEH");
     let gt = fake_gt();
     let mut backend = FakeMissionBackend::new(16);
@@ -844,6 +847,7 @@ fn lifecycle_idempotency_double_enter_double_leave_and_leave_without_enter() {
 
 #[test]
 fn incremental_sweep_slicing_and_frame_budget() {
+    let _veh_lock = crate::mem::veh_test_lock();
     let _veh = VehGuard::install().expect("install VEH");
     let gt = fake_gt();
     let backend = FakeMissionBackend::new(256);
@@ -927,6 +931,7 @@ fn incremental_sweep_slicing_and_frame_budget() {
 
 #[test]
 fn bitset_and_secondary_gates_save_restore_exact() {
+    let _veh_lock = crate::mem::veh_test_lock();
     let _veh = VehGuard::install().expect("install VEH");
     let gt = fake_gt();
 
@@ -1049,6 +1054,7 @@ fn bitset_and_secondary_gates_save_restore_exact() {
 
 #[test]
 fn dump_blips_returns_full_t1_diagnostics() {
+    let _veh_lock = crate::mem::veh_test_lock();
     let _veh = VehGuard::install().expect("install VEH");
     let gt = fake_gt();
     let mut backend = FakeMissionBackend::new(16);
@@ -1142,6 +1148,7 @@ fn rva_resolution_uses_table_override_or_s3_default() {
 
 #[test]
 fn live_category_map_and_script_owner_walkers_over_heap_buffers() {
+    let _veh_lock = crate::mem::veh_test_lock();
     let _veh = VehGuard::install().expect("install VEH");
 
     // --- 1. Synthetic `g_BlipCategoryMap` SwissTable (stride 0x190, 2 layouts) ---
@@ -1222,6 +1229,7 @@ fn live_category_map_and_script_owner_walkers_over_heap_buffers() {
 /// wheel and wanted HUD. By default MP must never write it.
 #[test]
 fn default_config_never_touches_autosave_flag() {
+    let _veh_lock = crate::mem::veh_test_lock();
     let _veh = VehGuard::install().expect("install VEH");
     let gt = fake_gt();
     let mut backend = FakeMissionBackend::new(16);

@@ -378,6 +378,7 @@ mod tests {
     #[test]
     fn read_and_direct_write_clock_and_pause_flag() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _veh_lock = crate::mem::veh_test_lock();
         let _veh = VehGuard::install().expect("install VEH");
         let gt = unsafe { GameThread::assert_current_thread() };
 
@@ -422,6 +423,7 @@ mod tests {
     #[test]
     fn set_clock_prefers_native_fn_when_present() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _veh_lock = crate::mem::veh_test_lock();
         let _veh = VehGuard::install().expect("install VEH");
         let gt = unsafe { GameThread::assert_current_thread() };
         clear_log();
@@ -437,6 +439,7 @@ mod tests {
     #[test]
     fn weather_read_bounds_and_persist_and_release_call_order() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _veh_lock = crate::mem::veh_test_lock();
         let _veh = VehGuard::install().expect("install VEH");
         let gt = unsafe { GameThread::assert_current_thread() };
         clear_log();
