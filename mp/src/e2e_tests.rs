@@ -353,6 +353,39 @@ fn wss_bridge_end_to_end_without_cloudflared() {
     server.stop().expect("stop WS bridge server");
 }
 
+/// 0.20.0: joining from the server list passes the listed key to the transport. A server with
+/// another key is refused once with the reason; the listed key itself connects.
+#[test]
+fn listed_key_mismatch_is_refused_and_a_match_connects() {
+    let port = alloc_test_port();
+    let server = start_server(ServerConfig { name: "Listed".into(), port, ..ServerConfig::default() }).expect("start server");
+    let addr = format!("127.0.0.1:{}", server.port());
+    let wait = |client: &mut HeadlessClient| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            client.tick(None);
+            if !matches!(client.driver.session().state, SessionState::Connecting { .. } | SessionState::Idle) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        client.driver.session().state.clone()
+    };
+
+    let wrong = NetConfig { listed_key: Some([0x5a; 32]), ..NetConfig::default() };
+    let mut fooled = HeadlessClient::connect(&addr, "Fooled", wrong, false, None);
+    match wait(&mut fooled) {
+        SessionState::Disconnected { reason } => assert!(reason.contains("possible fake server"), "{reason}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+
+    let right = NetConfig { listed_key: Some(server.public_key()), ..NetConfig::default() };
+    let mut player = HeadlessClient::connect(&addr, "Player", right, false, None);
+    assert_eq!(wait(&mut player), SessionState::Connected);
+    player.leave();
+    server.stop().expect("stop server");
+}
+
 #[test]
 fn version_mismatch_surfaces_server_reject_message() {
     let port = alloc_test_port();

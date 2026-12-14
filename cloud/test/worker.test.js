@@ -253,6 +253,9 @@ test("listing fields are validated strictly", async () => {
   await bad({ uptime_s: -1 }, "uptime_s must be between 0 and 315360000");
   await bad({ caps: 2 ** 32 }, "caps must be a 32-bit unsigned number");
   await bad({ encrypted: "yes" }, "encrypted must be true or false");
+  await bad({ server_key: "ab".repeat(31) }, "server_key must be 64 hex characters");
+  await bad({ server_key: "zz".repeat(32) }, "server_key must be 64 hex characters");
+  await bad({ server_key: 7 }, "server_key must be 64 hex characters");
   await bad({ show_address: false }, "show_address = false needs uses_tunnel = true (players have no other way in)");
   await bad({ direct_address: "198.51.100.4:27460" }, "direct_address is only for tunnel servers (address is the direct one)");
   await bad({ max_players: 201 }, "max_players must be between 1 and 200");
@@ -365,11 +368,30 @@ test("migrate-0.20.0-listing.sql upgrades a 0.17 database in place", async () =>
     address TEXT NOT NULL, uses_tunnel INTEGER NOT NULL, coop INTEGER NOT NULL DEFAULT 0, region TEXT, owner_ip TEXT NOT NULL,
     last_seen_ms INTEGER NOT NULL);
     INSERT INTO servers VALUES ('${"d".repeat(32)}','s3cret-token','Old one','Tide',1,8,'0.17.1',4,'203.0.113.8:27460',0,0,NULL,'203.0.113.8',1);`;
-  const env = { ...env0(), DB: makeDb(old + readFileSync(new URL("../migrate-0.20.0-listing.sql", import.meta.url), "utf8")) };
+  const mig = (f) => readFileSync(new URL("../" + f, import.meta.url), "utf8");
+  const env = { ...env0(), DB: makeDb(old + mig("migrate-0.20.0-listing.sql") + mig("migrate-0.20.0-server-key.sql")) };
   let r = await handle(req("GET", "/v1/servers"), env, { now: 2 });
   assert.deepEqual(Object.keys((await r.json()).servers[0]), OLD_KEYS, "rows from before the migration list as before");
   r = await handle(req("POST", "/v1/heartbeat", rich()), env, { now: 2 });
   assert.equal(r.status, 200);
   r = await handle(put("a".repeat(32), png(8, 8)), env, { now: 2 });
   assert.equal(r.status, 200);
+  r = await handle(req("POST", "/v1/heartbeat", hb({ server_id: "e".repeat(32), server_key: "ab".repeat(32) })), env, { now: 2 });
+  assert.equal(r.status, 200, "the migrated database stores server_key");
+});
+
+test("server_key: listed lowercase, bound to the entry's secret, absent for old servers", async () => {
+  const env = env0();
+  let r = await handle(req("POST", "/v1/heartbeat", hb({ server_key: "AB".repeat(32) })), env, { now: 1000 });
+  assert.equal(r.status, 200);
+  await handle(req("POST", "/v1/heartbeat", hb({ server_id: "b".repeat(32) })), env, { now: 1000 });
+  // Someone without this entry's secret cannot put their own key on it.
+  r = await handle(req("POST", "/v1/heartbeat", hb({ secret: "other-secret", server_key: "cd".repeat(32) })), env, { now: 20_000 });
+  assert.equal(r.status, 403);
+  r = await handle(req("GET", "/v1/servers"), env, { now: 20_000 });
+  const [a, old] = (await r.json()).servers;
+  assert.equal(a.server_key, "ab".repeat(32));
+  assert.ok(!("server_key" in old), "an older server without a key lists as before");
+  r = await handle(req("GET", "/v1/servers/" + "a".repeat(32)), env, { now: 20_000 });
+  assert.equal((await r.json()).server.server_key, "ab".repeat(32));
 });

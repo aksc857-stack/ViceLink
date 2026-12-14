@@ -168,6 +168,8 @@ pub struct HeartbeatInput {
     pub description: String,
     pub caps: u32,
     pub password: bool,
+    /// Public half of the in-process server's encryption key (listed as `server_key`).
+    pub server_key: Option<[u8; 32]>,
 }
 
 /// Deterministic heartbeat scheduler enforcing:
@@ -265,6 +267,7 @@ impl<C: HeartbeatClock, T: HeartbeatTransport> HeartbeatDriver<C, T> {
             uptime_s: now.saturating_sub(self.started_ms) / 1000,
             caps: input.caps,
             password: input.password,
+            server_key: input.server_key,
         }) {
             Ok(r) => r,
             Err(err) => {
@@ -718,6 +721,7 @@ impl HostManager {
             description: config.server_description.clone(),
             caps,
             password: server_cfg_password,
+            server_key: Some(handle.public_key()),
         };
         let worker = HeartbeatWorker::spawn(hb_input, logger);
 
@@ -957,6 +961,7 @@ mod tests {
             description: "Story together".into(),
             caps: 7,
             password: false,
+            server_key: Some([9; 32]),
         }
     }
 

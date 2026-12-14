@@ -827,7 +827,8 @@ fn run_ui_input_loop(
             && let Some(addr) = ctrl.take_rejoin(host_mgr.is_hosting())
         {
             logger.important("[server] update restart: joining the server again");
-            fx.session_action = Some(crate::menu::MenuSessionAction::Join(addr));
+            // The first join remembered the server's key, so the rejoin is checked against that.
+            fx.session_action = Some(crate::menu::MenuSessionAction::Join(addr, None));
         }
 
         if let Some(cmd) = duel_cmd
@@ -1042,7 +1043,7 @@ fn run_ui_input_loop(
                         ctrl.set_host_copy_feedback(e);
                     }
                 },
-                MenuSessionAction::Join(raw) => {
+                MenuSessionAction::Join(raw, listed_key) => {
                     host_error = None;
                     match parse_join_target(&raw) {
                         Ok(target) => {
@@ -1062,6 +1063,7 @@ fn run_ui_input_loop(
                                 },
                                 password: ctrl.config.join_password.clone(),
                                 known_servers: Some(paths.data_dir.join(crate::net::known_servers::FILE_NAME)),
+                                listed_key,
                                 ..NetConfig::default()
                             };
                             match NetClient::connect(

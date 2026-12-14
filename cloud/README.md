@@ -46,11 +46,14 @@ You need Node 18+ and a free Cloudflare account.
 
 ## Upgrading an existing database to 0.20.0
 
-Run this once, **before** deploying the 0.20.0 Worker (the new Worker reads the new columns):
+Run these once, in this order, **before** deploying the 0.20.0 Worker (the new Worker reads and
+writes the new columns; deployed first, the list and every heartbeat fail until they exist):
 
-`npx wrangler d1 execute vicelink --remote --file=migrate-0.20.0-listing.sql`
+1. `npx wrangler d1 execute vicelink --remote --file=migrate-0.20.0-listing.sql`
+2. `npx wrangler d1 execute vicelink --remote --file=migrate-0.20.0-server-key.sql`
+3. `npx wrangler deploy`
 
-It adds the listing columns and the `icons` table. Rows already there keep working, and servers
+They add the listing columns, the `icons` table and the `server_key` column. Rows already there keep working, and servers
 that send none of the new fields list exactly as before. A new database gets everything from
 `schema.sql`.
 
@@ -75,6 +78,7 @@ rules and messages, see `crates/vicelink-mp-proto/src/listing.rs`).
 | `direct_address` | Tunnel servers only: their direct `ip:port`. |
 | `requires_account`, `password`, `encrypted` | `true` or `false` (default). `password` is only the flag. |
 | `caps` | The server's capability bits, a 32-bit unsigned number. |
+| `server_key` | The server's public encryption key (X25519), exactly 64 hex characters; stored lowercase. |
 
 **`show_address`.** The list never shows a hidden address anywhere:
 
@@ -89,11 +93,20 @@ upload its icon again (after its listing expired, for example).
 
 `GET /v1/servers` entries may now also have: `description`, `tags`, `uptime_s` (at `last_seen`),
 `mods_count`, `website`, `direct_address`, `requires_account`, `password`, `caps`, `encrypted`,
-`icon_hash`. The flags appear only when `true`. The mods themselves are not in the list, to keep it
+`server_key`, `icon_hash`. The flags appear only when `true`. The mods themselves are not in the list, to keep it
 small for older mods (they read at most 256 KB):
 
 `GET /v1/servers/{server_id}` returns `{server, server_time}`: one listed server with every field,
 `mods` included. `404` when it is not listed.
+
+**`server_key`.** The full 32-byte key, not its short fingerprint: the game compares all 256 bits
+with the key the server proves it holds in the encrypted handshake, and a truncated fingerprint
+would be weaker for the same purpose. It is part of the heartbeat body, so only the holder of the
+entry's secret (`server.id`) can set or change it (`403` otherwise). A player joining from the list
+refuses a server whose key differs ("possible fake server"). This protects the first visit too, as
+long as the list itself is honest: whoever controls the list service (or the Cloudflare account)
+could list a wrong key, and the list does not prove who owns an `address`, so another entry may
+name the same address with its own key.
 
 **Icons.**
 

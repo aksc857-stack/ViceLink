@@ -775,3 +775,38 @@ async fn listing_fields_detail_and_show_address() {
         "show_address = false needs uses_tunnel = true (players have no other way in)"
     );
 }
+
+/// 0.20.0 `server_key`: listed lowercase, only the entry's secret holder can change it, a bad one
+/// is refused, and a server that sends none lists as before.
+#[tokio::test]
+async fn server_key_is_listed_and_bound_to_the_secret() {
+    let (app, clock, _) = make_app(Config::default());
+    let key = "AB".repeat(32);
+    let mut hb = sample_heartbeat(&server_id(1), "supersecret-token-01");
+    hb["server_key"] = json!(key);
+    let (status, _, body) = send_req(&app, Method::POST, "/v1/heartbeat", "203.0.113.10", &[], Some(hb.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    send_req(&app, Method::POST, "/v1/heartbeat", "203.0.113.10", &[], Some(sample_heartbeat(&server_id(2), "supersecret-token-02"))).await;
+
+    // Someone without the secret cannot put their key on this entry.
+    clock.advance_secs(15);
+    let mut forged = hb.clone();
+    forged["secret"] = json!("someone-elses-secret");
+    forged["server_key"] = json!("cd".repeat(32));
+    let (status, _, _) = send_req(&app, Method::POST, "/v1/heartbeat", "198.51.100.9", &[], Some(forged)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (_, _, body) = send_req(&app, Method::GET, "/v1/servers", "198.51.100.5", &[], None).await;
+    let list: Value = serde_json::from_slice(&body).unwrap();
+    let find = |id: String| list["servers"].as_array().unwrap().iter().find(|s| s["server_id"] == json!(id)).unwrap().clone();
+    assert_eq!(find(server_id(1))["server_key"], json!("ab".repeat(32)));
+    assert!(find(server_id(2)).get("server_key").is_none(), "an older server without a key lists as before");
+
+    for bad in [json!("ab".repeat(31)), json!("zz".repeat(32)), json!(" ".repeat(64))] {
+        let mut v = sample_heartbeat(&server_id(5), "supersecret-token-05");
+        v["server_key"] = bad;
+        let (status, _, body) = send_req(&app, Method::POST, "/v1/heartbeat", "203.0.113.11", &[], Some(v)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"], "server_key must be 64 hex characters");
+    }
+}

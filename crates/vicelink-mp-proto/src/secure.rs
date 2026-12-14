@@ -37,10 +37,16 @@
 //! traffic, join passwords, account tickets, chat and admin commands; injecting or replaying
 //! packets; and impersonating a player's address (a session belongs to whoever did the handshake).
 //! A fake server is caught once the client has seen the real one (the client remembers each
-//! server's key and refuses a changed key). Not protected: the very first visit to a server
-//! (trust on first use, unless the key is checked out of band), the server itself (it sees all
-//! traffic of its players by design), packet sizes and timing, and denial of service by someone
-//! who can drop packets.
+//! server's key and refuses a changed key). Joining from the server list also catches it on the
+//! very first visit: each server publishes its public key in its heartbeat (`server_key`, set only
+//! by the holder of the entry's secret), and the client refuses a server whose key differs from
+//! the listed one; a remembered key still wins over the list. Not protected: the first visit by a
+//! typed or shared address (trust on first use, unless the key is checked out of band); a
+//! dishonest or compromised list service (it could list a wrong key); a second list entry made by
+//! someone else that names the same address with their own key (the list does not prove who owns
+//! an address); the server-browser `InfoRequest` / `InfoResponse`, which stay plain; the server
+//! itself (it sees all traffic of its players by design); packet sizes and timing; and denial of
+//! service by someone who can drop packets.
 
 use std::collections::HashMap;
 use std::fmt;

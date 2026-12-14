@@ -446,6 +446,9 @@ pub struct NetConfig {
     pub queues: Option<Arc<NetQueues>>,
     /// Server keys remembered on first visit ([`known_servers`]); `None` = do not remember.
     pub known_servers: Option<PathBuf>,
+    /// The key the server list shows for this server (joined from the list, 0.20.0): a server
+    /// whose key differs is refused ([`known_servers::check_listed`]). `None`: trust on first use.
+    pub listed_key: Option<[u8; 32]>,
     /// In-game host joining its own server: the key that server was started with
     /// ([`crate::host::HostManager::host_key`]); sent only inside the encrypted HELLO.
     pub host_key: Option<[u8; 32]>,
@@ -462,6 +465,7 @@ impl Default for NetConfig {
             password: String::new(),
             queues: None,
             known_servers: None,
+            listed_key: None,
             host_key: None,
         }
     }
@@ -1108,7 +1112,7 @@ fn run_net_thread(
                                 break;
                             }
                             ClientStep::Done { session, server_key } => {
-                                match known_servers::check(cfg.known_servers.as_deref(), &target, &server_key) {
+                                match known_servers::check_listed(cfg.known_servers.as_deref(), &target, cfg.listed_key.as_ref(), &server_key) {
                                     Ok(note) => {
                                         if let (Some(log), Some(note)) = (logger.as_ref(), note) {
                                             log.info(format!("mp-net {}", crate::logger::mask_ips(&note)));

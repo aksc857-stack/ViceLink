@@ -203,6 +203,8 @@ pub struct ServerHandle {
     ws_port: Option<u16>,
     v4: bool,
     v6: bool,
+    /// Public half of the server's long-term key (published in the server list).
+    public_key: [u8; 32],
     ctrl_tx: Sender<Control>,
     stop: Arc<AtomicBool>,
     tunnel: TunnelState,
@@ -222,6 +224,7 @@ pub fn start(mut cfg: Config) -> io::Result<ServerHandle> {
     cfg.check_start().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     cfg.cap_coop_players();
     let key = load_server_key(&cfg)?;
+    let public_key = key.public();
     let (socks, port) = Sockets::bind(cfg.port)?;
     let (v4, v6) = (socks.v4.is_some(), socks.v6.is_some());
     let (ctrl_tx, ctrl_rx) = mpsc::channel::<Control>();
@@ -295,6 +298,7 @@ pub fn start(mut cfg: Config) -> io::Result<ServerHandle> {
         ws_port,
         v4,
         v6,
+        public_key,
         ctrl_tx,
         stop,
         tunnel,
@@ -320,6 +324,11 @@ impl ServerHandle {
     /// Whether IPv4 and IPv6 UDP sockets are bound.
     pub fn listening(&self) -> (bool, bool) {
         (self.v4, self.v6)
+    }
+
+    /// Public half of the server's long-term encryption key (`server_key` in the server list).
+    pub fn public_key(&self) -> [u8; 32] {
+        self.public_key
     }
 
     /// Current Cloudflare Tunnel status. Safe to poll every frame from the game DLL.

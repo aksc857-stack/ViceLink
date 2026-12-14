@@ -228,6 +228,9 @@ Each step is written to `/opt/vicelink/deploy.log`. Players need the same major 
 - Updates are signed: `vicelink-server update` and `install.sh` install only releases signed with the Vice Link release key.
 - Never share `server.ini`, `server.id`, `bans.txt`, `economy.txt`, `players.txt`, `staff.txt`, `audit.txt` or `reports.txt`. `server.id` holds the secret that proves the list entry is yours.
 - The server never writes secrets on a command line or in its log.
+- Connections are encrypted. `server.key` is the server's encryption key: keep it private, back it up with `server.id`, and keep it when you move the server. Players' games remember it, and with a new key returning players are refused (they see why and can reset it).
+- A listed server sends the public half of `server.key` to the server list with every heartbeat. A player who joins from the list checks that the server they reach has exactly that key, so a fake server between them and you is refused **on the first visit too**, with the reason "the server's key does not match the server list: possible fake server". Players who join by a typed address or link are checked from their second visit on.
+- What this does not cover: a compromised server list (it could show a wrong key); another list entry made by someone else with your address and their own key (the list does not prove who owns an address, so tell players your server's name); and the server browser's player count and name query, which is not encrypted (it carries nothing secret). Anyone who gets `server.key` can pretend to be your server: treat it like a password.
 
 ## 9. Hosting from home without opening ports (fallback)
 
