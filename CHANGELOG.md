@@ -13,6 +13,7 @@ A test version: please play it and send your logs (`/sendlogs`) before the offic
 ### Crash fixes
 - **A refused car or person model no longer closes the game.** The game's own model request stops the game for good when its queue is full; Vice Link now asks the same way without that stop, and tries again later. *Thanks to csorby.*
 - **Two host crashes in Co-op are fixed:** reading a person or a car the game was in the middle of removing. Vice Link now checks the game's own records first and skips anything being removed. *Thanks to ydior1337.*
+- **A car from the Tools menu now stands on the road** instead of appearing in the air and dropping: it is placed on the ground under you, at the height of its wheels.
 - **Anything that waits or retries now has a limit** and gives up with the reason in the log, instead of trying forever or freezing.
 - **The crash log is written only for a real crash**, not for errors the game handles itself.
 

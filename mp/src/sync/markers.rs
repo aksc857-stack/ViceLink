@@ -185,10 +185,7 @@ pub fn camera_ray_hit(
     ignore: u64,
     max_m: f32,
 ) -> Option<([f32; 3], Option<vicelink_game::entity::ScriptHandle>)> {
-    use vicelink_game::natives::{self, Arg};
     let _s = vicelink_diag::quiet("aim.ray");
-    #[repr(C, align(16))]
-    struct Out([u32; 4]);
     let ignore_h = vicelink_game::entity::get_script_handle(gt, base, rvas, ignore)?;
     let depth = ((me[0] - cam[0]) * fwd[0] + (me[1] - cam[1]) * fwd[1] + (me[2] - cam[2]) * fwd[2]).max(0.0) + 0.6;
     if depth >= max_m {
@@ -196,6 +193,21 @@ pub fn camera_ray_hit(
     }
     let from: [f32; 3] = core::array::from_fn(|k| cam[k] + fwd[k] * depth);
     let to: [f32; 3] = core::array::from_fn(|k| cam[k] + fwd[k] * max_m);
+    los_probe(gt, base, rvas, from, to, ignore_h)
+}
+
+/// First hit of the line `from` -> `to` (world, vehicles, peds, objects), skipping `ignore_h`.
+pub fn los_probe(
+    gt: &GameThread,
+    base: u64,
+    rvas: &vicelink_game::rva::RvaTable,
+    from: [f32; 3],
+    to: [f32; 3],
+    ignore_h: vicelink_game::entity::ScriptHandle,
+) -> Option<([f32; 3], Option<vicelink_game::entity::ScriptHandle>)> {
+    use vicelink_game::natives::{self, Arg};
+    #[repr(C, align(16))]
+    struct Out([u32; 4]);
     let start = rvas.get("native.start_expensive_synchronous_shape_test_los_probe").unwrap_or(RVA_SYNC_LOS_PROBE_H);
     let id = natives::call(gt, base, start, &[Arg::Vec3(from), Arg::Vec3(to), Arg::I32(RAY_FLAGS), Arg::Handle(ignore_h), Arg::I32(7)])?[0] as i32;
     if id == 0 {
