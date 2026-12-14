@@ -333,6 +333,10 @@ fn the_load_test_ip_is_limited_port_by_port_and_others_are_not_affected() {
     for port in 3000..3040u16 {
         connect(&mut srv, format!("203.0.113.50:{port}").parse().unwrap(), now);
     }
+    // Linux dual-stack sockets show the same IPv4 peer as ::ffff:203.0.113.50.
+    for port in 3040..3080u16 {
+        connect(&mut srv, format!("[::ffff:203.0.113.50]:{port}").parse().unwrap(), now);
+    }
     // Another address still has its own limits.
     let mut refused = false;
     for port in 4000..4020u16 {

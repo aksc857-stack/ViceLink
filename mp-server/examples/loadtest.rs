@@ -49,6 +49,9 @@ use vicelink_mp_server::{
 
 const HELLO_RESEND_INTERVAL: Duration = Duration::from_millis(250);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Init resend interval and the whole handshake's limit (then the bot counts as a connect timeout).
+const HANDSHAKE_RESEND: Duration = Duration::from_millis(250);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const LOST_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(1);
 const MAINT_INTERVAL: Duration = Duration::from_millis(20);
@@ -530,6 +533,8 @@ enum JoinOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BotPhase {
     WaitingStart,
+    /// Secure handshake in flight (non-blocking: other bots on the thread keep running).
+    Handshaking,
     Connecting,
     Connected,
     Finished,
@@ -671,6 +676,9 @@ struct Bot {
     server: SocketAddr,
     /// Protocol v5 secure session (handshake when the bot starts).
     session: Option<Session>,
+    handshake: Option<ClientHandshake>,
+    hs_started: Option<Instant>,
+    hs_next: Instant,
     nonce: u32,
     phase: BotPhase,
     join_outcome: JoinOutcome,
@@ -719,36 +727,6 @@ struct Bot {
     report: BotReport,
 }
 
-/// The protocol v5 secure handshake (blocking); waits and starts over when the server is busy.
-fn secure_handshake(sock: &UdpSocket, server: SocketAddr) -> Session {
-    sock.set_nonblocking(false).expect("set bot UDP blocking");
-    sock.set_read_timeout(Some(Duration::from_millis(250))).expect("set bot UDP timeout");
-    let mut buf = [0u8; MAX_DATAGRAM_SIZE + 1];
-    for _ in 0..40 {
-        let mut hs = ClientHandshake::new().expect("randomness");
-        let _ = sock.send_to(&hs.init_packet(), server);
-        for _ in 0..8 {
-            let Ok((n, _)) = sock.recv_from(&mut buf) else {
-                let _ = sock.send_to(&hs.init_packet(), server);
-                continue;
-            };
-            match hs.on_datagram(&buf[..n]) {
-                ClientStep::Resend => {
-                    let _ = sock.send_to(&hs.init_packet(), server);
-                }
-                ClientStep::Done { session, .. } => {
-                    sock.set_nonblocking(true).expect("set bot UDP nonblocking");
-                    return session;
-                }
-                ClientStep::Refused(_) => break,
-                ClientStep::Nothing => {}
-            }
-        }
-        thread::sleep(Duration::from_millis(500));
-    }
-    panic!("bot could not finish the secure handshake");
-}
-
 fn tier_idx(tier: PoseRelayTier) -> usize {
     match tier {
         PoseRelayTier::Close => 0,
@@ -791,6 +769,9 @@ impl Bot {
             sock,
             server,
             session: None,
+            handshake: None,
+            hs_started: None,
+            hs_next: start_at,
             nonce: ((idx as u32 + 1).wrapping_mul(0x9E37_79B9) ^ 0xA5A5_1234).max(1),
             phase: BotPhase::WaitingStart,
             join_outcome: JoinOutcome::Pending,
@@ -1027,6 +1008,25 @@ impl Bot {
             };
             did_work = true;
             let now = Instant::now();
+            if self.phase == BotPhase::Handshaking {
+                let Some(hs) = self.handshake.as_mut() else { break };
+                match hs.on_datagram(&buf[..n]) {
+                    ClientStep::Resend => {
+                        let _ = self.sock.send_to(&hs.init_packet(), self.server);
+                    }
+                    ClientStep::Done { session, .. } => {
+                        self.session = Some(session);
+                        self.handshake = None;
+                        self.phase = BotPhase::Connecting;
+                        self.connect_started = Some(now);
+                        self.next_hello_at = now;
+                    }
+                    // Busy or refused: start a fresh handshake at the next resend (bounded by HANDSHAKE_TIMEOUT).
+                    ClientStep::Refused(_) => self.handshake = Some(ClientHandshake::new().expect("randomness")),
+                    ClientStep::Nothing => {}
+                }
+                continue;
+            }
             let in_steady = now >= steady_start;
             live.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
             live.rx_pkts.fetch_add(1, Ordering::Relaxed);
@@ -1375,10 +1375,28 @@ impl Bot {
         match self.phase {
             BotPhase::WaitingStart => {
                 if now >= self.start_at {
-                    self.session = Some(secure_handshake(&self.sock, self.server));
-                    self.phase = BotPhase::Connecting;
-                    self.connect_started = Some(now);
-                    self.next_hello_at = now;
+                    let hs = ClientHandshake::new().expect("randomness");
+                    let _ = self.sock.send_to(&hs.init_packet(), self.server);
+                    self.handshake = Some(hs);
+                    self.hs_started = Some(now);
+                    self.hs_next = now + HANDSHAKE_RESEND;
+                    self.phase = BotPhase::Handshaking;
+                    return true;
+                }
+                false
+            }
+            BotPhase::Handshaking => {
+                if self.hs_started.is_some_and(|t| now.saturating_duration_since(t) >= HANDSHAKE_TIMEOUT) {
+                    self.handshake = None;
+                    self.join_outcome = JoinOutcome::TimedOut;
+                    self.phase = BotPhase::Finished;
+                    return true;
+                }
+                if now >= self.hs_next {
+                    self.hs_next = now + HANDSHAKE_RESEND;
+                    if let Some(hs) = &self.handshake {
+                        let _ = self.sock.send_to(&hs.init_packet(), self.server);
+                    }
                     return true;
                 }
                 false

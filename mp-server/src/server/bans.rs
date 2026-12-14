@@ -165,8 +165,12 @@ impl Bans {
     /// The ban that stops a player with one of `keys` or from `ip` (loopback never matches).
     pub fn find(&mut self, keys: &[&str], ip: Option<IpAddr>, now: u64) -> Option<BanEntry> {
         self.prune(now);
-        let ip = ip.filter(|ip| !ip.is_loopback());
-        self.entries.iter().find(|e| (!e.key.is_empty() && keys.contains(&e.key.as_str())) || (ip.is_some() && e.ip == ip)).cloned()
+        // Linux dual-stack sockets show IPv4 players as ::ffff:a.b.c.d: compare the plain form.
+        let ip = ip.map(|ip| ip.to_canonical()).filter(|ip| !ip.is_loopback());
+        self.entries
+            .iter()
+            .find(|e| (!e.key.is_empty() && keys.contains(&e.key.as_str())) || (ip.is_some() && e.ip.map(|i| i.to_canonical()) == ip))
+            .cloned()
     }
 
     /// Adds a ban (a new id unless `e.id` is set and free, as when an unban is undone); a ban
@@ -175,7 +179,7 @@ impl Bans {
         if !e.key.is_empty() {
             self.entries.retain(|o| o.key != e.key);
         }
-        e.ip = e.ip.filter(|ip| !ip.is_loopback());
+        e.ip = e.ip.map(|ip| ip.to_canonical()).filter(|ip| !ip.is_loopback());
         e.reason = crate::config::truncate_utf8(&field(e.reason.trim()), MAX_BAN_REASON);
         if e.id == 0 || self.entries.iter().any(|o| o.id == e.id) {
             e.id = self.next_id;
@@ -262,6 +266,8 @@ mod tests {
         assert_eq!(b.len(), 2, "loopback and broken lines dropped");
         assert_eq!(b.find(&["name:griefer"], None, 5).map(|e| (e.id, e.until)), Some((1, 0)));
         assert_eq!(b.find(&["name:x"], Some("8.8.4.4".parse().unwrap()), 5).map(|e| e.id), Some(2));
+        // A Linux server sees the same player as ::ffff:8.8.4.4.
+        assert_eq!(b.find(&["name:x"], Some("::ffff:8.8.4.4".parse().unwrap()), 5).map(|e| e.id), Some(2));
         assert!(std::fs::read_to_string(&f).unwrap().contains("1\tname:griefer\tGriefer\t-\t0\t"), "written back as v2");
         let again = Bans::load(Some(f));
         assert_eq!(again.entries(), b.entries());
@@ -278,6 +284,7 @@ mod tests {
         assert_eq!(b.by_id(1).unwrap().reason, "spam here");
         let lo: IpAddr = "127.0.0.1".parse().unwrap();
         assert!(b.find(&["name:someone"], Some(lo), 999).is_none(), "loopback is never banned");
+        assert!(b.find(&["name:someone"], Some("::ffff:127.0.0.1".parse().unwrap()), 999).is_none(), "nor mapped loopback");
         assert_eq!(b.find(&["name:bob", "fluxer:1"], None, 999).map(|e| e.id), Some(1));
         assert_eq!(b.find(&[], Some("8.8.4.4".parse().unwrap()), 999).map(|e| e.id), Some(2));
         let mut back = Bans::load(Some(f.clone()));

@@ -562,8 +562,10 @@ pub struct ServerEndpoint {
 
 /// Rate limits apply per IP, except on loopback, where each address is its own peer (the
 /// WebSocket bridge gives every tunnel player a loopback address of their own).
+/// IPv4 peers on a dual-stack socket (Linux) arrive as `::ffff:a.b.c.d`: compare them as IPv4.
 fn rate_key(addr: SocketAddr) -> SocketAddr {
-    if addr.ip().is_loopback() { addr } else { SocketAddr::new(addr.ip(), 0) }
+    let ip = addr.ip().to_canonical();
+    if ip.is_loopback() { SocketAddr::new(ip, addr.port()) } else { SocketAddr::new(ip, 0) }
 }
 
 fn addr_bytes(addr: SocketAddr) -> Vec<u8> {
@@ -593,11 +595,12 @@ impl ServerEndpoint {
     /// Lifts the per-address limits for one IP (each of its ports counts on its own, as on
     /// loopback), for a load test run from one PC. The server-wide limits stay.
     pub fn set_load_test_ip(&mut self, ip: Option<IpAddr>) {
-        self.test_ip = ip;
+        self.test_ip = ip.map(|ip| ip.to_canonical());
     }
 
     fn rate_key(&self, addr: SocketAddr) -> SocketAddr {
-        if Some(addr.ip()) == self.test_ip { addr } else { rate_key(addr) }
+        let ip = addr.ip().to_canonical();
+        if Some(ip) == self.test_ip { SocketAddr::new(ip, addr.port()) } else { rate_key(addr) }
     }
 
     pub fn public_key(&self) -> [u8; 32] {
