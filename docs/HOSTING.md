@@ -117,11 +117,11 @@ The server uses the system `curl` for https on Linux (`install.sh` installs it).
 2. Double-click `Setup-ViceLink-Server.cmd` and say yes when Windows asks for administrator rights. It asks the server name, the most players, the owner's name and whether to be listed, then:
    - writes `server.ini` with a strong admin password (shown once; an existing `server.ini` is kept),
    - opens the UDP port in Windows Firewall,
-   - writes `run-server.cmd` and the task **Vice Link Server**, which starts the server with Windows (nobody needs to log in) and starts it again after a crash or an update.
+   - writes `run-server.cmd` and the task **Vice Link Server**, which starts the server with Windows (nobody needs to log in) and starts it again after a crash, an update or `restart` (not after `shutdown` or `stop`, see 5.1). Running the setup again also upgrades a `run-server.cmd` from an older setup, which started the server again after every stop.
 
    Listed servers either give their internet address (forward UDP 27460 in the router to this computer) or leave it blank to use the Cloudflare tunnel (no router change, see section 9). `Setup-ViceLink-Server.cmd -DryRun` only shows what it would do. Running it again is safe.
 3. A task has no window, so use `console.cmd` for commands: put one command per line in `C:\ViceLink\server\console.cmd` (for example `echo say hello> C:\ViceLink\server\console.cmd`). Results go to the log in `logs\`.
-4. Stop it: `Stop-ScheduledTask "Vice Link Server"` in PowerShell, or `stop` in `console.cmd` (the task starts it again after 3 seconds; disable the task first to keep it stopped).
+4. Stop it: `shutdown` (with a countdown) or `stop` in `console.cmd`; it stays stopped until Windows starts again or you run `Start-ScheduledTask "Vice Link Server"`. Or `Stop-ScheduledTask "Vice Link Server"` in PowerShell.
 
 ## 5. The console
 
@@ -129,7 +129,7 @@ Every line typed in the console (or written to `console.cmd`) runs as the owner,
 
 | Command | Does |
 | --- | --- |
-| `status`, `players` | Server state, who is online |
+| `status`, `players` | Server state (uptime, players, mods on, a pending restart, the last restart and its reason), who is online |
 | `who` | Who can join right now, and why |
 | `invite` | The line to send a friend |
 | `say <text>`, `announce <text>` | Message to everyone as "Server" |
@@ -140,22 +140,54 @@ Every line typed in the console (or written to `console.cmd`) runs as the owner,
 | `audit [n]`, `undo <id>`, `reports [n]` | What the staff did, undo it, player reports |
 | `password <new>`, `password off` | Change the join password now (saved to `server.ini`; see Private server) |
 | `money <player>`, `inv <player>`, `give`/`take <player> cash\|bank <amount>`, `give`/`take <player> weapon <name>` | Economy |
-| `save` | Write bans and economy to disk now |
+| `save` | Write bans, economy and script data to disk now |
 | `perf` | Load since the last `perf`: CPU, packets and bytes per second in and out, tick times, dropped packets |
-| `backup` | Copy `server.ini`, `bans.txt`, `economy.txt`, `players.txt`, `staff.txt`, `audit.txt`, `reports.txt`, `server.id` and the owner scripts' stores (`scripts/*.kv`) to `backups/<date>_<time>/` (the last 14 are kept) |
-| `update-notice <seconds> <reason>` | Countdown for every player ("Server update in 60 s: <reason>" at 60, 30, 10, 5 to 1 s), then a clean stop |
-| `update-cancel` | Stop the countdown |
-| `stop` | Clean stop |
+| `backup` | Copy `server.ini`, `bans.txt`, `economy.txt`, `players.txt`, `staff.txt`, `audit.txt`, `reports.txt`, `server.id` and the scripts' `.kv` stores to `backups/<date>_<time>/` (the last 14 are kept) |
+| `restart [seconds] [reason]` | Countdown for every player ("Server restarting in 60 s: <reason>"), then save, backup and start again (see 5.1). Default 60 s, at most 3600 |
+| `shutdown [seconds] [reason]` | The same, then the server stays stopped |
+| `cancel` | Stop a restart, shutdown or update countdown |
+| `mods`, `mods on <name>`, `mods off <name>` | Owner scripts and listed mods, on or off (see 5.2) |
+| `update-notice <seconds> <reason>` | Countdown for every player ("Server update in 60 s: <reason>" at 60, 30, 10, 5 to 1 s), then a clean restart |
+| `update-cancel` | Stop the update countdown |
+| `stop` | Clean stop at once, no countdown |
 
 `<player>` is a name, a player number (`17` or `No.17`, shown in `/players`) or `#` and the session id.
 
 Staff in game use the same commands with `/` in front (`/ban 17 7d spam`), as far as their role allows. `/help` shows each player only what they may do.
 
+### 5.1 Restart and shut down
+
+`restart`, `shutdown`, `cancel` and `mods` need the `server_control` permission: owners have it, an Admin only if an owner gives it (`staff perms <player> +server_control`). Every use is in `audit.txt`.
+
+1. Every player sees the countdown (banner and chat). If nobody is on the server it ends at once.
+2. At the end the server saves everything and makes a backup. **If saving or the backup fails, the restart is cancelled**, everyone is told why, and the server keeps running.
+3. Then it stops cleanly. A restart exits with code **75**, a shutdown (and `stop`) with **0**.
+
+| Runs under | `restart` (exit 75) | `shutdown` (exit 0) |
+| --- | --- | --- |
+| Docker (`deploy/docker-compose.yml`, `restart: unless-stopped`) | Started again | **Refused**: Docker starts it again after any exit. Stop it on the host: `docker compose stop` |
+| systemd (`deploy/vicelink-server.service`: `Restart=on-failure`, `RestartForceExitStatus=75`) | Started again (with a new binary if you copied one in) | Stays stopped (`systemctl start vicelink-server` brings it back) |
+| Windows `run-server.cmd` (written by `Setup-ViceLink-Server`) | Started again | Stays stopped |
+| Nothing (started by hand) | Prints "Restart requested: start the server again" and exits | Exits |
+
+A crash (any other exit code) is started again by all three. The compose file, the unit and `run-server.cmd` set `VICELINK_SUPERVISOR`, which `status` shows; a server started some other way says nothing restarts it. A unit or `run-server.cmd` from before this version started the server again after every exit, so `shutdown` came back after 3 s: run `install.sh` or `Setup-ViceLink-Server.cmd` again (or copy the new unit) to upgrade it. A crash loop is bounded: systemd gives up after 5 failed starts in 2 minutes, `run-server.cmd` after 5 crashes in a row, and both stop at once on wrong settings (exit 2).
+
+In the game (when you host from the Vice Link menu) `restart` stops your server and hosts again with the same settings, and you join it again; `shutdown` ends hosting. With a tunnel the link changes after a restart: send friends the new one.
+
+### 5.2 Mods on and off
+
+`mods` lists the owner scripts (the `.wasm` files in the `scripts` folder; on = listed in `scripts =`) and the listed mods (`mod = name | version | page | sha256` lines), each on or off with its SHA-256.
+
+- `mods on <name>` / `mods off <name>` change `server.ini` (comments and every other line are kept, and the file is replaced in one step so it is never half written) and are written to `audit.txt`.
+- **Scripts** start or stop at once: no restart needed. A script that can't start is refused with the reason, and `server.ini` is not changed.
+- **Listed mods** are what players download, so the server list shows the change only after a restart (`restart 60 New mods`). Off means the line is kept but commented out (`; mod = ...`); `on` puts it back after checking it.
+- A name that is not a script or a listed mod is refused.
+
 ### Staff, bans and reports
 
 - **Roles:** Owner > Admin > Moderator > Helper.
-  - Owner: everything. Admin: everything except changing the staff. Moderator: kick, ban (up to 30 days), unban, tp, bring, spectate, invisible, inventory, announce, logs. Helper: kick, tp, spectate, logs.
-  - Change one member: `staff perms <player> +ban_perm -kick`. Permissions: `kick ban ban_perm unban tp bring invisible noclip spectate economy see_inventory announce rules staff logs update`.
+  - Owner: everything. Admin: everything except changing the staff and server control (restart, shutdown, mods). Moderator: kick, ban (up to 30 days), unban, tp, bring, spectate, invisible, inventory, announce, logs. Helper: kick, tp, spectate, logs.
+  - Change one member: `staff perms <player> +ban_perm -kick`. Permissions: `kick ban ban_perm unban tp bring invisible noclip spectate economy see_inventory announce rules staff logs update server_control`.
   - Nobody acts on someone of the same or a higher rank. Only the console acts on an owner.
 - **Owners** are set in `server.ini`: `owners = fluxer:123, fluxer:456`. A signed-in player sees their id with `/whoami`. Other staff: `staff add <player> admin|moderator|helper` (kept in `staff.txt`).
 - Staff are known by their Vice Link account. A server with no account checks knows them by name only: a name alone gives nothing, the saved role counts only after `/login` with the admin password, and anyone who has that password can reach Admin under another name. For real ranks keep account checks on.
@@ -174,7 +206,7 @@ Only players who know the password get in:
 
 5 wrong passwords in 10 minutes from one address or one name wait 15 minutes (the player is told how long). This is not a ban and is forgotten at restart. Wrong `/login` passwords are limited the same way.
 
-A clean stop (`stop`, the end of a countdown, Ctrl+C, `docker stop`, `systemctl stop`) saves, tells the players, removes the server from the public list and exits with code 0.
+A clean stop (`stop`, the end of a countdown, Ctrl+C, `docker stop`, `systemctl stop`) saves, tells the players and removes the server from the public list. It exits with code 0, or 75 after `restart` or an update countdown (see 5.1).
 
 ## 6. Updating
 

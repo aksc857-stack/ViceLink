@@ -41,6 +41,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Backups kept by `backup` and before a planned restart or shutdown.
+pub const BACKUPS_KEPT: usize = 14;
+
 /// Backup folder names are `YYYY-MM-DD_HHMM` (UTC), so name order is time order.
 fn is_backup_name(name: &str) -> bool {
     let b = name.as_bytes();

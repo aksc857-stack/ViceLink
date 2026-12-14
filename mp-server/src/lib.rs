@@ -35,7 +35,7 @@ pub mod ws;
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -53,7 +53,7 @@ pub mod winhttp;
 pub use logging::{LogCallback, LogLevel, Logger};
 pub use perf::PerfReport;
 pub use registry::{EntityRegistry, LeaveTransferOutcome, TrackedEntity};
-pub use server::{Client, Datagram, Server, ServerInfo};
+pub use server::{Client, Datagram, EXIT_RESTART, ExitKind, Server, ServerInfo, StopKind};
 pub use session_events::{
     MAX_LINE_KEYS, MAX_SPAWN_POINTS, MORE_KEYS_PER_LINE, hex_list, parse_hex_list, RosterAssembler, RosterEntry, SessionEvent, decode_session_event, encode_emote, encode_info,
     encode_nearby, encode_player_joined, encode_player_left, encode_roster_events, encode_duel_draw, encode_duel_end, encode_duel_invite, encode_duel_score, encode_duel_start, encode_spawn_points, encode_teleport, encode_teleport_ask, encode_update_notice, encode_whisper,
@@ -209,8 +209,8 @@ pub struct ServerHandle {
     upnp: UpnpState,
     info_snapshot: Arc<Mutex<ServerInfo>>,
     roster_snapshot: Arc<Mutex<Vec<RosterEntry>>>,
-    /// Set when an update countdown ran out: the host should shut down.
-    exit_requested: Arc<AtomicBool>,
+    /// Set when a countdown ran out: 1 = restart, 2 = shutdown ([`ExitKind`]).
+    exit_requested: Arc<AtomicU8>,
     thread: Option<JoinHandle<io::Result<()>>>,
 }
 
@@ -256,7 +256,7 @@ pub fn start(mut cfg: Config) -> io::Result<ServerHandle> {
     };
     let info_snapshot = Arc::new(Mutex::new(initial_info));
     let roster_snapshot = Arc::new(Mutex::new(Vec::new()));
-    let exit_requested = Arc::new(AtomicBool::new(false));
+    let exit_requested = Arc::new(AtomicU8::new(0));
 
     let thread = {
         let stop = stop.clone();
@@ -399,9 +399,19 @@ impl ServerHandle {
         rx.recv_timeout(Duration::from_secs(5)).ok()
     }
 
-    /// `true` after an `update-notice` countdown reached 0: shut down like `stop`.
+    /// `true` after an update, restart or shutdown countdown reached 0 (the data is saved and
+    /// backed up): stop the server like `stop`.
     pub fn exit_requested(&self) -> bool {
-        self.exit_requested.load(Ordering::Relaxed)
+        self.exit_kind().is_some()
+    }
+
+    /// How to end after a countdown: start again (`Restart`) or stay stopped (`Shutdown`).
+    pub fn exit_kind(&self) -> Option<ExitKind> {
+        match self.exit_requested.load(Ordering::Relaxed) {
+            1 => Some(ExitKind::Restart),
+            2 => Some(ExitKind::Shutdown),
+            _ => None,
+        }
     }
 
     /// Returns `true` while the server loop thread is alive.
@@ -443,7 +453,7 @@ fn serve(
     upnp: UpnpState,
     info_snapshot: Arc<Mutex<ServerInfo>>,
     roster_snapshot: Arc<Mutex<Vec<RosterEntry>>>,
-    exit_requested: Arc<AtomicBool>,
+    exit_requested: Arc<AtomicU8>,
     ws_port_out: Option<Sender<Option<u16>>>,
     key: ServerKey,
 ) -> io::Result<()> {
@@ -705,9 +715,12 @@ fn serve(
             server.set_transport_meta(port, ws_port_val, tunnel.url());
             secure.expire(now);
             let out = timer.time(&logger, "srv.tick", 0, || server.tick(now));
-            if server.take_shutdown_request() {
-                exit_requested.store(true, Ordering::Relaxed);
-                stop_reason = "the server asked to stop (update notice)";
+            if let Some(kind) = server.take_exit_request() {
+                exit_requested.store(if kind == ExitKind::Restart { 1 } else { 2 }, Ordering::Relaxed);
+                stop_reason = match kind {
+                    ExitKind::Restart => "the server asked to restart (restart or update countdown)",
+                    ExitKind::Shutdown => "the server asked to shut down (shutdown countdown)",
+                };
             }
             sync_snapshots(&server);
             emit(&mut perf, &mut secure, out);

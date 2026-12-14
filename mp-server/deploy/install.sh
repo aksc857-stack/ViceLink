@@ -206,6 +206,9 @@ cat > "$UNIT.tmp" <<EOF
 Description=Vice Link dedicated server
 Wants=network-online.target
 After=network-online.target
+# A server that keeps failing to start (port taken, ...) is given up after 5 tries in 2 minutes.
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -213,12 +216,19 @@ User=$SVC_USER
 Group=$SVC_USER
 WorkingDirectory=$DATA
 EnvironmentFile=-$ENV_FILE
+# Tells the server that systemd starts it again after \`restart\` (shown by \`status\`).
+Environment=VICELINK_SUPERVISOR=systemd
 ExecStart=$BIN --config $INI --no-tunnel --no-upnp
 # SIGTERM saves, tells players, leaves the server list and exits 0.
 KillSignal=SIGTERM
 TimeoutStopSec=30
-# Comes back after crashes, and after an update countdown ends (exit 0) with the new program.
-Restart=always
+# Exit 75 = restart (\`restart\`, the end of an update countdown): started again, with the new
+# program after an update. Exit 0 = \`shutdown\` or \`stop\`: stays stopped. A crash: started again.
+Restart=on-failure
+RestartForceExitStatus=75
+SuccessExitStatus=75
+# Exit 2 = the settings are wrong: starting again would fail the same way.
+RestartPreventExitStatus=2
 RestartSec=3
 StandardInput=null
 

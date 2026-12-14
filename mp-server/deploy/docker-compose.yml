@@ -19,6 +19,9 @@ services:
       dockerfile: mp-server/deploy/Dockerfile
     image: vicelink-mp-server:${IMAGE_TAG:-current}
     container_name: vicelink-mp
+    # Started again after any exit (also after a host reboot), until `docker compose stop`.
+    # So `restart` in the console or game works here, and `shutdown` is refused: stop it with
+    # `docker compose stop` on the host.
     restart: unless-stopped
     init: true
     stdin_open: true
@@ -29,6 +32,7 @@ services:
     # applies as written. The server listens on GAME_PORT.
     network_mode: host
     environment:
+      VICELINK_SUPERVISOR: Docker
       MP_NAME: ${SERVER_NAME:-Vice Link 24/7}
       MP_MAX_PLAYERS: ${MAX_PLAYERS:-16}
       MP_PUBLIC: ${LISTED:-true}

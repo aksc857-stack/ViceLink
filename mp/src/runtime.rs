@@ -823,6 +823,20 @@ fn run_ui_input_loop(
             step_fx
         };
 
+        // Our in-process server's restart / shutdown countdown ran out: host again with the same
+        // settings (StartHosting stops the old one first), or stop hosting. Once: either action
+        // drops the old server, and a failed start shows its reason on the Host page.
+        if fx.session_action.is_none()
+            && let Some(kind) = host_mgr.exit_request()
+        {
+            if kind == vicelink_mp_server::ExitKind::Restart {
+                logger.important("[server] restart: hosting again with the same settings");
+                fx.session_action = Some(MenuSessionAction::StartHosting);
+            } else {
+                logger.important("[server] shutdown: hosting stopped");
+                fx.session_action = Some(MenuSessionAction::StopHosting);
+            }
+        }
         if fx.session_action.is_none()
             && let Some(addr) = ctrl.take_rejoin(host_mgr.is_hosting())
         {
