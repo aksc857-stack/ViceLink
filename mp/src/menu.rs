@@ -481,19 +481,15 @@ impl MpMenuController {
         const LEFT_DOWN: u32 = 0x0001;
         const RIGHT_DOWN: u32 = 0x0004;
         if !self.ui.menu.is_open() || self.moving.is_some() {
-            self.ui.set_pointer(None);
+            vicelink_mp_ui::pointer_hide();
             return MenuSideEffects::default();
         }
         let (hits, (mut vw, mut vh)) = vicelink_mp_ui::last_hits();
         if vw == 0 || vh == 0 {
             (vw, vh) = vicelink_mp_ui::last_viewport_size();
         }
-        let (vw, vh) = (vw.max(1) as i32, vh.max(1) as i32);
-        // About one pixel per count at 1080p, more on bigger screens.
-        let k = vh as f32 / 1080.0;
-        let at = self.ui.pointer.unwrap_or([vw / 2, vh / 2]);
-        let at = [(at[0] + (dx as f32 * k).round() as i32).clamp(0, vw - 1), (at[1] + (dy as f32 * k).round() as i32).clamp(0, vh - 1)];
-        self.ui.set_pointer(Some(at));
+        // The Present path moves the pointer each frame too; `moved` covers both.
+        let (at, moved) = vicelink_mp_ui::pointer_step(dx, dy, vw, vh);
         let under = vicelink_mp_ui::hit_at(&hits, [at[0] as f32, at[1] as f32]);
         let typing = self.ui.is_typing_text();
         let point_at = |ui: &mut vicelink_mp_ui::UiState, t: HitTarget| match t {
@@ -513,7 +509,7 @@ impl MpMenuController {
             }),
             HitTarget::News => {}
         };
-        if (dx, dy) != (0, 0)
+        if moved
             && !typing
             && let Some(t) = under
         {

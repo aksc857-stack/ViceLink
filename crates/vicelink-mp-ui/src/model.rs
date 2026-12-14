@@ -1706,8 +1706,6 @@ pub struct UiState {
     pub hud: Hud,
     pub hud_visible: bool,
     pub menu: Menu,
-    /// The mouse pointer while the menu is open, in viewport pixels (0.20.0).
-    pub pointer: Option<[i32; 2]>,
     generation: u64,
 }
 
@@ -1723,7 +1721,6 @@ impl UiState {
             hud: Hud::default(),
             hud_visible: true,
             menu: Menu::mp_default(false),
-            pointer: None,
             generation: 1,
         }
     }
@@ -1776,17 +1773,6 @@ impl UiState {
     /// Clears HUD text (e.g. on disconnect).
     pub fn clear_hud(&mut self) -> bool {
         self.set_hud(Hud::default())
-    }
-
-    /// Moves or hides the menu pointer, bumping generation on change.
-    pub fn set_pointer(&mut self, at: Option<[i32; 2]>) -> bool {
-        if self.pointer != at {
-            self.pointer = at;
-            self.mark_dirty();
-            true
-        } else {
-            false
-        }
     }
 
     /// Updates menu on-screen placement, bumping generation on change.
