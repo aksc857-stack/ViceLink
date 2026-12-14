@@ -226,9 +226,22 @@ pub enum TeleportMode {
     On,
 }
 
+/// The in-game host's secret (0.20.0): the client that sends it in its encrypted HELLO is the
+/// host (owner). Only ever in memory: never in server.ini, the list or a log.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct HostKey(pub [u8; 32]);
+
+impl std::fmt::Debug for HostKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostKey(..)")
+    }
+}
+
 /// Full configuration for starting a GotTwoApples MP v3 server (in-process or standalone).
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// In-game host only: recognises the host by key instead of by name ([`HostKey`]).
+    pub host_key: Option<HostKey>,
     /// Public server display name (clamped to [`MAX_SERVER_NAME_BYTES`]).
     pub name: String,
     /// Optional configured host display name. When `None`, the first connected player's name is used.
@@ -357,6 +370,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            host_key: None,
             name: "Vice Link Server".to_owned(),
             host_name: None,
             port: DEFAULT_PORT,

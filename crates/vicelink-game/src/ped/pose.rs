@@ -42,8 +42,9 @@ pub const MAX_PART0_BONES: usize = 1024;
 
 /// Maximum number of sparse `part0` bones selected for networked same-model `PlayerPoseMsg`
 /// transmission. Chosen so even a full keyframe on a worst-case 1024-bone skeleton (128 B
-/// bitmask) fits inside `MAX_PACKET_SIZE = 1200 B`: `53 + 3 + 128 + 168 * 6 = 1192 B <= 1200 B`.
-pub const MAX_NETWORK_PART0_BONES: usize = 168;
+/// bitmask) fits inside `MAX_PACKET_SIZE = 1175 B`: `53 + 3 + 128 + 165 * 6 = 1174 B <= 1175 B`.
+// 0.20.0 transport encryption: 168 -> 165 so a sealed keyframe (+25 B) still fits 1200 B.
+pub const MAX_NETWORK_PART0_BONES: usize = 165;
 
 /// Canonical palette index of `SKEL_Head`.
 pub const PALETTE_IDX_HEAD: usize = 11;

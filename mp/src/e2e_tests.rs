@@ -475,10 +475,21 @@ fn connection_timeout_and_server_shutdown_produce_clear_disconnect_reasons() {
     };
     let mut silent_client = HeadlessClient::connect(&fake_addr, "Ghost", lost_cfg, false, None);
 
-    // Reply with a valid Welcome once, then stop sending anything forever.
-    let mut buf = [0u8; vicelink_mp_proto::MAX_PACKET_SIZE];
-    let (n, peer) = fake_srv.recv_from(&mut buf).expect("recv Hello");
-    let pkt = vicelink_mp_proto::Packet::decode(&buf[..n]).expect("decode Hello");
+    // Do the secure handshake, reply with a valid Welcome once, then stop sending anything forever.
+    use vicelink_mp_proto::secure::{ServerEndpoint, ServerInbound, ServerKey};
+    let mut secure = ServerEndpoint::new(ServerKey::generate().unwrap(), Instant::now()).unwrap();
+    let mut buf = [0u8; vicelink_mp_proto::MAX_DATAGRAM_SIZE];
+    let (plain, peer) = loop {
+        let (n, peer) = fake_srv.recv_from(&mut buf).expect("recv Hello");
+        match secure.on_datagram(peer, &buf[..n], Instant::now()) {
+            ServerInbound::Deliver(plain) => break (plain, peer),
+            ServerInbound::Reply { bytes, .. } => {
+                fake_srv.send_to(&bytes, peer).unwrap();
+            }
+            ServerInbound::Drop(_) => {}
+        }
+    };
+    let pkt = vicelink_mp_proto::Packet::decode(&plain).expect("decode Hello");
     let vicelink_mp_proto::Payload::Hello(h) = pkt.payload else {
         panic!("expected Hello, got {:?}", pkt.payload);
     };
@@ -503,7 +514,7 @@ fn connection_timeout_and_server_shutdown_produce_clear_disconnect_reasons() {
     )
     .encode()
     .unwrap();
-    fake_srv.send_to(&welcome, peer).unwrap();
+    fake_srv.send_to(&secure.seal_for(peer, &welcome).unwrap(), peer).unwrap();
 
     let mut saw_connected = false;
     let lost_deadline = Instant::now() + Duration::from_secs(2);

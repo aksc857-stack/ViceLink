@@ -32,9 +32,10 @@ use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use vicelink_mp_proto::secure::{ClientHandshake, ClientStep, Session};
 use vicelink_mp_proto::{
     BoneRotation, Bye, ByeReason, ClothingPartPose, DriverInputs, EventPayload, Hello,
-    MAX_PACKET_SIZE, MP_VERSION, POSE_KEYFRAME_INTERVAL, Packet, PacketType, Payload,
+    MAX_DATAGRAM_SIZE, MP_VERSION, POSE_KEYFRAME_INTERVAL, Packet, PacketType, Payload,
     PedLooksItem, PedLooksState, Ping, PlayerDiscreteState, PlayerPoseMsg, PlayerState,
     PlayerStateMsg, Pong, RefuseReason, ReliableChannel, RootPoseData, VehicleClass,
     VehicleControls, VehicleLooksPart, VehicleLooksState, VehicleRadio, VehicleState, caps,
@@ -663,6 +664,8 @@ struct Bot {
     name: String,
     sock: UdpSocket,
     server: SocketAddr,
+    /// Protocol v5 secure session (handshake when the bot starts).
+    session: Option<Session>,
     nonce: u32,
     phase: BotPhase,
     join_outcome: JoinOutcome,
@@ -711,6 +714,36 @@ struct Bot {
     report: BotReport,
 }
 
+/// The protocol v5 secure handshake (blocking); waits and starts over when the server is busy.
+fn secure_handshake(sock: &UdpSocket, server: SocketAddr) -> Session {
+    sock.set_nonblocking(false).expect("set bot UDP blocking");
+    sock.set_read_timeout(Some(Duration::from_millis(250))).expect("set bot UDP timeout");
+    let mut buf = [0u8; MAX_DATAGRAM_SIZE + 1];
+    for _ in 0..40 {
+        let mut hs = ClientHandshake::new().expect("randomness");
+        let _ = sock.send_to(&hs.init_packet(), server);
+        for _ in 0..8 {
+            let Ok((n, _)) = sock.recv_from(&mut buf) else {
+                let _ = sock.send_to(&hs.init_packet(), server);
+                continue;
+            };
+            match hs.on_datagram(&buf[..n]) {
+                ClientStep::Resend => {
+                    let _ = sock.send_to(&hs.init_packet(), server);
+                }
+                ClientStep::Done { session, .. } => {
+                    sock.set_nonblocking(true).expect("set bot UDP nonblocking");
+                    return session;
+                }
+                ClientStep::Refused(_) => break,
+                ClientStep::Nothing => {}
+            }
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    panic!("bot could not finish the secure handshake");
+}
+
 fn tier_idx(tier: PoseRelayTier) -> usize {
     match tier {
         PoseRelayTier::Close => 0,
@@ -751,6 +784,7 @@ impl Bot {
             name: format!("Bot-{idx:03}"),
             sock,
             server,
+            session: None,
             nonce: ((idx as u32 + 1).wrapping_mul(0x9E37_79B9) ^ 0xA5A5_1234).max(1),
             phase: BotPhase::WaitingStart,
             join_outcome: JoinOutcome::Pending,
@@ -836,6 +870,11 @@ impl Bot {
         in_steady: bool,
         live: &LiveCounters,
     ) -> bool {
+        let Some(Ok(bytes)) = self.session.as_mut().map(|s| s.seal(bytes)) else {
+            self.report.send_errors += 1;
+            return false;
+        };
+        let bytes = &bytes[..];
         match self.sock.send_to(bytes, self.server) {
             Ok(_) => {
                 live.tx_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
@@ -974,7 +1013,7 @@ impl Bot {
         let mut did_work = false;
         for _ in 0..256 {
             let n = match self.sock.recv_from(buf) {
-                Ok((n, src)) if src == self.server && n <= MAX_PACKET_SIZE => n,
+                Ok((n, src)) if src == self.server && n <= MAX_DATAGRAM_SIZE => n,
                 Ok(_) => continue,
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == ErrorKind::ConnectionReset => continue,
@@ -986,9 +1025,9 @@ impl Bot {
             live.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
             live.rx_pkts.fetch_add(1, Ordering::Relaxed);
 
-            let pkt = match Packet::decode(&buf[..n]) {
-                Ok(p) => p,
-                Err(_) => {
+            let pkt = match self.session.as_mut().and_then(|s| s.open(&buf[..n]).ok()).and_then(|plain| Packet::decode(&plain).ok()) {
+                Some(p) => p,
+                None => {
                     self.report.decode_errors += 1;
                     continue;
                 }
@@ -1330,6 +1369,7 @@ impl Bot {
         match self.phase {
             BotPhase::WaitingStart => {
                 if now >= self.start_at {
+                    self.session = Some(secure_handshake(&self.sock, self.server));
                     self.phase = BotPhase::Connecting;
                     self.connect_started = Some(now);
                     self.next_hello_at = now;
@@ -1353,6 +1393,7 @@ impl Bot {
                         player_name: self.name.clone(),
                         caps: caps::ALL_V3,
                         password: String::new(),
+                        host_key: None,
                     });
                     self.send_packet(hello, epoch, now, false, live);
                     return true;
@@ -1833,7 +1874,7 @@ fn main() {
                         Bot::new(idx, server, start_at)
                     })
                     .collect();
-                let mut buf = [0u8; MAX_PACKET_SIZE + 1];
+                let mut buf = [0u8; MAX_DATAGRAM_SIZE + 1];
 
                 while !stop.load(Ordering::Relaxed) && Instant::now() < end_at {
                     let mut did_work = false;

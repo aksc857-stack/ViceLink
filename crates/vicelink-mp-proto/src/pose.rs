@@ -7,7 +7,7 @@
 //! while also supporting the canonical 51-bone `POSE_PALETTE_V1` cross-model fallback via
 //! [`POSE_BONE_SET_PALETTE_V1`] and [`pose_flag::CROSS_MODEL_PALETTE`].
 //!
-//! # Wire Layout (`<= MAX_PACKET_SIZE = 1200` bytes)
+//! # Wire Layout (`<= MAX_PACKET_SIZE = 1175` bytes, sealed `<= 1200`)
 //!
 //! | Offset | Size | Field |
 //! | --- | --- | --- |
@@ -45,8 +45,9 @@ pub const DEFAULT_BONE_DELTA_THRESHOLD_DEG: f32 = 0.5;
 pub const MAX_POSE_BONE_INDEX: u16 = 1024;
 
 /// Maximum number of 48-bit quantized `part0` bone rotations that can fit inside a single
-/// [`MAX_PACKET_SIZE`] (1200 B) datagram using bitmask encoding (`53 + 3 + 24 + 186 * 6 = 1196 B`).
-pub const MAX_BONES_PER_PACKET: usize = 186;
+/// [`MAX_PACKET_SIZE`] (1175 B, sealed 1200 B) packet using bitmask encoding
+/// (`53 + 3 + 24 + 182 * 6 = 1172 B`).
+pub const MAX_BONES_PER_PACKET: usize = 182;
 
 /// Maximum number of optional MetaPed clothing sub-skeleton parts carried in one datagram.
 pub const MAX_CLOTHING_PARTS: usize = 16;

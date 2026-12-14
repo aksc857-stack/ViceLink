@@ -457,7 +457,7 @@ mod tests {
     }
 
     fn hello(nonce: u32, name: &str, caps: u32) -> Vec<u8> {
-        let h = Hello { nonce, mp_version: MP_VERSION.into(), player_name: name.into(), caps, password: String::new() };
+        let h = Hello { nonce, mp_version: MP_VERSION.into(), player_name: name.into(), caps, password: String::new(), host_key: None };
         Packet::new(1, 0, 0, 10, Payload::Hello(h)).encode().unwrap()
     }
 

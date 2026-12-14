@@ -8,6 +8,9 @@
 //! - [`Server`] (`server.rs`) is the pure protocol v3 state machine with immediate relay of
 //!   `PlayerState` and `VehicleState`, per-client `ReliableChannel`, RTT/roster broadcasts,
 //!   unconnected `INFO` queries, and the [`EntityRegistry`] seam.
+//! - Every datagram passes the secure layer ([`vicelink_mp_proto::secure::ServerEndpoint`],
+//!   protocol v5) on its way in and out of the session loop: the [`Server`] only ever sees plain
+//!   packets from players who did the handshake, and everything it sends them is sealed.
 //! - [`start`] spawns the dedicated UDP reader threads, optional loopback RFC 6455 WebSocket
 //!   bridge ([`ws::WsHub`]), optional `cloudflared` tunnel supervisor ([`tunnel::TunnelRunner`]),
 //!   optional UPnP port mapper ([`upnp::PortMapper`]), and the non-blocking session loop,
@@ -23,6 +26,7 @@ pub mod release;
 pub mod scripts;
 pub mod report;
 pub mod server;
+pub mod server_key;
 pub mod session_events;
 pub mod tunnel;
 pub mod upnp;
@@ -36,10 +40,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use vicelink_mp_proto::MAX_PACKET_SIZE;
+use vicelink_mp_proto::MAX_DATAGRAM_SIZE;
+use vicelink_mp_proto::outbox::stream_key;
+use vicelink_mp_proto::secure::{ServerEndpoint, ServerInbound, ServerKey, fingerprint};
 
 pub use config::{
-    Config, TeleportMode, DEFAULT_MAX_PLAYERS, DEFAULT_PORT, DEFAULT_TIMEOUT_SECS, DistanceCuller, PoseRelayTier,
+    Config, HostKey, TeleportMode, DEFAULT_MAX_PLAYERS, DEFAULT_PORT, DEFAULT_TIMEOUT_SECS, DistanceCuller, PoseRelayTier,
     PoseRelayTiers, RelayFilter, RelayFilterSlot,
 };
 pub mod winhttp;
@@ -105,7 +111,7 @@ impl Sockets {
         Ok((Self { v4, v6 }, p))
     }
 
-    fn send(&self, (addr, bytes): &Datagram) {
+    fn send(&self, addr: SocketAddr, bytes: &[u8]) {
         let sock = match addr {
             SocketAddr::V4(_) => self.v4.as_ref().or(self.v6.as_ref()),
             SocketAddr::V6(_) => self.v6.as_ref(),
@@ -135,8 +141,8 @@ impl UdpSenders {
             let socks = Arc::clone(socks);
             senders.threads.push(std::thread::Builder::new().name("g2a-mp-udp-tx".into()).spawn(move || {
                 for batch in rx {
-                    for d in &batch {
-                        socks.send(d);
+                    for (addr, bytes) in &batch {
+                        socks.send(*addr, bytes);
                     }
                 }
             })?);
@@ -214,6 +220,7 @@ pub struct ServerHandle {
 pub fn start(mut cfg: Config) -> io::Result<ServerHandle> {
     cfg.check_start().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     cfg.cap_coop_players();
+    let key = load_server_key(&cfg)?;
     let (socks, port) = Sockets::bind(cfg.port)?;
     let (v4, v6) = (socks.v4.is_some(), socks.v6.is_some());
     let (ctrl_tx, ctrl_rx) = mpsc::channel::<Control>();
@@ -272,6 +279,7 @@ pub fn start(mut cfg: Config) -> io::Result<ServerHandle> {
                     roster_snapshot,
                     exit_requested,
                     Some(ws_tx),
+                    key,
                 )
             })?
     };
@@ -436,8 +444,10 @@ fn serve(
     roster_snapshot: Arc<Mutex<Vec<RosterEntry>>>,
     exit_requested: Arc<AtomicBool>,
     ws_port_out: Option<Sender<Option<u16>>>,
+    key: ServerKey,
 ) -> io::Result<()> {
     let logger = cfg.logger.clone();
+    let mut secure = ServerEndpoint::new(key, Instant::now()).map_err(io::Error::other)?;
     logger.info(format!(
         "Vice Link v{} server \"{}\" listening on UDP port {port} (max {} players).",
         vicelink_mp_proto::PROTO_VERSION,
@@ -508,29 +518,59 @@ fn serve(
         (None, None)
     };
 
-    let send_datagram = |d: &Datagram, socks: &Sockets, ws_hub: Option<&ws::WsHub>| {
+    // `key` is the latest-wins stream of a state packet, taken from the plain bytes (the sealed
+    // bytes hide it).
+    let send_wire = |addr: SocketAddr, key: Option<u64>, bytes: &[u8], socks: &Sockets, ws_hub: Option<&ws::WsHub>| {
         if let Some(ws) = ws_hub
-            && ws.send(d.0, &d.1)
+            && ws.send(addr, key, bytes)
         {
             return;
         }
-        if !ws::WsHub::is_ws_addr(d.0) {
-            socks.send(d);
+        if !ws::WsHub::is_ws_addr(addr) {
+            socks.send(addr, bytes);
+        }
+    };
+    // Everything the session loop sends is sealed for its player (or refused, see `seal_for`).
+    let send_datagram = |d: &Datagram, secure: &mut ServerEndpoint, socks: &Sockets, ws_hub: Option<&ws::WsHub>| {
+        match secure.seal_for(d.0, &d.1) {
+            Ok(wire) => send_wire(d.0, stream_key(&d.1), &wire, socks, ws_hub),
+            Err(e) => logger.debug(format!("Not sent to {}: {e}", d.0)),
+        }
+    };
+    // One datagram in: the secure layer opens it for the session loop or answers it itself.
+    let on_wire = |src: SocketAddr, bytes: &[u8], now: Instant, server: &mut Server, secure: &mut ServerEndpoint| -> Vec<Datagram> {
+        match secure.on_datagram(src, bytes, now) {
+            ServerInbound::Deliver(plain) => server.on_datagram(src, &plain, now),
+            ServerInbound::Reply { bytes, note } => {
+                if let Some(n) = note {
+                    logger.info(n);
+                }
+                send_wire(src, None, &bytes, &socks, ws_hub.as_ref());
+                Vec::new()
+            }
+            ServerInbound::Drop(why) => {
+                logger.debug(format!("Ignored a datagram from {src}: {why}"));
+                Vec::new()
+            }
         }
     };
     let senders = UdpSenders::start(&socks)?;
     let mut perf = perf::PerfWindow::new(Instant::now());
-    // Sends a batch (WebSocket peers here, UDP through the sender threads), counted for `perf`.
-    let emit = |perf: &mut perf::PerfWindow, out: Vec<Datagram>| {
+    // Seals a batch for each player here (the keys live on this thread), then sends it: WebSocket
+    // peers here, UDP through the sender threads. Counted for `perf`.
+    let emit = |perf: &mut perf::PerfWindow, secure: &mut ServerEndpoint, out: Vec<Datagram>| {
         let started = Instant::now();
         perf.pkts_out += out.len() as u64;
         let mut udp = Vec::with_capacity(out.len());
         for d in out {
             perf.bytes_out += d.1.len() as u64;
             if ws::WsHub::is_ws_addr(d.0) {
-                send_datagram(&d, &socks, ws_hub.as_ref());
-            } else {
-                udp.push(d);
+                send_datagram(&d, secure, &socks, ws_hub.as_ref());
+                continue;
+            }
+            match secure.seal_for(d.0, &d.1) {
+                Ok(wire) => udp.push((d.0, wire)),
+                Err(e) => logger.debug(format!("Not sent to {}: {e}", d.0)),
             }
         }
         senders.send(udp);
@@ -547,10 +587,10 @@ fn serve(
             std::thread::Builder::new()
                 .name("g2a-mp-udp-rx".into())
                 .spawn(move || {
-                    let mut buf = [0u8; MAX_PACKET_SIZE + 1];
+                    let mut buf = [0u8; MAX_DATAGRAM_SIZE + 1];
                     while !stop_r.load(Ordering::Relaxed) {
                         match s.recv_from(&mut buf) {
-                            Ok((n, src)) if (MIN_WIRE_BYTES..=MAX_PACKET_SIZE).contains(&n) => {
+                            Ok((n, src)) if (MIN_WIRE_BYTES..=MAX_DATAGRAM_SIZE).contains(&n) => {
                                 if tx.send((src, buf[..n].to_vec())).is_err() {
                                     break;
                                 }
@@ -589,9 +629,9 @@ fn serve(
                 let started = Instant::now();
                 perf.pkts_in += 1;
                 perf.bytes_in += bytes.len() as u64;
-                let out = server.on_datagram(src, &bytes, started);
+                let out = on_wire(src, &bytes, started, &mut server, &mut secure);
                 sync_snapshots(&server);
-                emit(&mut perf, out);
+                emit(&mut perf, &mut secure, out);
                 // Drain burst immediately with zero sleep (capped per batch to keep control responsive).
                 for _ in 0..255 {
                     match pkt_rx.try_recv() {
@@ -599,9 +639,9 @@ fn serve(
                             let now = Instant::now();
                             perf.pkts_in += 1;
                             perf.bytes_in += bytes.len() as u64;
-                            let out = server.on_datagram(src, &bytes, now);
+                            let out = on_wire(src, &bytes, now, &mut server, &mut secure);
                             sync_snapshots(&server);
-                            emit(&mut perf, out);
+                            emit(&mut perf, &mut secure, out);
                         }
                         Err(_) => break,
                     }
@@ -619,18 +659,18 @@ fn serve(
                 Control::KickId { player_id, reason } => {
                     let out = server.kick(player_id, reason.as_deref(), now);
                     sync_snapshots(&server);
-                    emit(&mut perf, out);
+                    emit(&mut perf, &mut secure, out);
                 }
                 Control::KickName { name, reason } => {
                     let out = server.kick_by_name(&name, reason.as_deref(), now);
                     sync_snapshots(&server);
-                    emit(&mut perf, out);
+                    emit(&mut perf, &mut secure, out);
                 }
                 Control::Console { line, reply } => {
                     let out = server.console_command(&line, now);
                     let _ = reply.send(server.take_console_out());
                     sync_snapshots(&server);
-                    emit(&mut perf, out);
+                    emit(&mut perf, &mut secure, out);
                 }
                 Control::Perf { reply } => {
                     let mut report = perf.take(now);
@@ -650,12 +690,13 @@ fn serve(
                 next_tick = now + MAINTENANCE_TICK;
             }
             server.set_transport_meta(port, ws_port_val, tunnel.url());
+            secure.expire(now);
             let out = server.tick(now);
             if server.take_shutdown_request() {
                 exit_requested.store(true, Ordering::Relaxed);
             }
             sync_snapshots(&server);
-            emit(&mut perf, out);
+            emit(&mut perf, &mut secure, out);
             let took = now.elapsed();
             perf.record_tick(took);
             perf.busy += took;
@@ -665,7 +706,7 @@ fn serve(
     // Notify remaining clients (after everything queued) and tear down transports cleanly.
     senders.finish();
     for d in server.stop_all(Instant::now()) {
-        send_datagram(&d, &socks, ws_hub.as_ref());
+        send_datagram(&d, &mut secure, &socks, ws_hub.as_ref());
     }
     sync_snapshots(&server);
     stop.store(true, Ordering::Relaxed);
@@ -681,6 +722,27 @@ fn serve(
 
     logger.info("Vice Link server stopped.");
     Ok(())
+}
+
+/// The server's long-term key ([`server_key`]): loaded or made next to `server.ini` / in the
+/// data folder; with neither, a new one for this run only (returning players are then refused,
+/// so the log says so). A damaged key file stops the start instead of being replaced silently.
+fn load_server_key(cfg: &Config) -> io::Result<ServerKey> {
+    let key = match server_key::key_path(cfg) {
+        Some(path) => {
+            let (key, new) = server_key::load_or_create(&path).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            if new {
+                cfg.logger.info(format!("New server key saved in {} (keep it private, back it up).", server_key::KEY_FILE_NAME));
+            }
+            key
+        }
+        None => {
+            cfg.logger.warn("No folder to keep the server key in: using a new key for this run only.");
+            ServerKey::generate().map_err(io::Error::other)?
+        }
+    };
+    cfg.logger.info(format!("Connections are encrypted. Server key fingerprint: {}", fingerprint(&key.public())));
+    Ok(key)
 }
 
 /// Discovers this machine's outbound LAN IPv4 and global IPv6 addresses via the OS routing table

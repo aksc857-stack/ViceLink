@@ -6,13 +6,14 @@
 //!
 //! # Wire Overview
 //!
-//! Every datagram is little-endian, at most [`MAX_PACKET_SIZE`] (1200) bytes, and starts with
-//! the fixed 18-byte [`Header`]:
+//! Every plain packet is little-endian, at most [`MAX_PACKET_SIZE`] (1175) bytes, and starts with
+//! the fixed 18-byte [`Header`]. On the wire it travels sealed ([`secure`], protocol v5): at most
+//! [`MAX_DATAGRAM_SIZE`] (1200) bytes, the same MTU-safe size as before encryption.
 //!
 //! | Offset | Size | Field |
 //! | --- | --- | --- |
 //! | 0 | 4 | Magic [`MAGIC`] (`VLMP`) |
-//! | 4 | 1 | Protocol version ([`PROTO_VERSION`] = `4`) |
+//! | 4 | 1 | Protocol version ([`PROTO_VERSION`] = `5`) |
 //! | 5 | 1 | [`PacketType`] discriminant |
 //! | 6 | 2 | `seq`: wrapping `u16` sender packet sequence number |
 //! | 8 | 2 | `ack`: latest received packet sequence number from peer |
@@ -44,6 +45,7 @@ pub mod math;
 pub mod outbox;
 pub mod player;
 pub mod pose;
+pub mod secure;
 pub mod traffic;
 pub mod vehicle;
 pub mod voice;
@@ -92,15 +94,18 @@ pub use vehicle::{
 pub const MAGIC: [u8; 4] = *b"VLMP";
 /// Legacy v1/v2 co-op wire magic (`MYCP`), recognized so v3 peers emit a clear version-mismatch error.
 pub const LEGACY_V2_MAGIC: [u8; 4] = *b"MYCP";
-/// Protocol version number (4 since 0.10.0: `PlayerState` carries a shot counter, so
-/// older builds must not read it as the old layout).
-pub const PROTO_VERSION: u8 = 4;
+/// Protocol version number (4 since 0.10.0: `PlayerState` carries a shot counter; 5 since
+/// 0.20.0: every packet is sealed by [`secure`], so older builds get a clear refusal).
+pub const PROTO_VERSION: u8 = 5;
 /// Human-readable MP release version string.
 pub const MP_VERSION: &str = "0.19.1";
 /// Fixed header length in bytes (`magic[4] + ver[1] + type[1] + seq[2] + ack[2] + ack_bits[4] + ts[4]`).
 pub const HEADER_SIZE: usize = 18;
-/// Maximum UDP datagram size produced or accepted (MTU-safe).
-pub const MAX_PACKET_SIZE: usize = 1200;
+/// Largest datagram on the wire (MTU-safe), sealed or not.
+pub const MAX_DATAGRAM_SIZE: usize = 1200;
+/// Largest plain packet [`Packet::encode`] produces: it still fits [`MAX_DATAGRAM_SIZE`] once
+/// sealed (`1200 - 25 = 1175`). Every packer budgets from this, so nothing is cut on the wire.
+pub const MAX_PACKET_SIZE: usize = MAX_DATAGRAM_SIZE - secure::SEAL_OVERHEAD;
 
 /// Default player state update rate (Hz).
 pub const DEFAULT_PLAYER_TICK_HZ: u8 = 30;
@@ -191,6 +196,9 @@ pub mod caps {
     /// owners share their cars through `VehicleState`. A server gives zones only to clients with
     /// both this and [`NPC_SYNC`], so an older mod keeps its own people and cars.
     pub const NPC_FULL: u32 = 1 << 19;
+    /// Encrypted transport (0.20.0, protocol v5): every packet is sealed ([`crate::secure`]).
+    /// Always on in v5, where it is the only way in; the bit says so in `Welcome`.
+    pub const ENCRYPTED: u32 = 1 << 20;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY
@@ -211,7 +219,8 @@ pub mod caps {
         | ECONOMY
         | ECONOMY_KEYS
         | COOP
-        | NPC_FULL;
+        | NPC_FULL
+        | ENCRYPTED;
 }
 
 /// Returns `true` if wrapping 16-bit sequence `a` is strictly newer than `b`.

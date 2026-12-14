@@ -197,6 +197,10 @@ impl Server {
             return (role::OWNER, perm::ALL);
         }
         let Some(c) = self.clients.iter().find(|c| c.id == id) else { return (role::PLAYER, 0) };
+        // The in-game host, proved by its host key (0.20.0), owns its own server.
+        if c.is_host {
+            return (role::OWNER, perm::ALL);
+        }
         // Only a key the server set (a verified account, or the name when it checks none). A name
         // can be typed by anyone, so a role saved under a name counts only after `/login` with
         // the admin password in this session.

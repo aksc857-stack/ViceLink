@@ -8,6 +8,11 @@ fn roundtrip(payload: Payload) -> Vec<u8> {
     assert_eq!(peek_version(&raw), Some(PROTO_VERSION));
     let decoded = Packet::decode(&raw).unwrap_or_else(|e| panic!("decode failed: {e}"));
     assert_eq!(decoded, pkt);
+    // Every packet also travels sealed (protocol v5) and still fits one MTU-safe datagram.
+    let (mut tx, mut rx) = secure::session_pair();
+    let sealed = tx.seal(&raw).unwrap_or_else(|e| panic!("seal failed: {e}"));
+    assert!(sealed.len() <= MAX_DATAGRAM_SIZE, "sealed {} bytes > {MAX_DATAGRAM_SIZE}", sealed.len());
+    assert_eq!(rx.open(&sealed).unwrap(), raw);
     raw
 }
 
@@ -78,11 +83,11 @@ fn header_layout_and_version_mismatch() {
 
     // VLMP newer version -> VersionMismatch with readable message
     let mut newer = raw.clone();
-    newer[4] = 5;
+    newer[4] = 6;
     let err = Packet::decode(&newer).unwrap_err();
-    assert_eq!(err, DecodeError::VersionMismatch { found: 5, expected: PROTO_VERSION });
+    assert_eq!(err, DecodeError::VersionMismatch { found: 6, expected: PROTO_VERSION });
     let msg = err.to_string();
-    assert!(msg.contains("v5") && msg.contains("v4"), "unexpected message: {msg}");
+    assert!(msg.contains("v6") && msg.contains("v5"), "unexpected message: {msg}");
 
     // VLMP older version
     let mut older = raw.clone();
@@ -123,6 +128,7 @@ fn connection_and_browser_messages_roundtrip() {
         player_name: "Alice".into(),
         caps: caps::ALL_V3,
         password: String::new(),
+        host_key: None,
     }));
 
     roundtrip(Payload::Welcome(Welcome {
@@ -591,6 +597,85 @@ fn traffic_registry_messages_roundtrip() {
 
 #[test]
 fn max_packet_sizes_never_exceed_1200_bytes() {
+    // `roundtrip` also seals each packet and checks it fits MAX_DATAGRAM_SIZE (1200 B).
+    assert_eq!(MAX_PACKET_SIZE + secure::SEAL_OVERHEAD, MAX_DATAGRAM_SIZE);
+
+    // Worst-case Hello (every string at its limit)
+    roundtrip(Payload::Hello(Hello {
+        nonce: u32::MAX,
+        mp_version: "V".repeat(MAX_VERSION_BYTES),
+        player_name: "N".repeat(MAX_NAME_BYTES),
+        caps: u32::MAX,
+        password: "P".repeat(MAX_PASSWORD_BYTES),
+        host_key: Some([0xAB; 32]),
+    }));
+    // A host key without a password still round-trips (the empty password is written).
+    roundtrip(Payload::Hello(Hello {
+        nonce: 1,
+        mp_version: "0.20.0".into(),
+        player_name: "Host".into(),
+        caps: 0,
+        password: String::new(),
+        host_key: Some([0xCD; 32]),
+    }));
+    // Fixed-size control packets
+    roundtrip(Payload::Ping(Ping { client_time_ms: u32::MAX, nonce: u32::MAX }));
+    roundtrip(Payload::Pong(Pong { client_time_ms: 1, server_rx_ms: 2, server_tx_ms: 3, nonce: 4 }));
+    roundtrip(Payload::Bye(Bye { reason: ByeReason::Error, session_token: u32::MAX }));
+    roundtrip(Payload::InfoRequest(InfoRequest { nonce: u64::MAX }));
+    roundtrip(Payload::AckOnly);
+    roundtrip(Payload::EntityAdmitRequest(EntityAdmitRequest {
+        local_token: u32::MAX,
+        model: u64::MAX,
+        state: CompactEntityState::Vehicle(sample_car_state()),
+    }));
+    roundtrip(Payload::EntityAdmitted(EntityAdmitted {
+        local_token: u32::MAX,
+        net_id: u32::MAX,
+        owner_id: u16::MAX,
+        kind: EntityKind::Vehicle,
+        model: u64::MAX,
+        generation: u32::MAX,
+    }));
+    roundtrip(Payload::EntityOwnerChange(EntityOwnerChange { net_id: u32::MAX, new_owner_id: u16::MAX, generation: u32::MAX }));
+    roundtrip(Payload::EntityDespawn(EntityDespawn { net_id: u32::MAX, reason: DespawnReason::Destroyed, generation: u32::MAX }));
+    // Worst-case PlayerState (aim target present)
+    let raw = roundtrip(Payload::PlayerState(PlayerStateMsg { player_id: u16::MAX, state: sample_player(true) }));
+    assert_eq!(raw.len(), HEADER_SIZE + 2 + PlayerState::MAX_SIZE);
+    // Worst-case Voice frame
+    roundtrip(Payload::Voice(voice::VoiceMsg {
+        player_id: u16::MAX,
+        frame_seq: u16::MAX,
+        gain: 255,
+        codec: voice::CODEC_IMA_ADPCM,
+        data: vec![0x5A; voice::FRAME_BYTES],
+    }));
+    // Worst-case PlayerPose: the bitmask ceiling, and a 165-bone keyframe (the game's network
+    // bone cap) spread over a 1024-bone skeleton (128 B bitmask).
+    let raw = roundtrip(Payload::PlayerPose(PlayerPoseMsg {
+        flags: pose_flag::KEYFRAME | pose_flag::HAS_ROOT_QUAT,
+        bones: sample_pose_bones(0..MAX_BONES_PER_PACKET as u16, 7),
+        ..PlayerPoseMsg::default()
+    }
+    .quantized()));
+    assert!(raw.len() + 6 > MAX_PACKET_SIZE, "one more bone would not fit");
+    let spread: Vec<u16> = (0..165u16).map(|i| if i == 164 { 1023 } else { i * 6 }).collect();
+    let raw = roundtrip(Payload::PlayerPose(PlayerPoseMsg {
+        flags: pose_flag::KEYFRAME | pose_flag::HAS_ROOT_QUAT,
+        bones: sample_pose_bones(spread, 9),
+        ..PlayerPoseMsg::default()
+    }
+    .quantized()));
+    assert_eq!(raw.len(), 1174);
+    // Worst-case Unknown future event
+    roundtrip(Payload::ReliableEvents(ReliableEventsMsg {
+        events: vec![ReliableEvent {
+            event_seq: 9,
+            sender_id: 1,
+            payload: EventPayload::Unknown { tag: 250, data: vec![0xEE; MAX_UNKNOWN_EVENT_BYTES] },
+        }],
+    }));
+
     // Worst-case Welcome
     let raw = roundtrip(Payload::Welcome(Welcome {
         nonce: u32::MAX,
@@ -716,7 +801,7 @@ fn max_packet_sizes_never_exceed_1200_bytes() {
     }));
     assert!(raw.len() <= MAX_PACKET_SIZE);
 
-    // Worst-case EntityStateMsg (40 cars)
+    // Worst-case EntityStateMsg (39 cars)
     let max_cars: Vec<EntityStateEntry> = (1..=MAX_ENTITY_STATES_PER_PACKET as u32)
         .map(|net_id| EntityStateEntry {
             net_id,
@@ -1066,6 +1151,7 @@ fn malformed_truncated_and_oversize_inputs_return_errors() {
                 player_name: "Bob".into(),
                 caps: caps::ALL_V3,
                 password: String::new(),
+                host_key: None,
             }),
         )
         .encode()
@@ -1609,7 +1695,7 @@ fn player_pose_caps_roundtrip_and_precision_under_0_05_deg() {
 
 #[test]
 fn player_pose_budget_150_plus_bones_keyframes_deltas_and_clothing_trim() {
-    // 1. 186 bones (hard ceiling) in canonical 0..186 ordering fits inside 1200 B.
+    // 1. 182 bones (hard ceiling) in canonical 0..182 ordering fits inside 1175 B (1200 B sealed).
     let max_pose = PlayerPoseMsg {
         flags: pose_flag::KEYFRAME,
         bones: sample_pose_bones(0..MAX_BONES_PER_PACKET as u16, 100),
@@ -1617,7 +1703,7 @@ fn player_pose_budget_150_plus_bones_keyframes_deltas_and_clothing_trim() {
     };
     let raw_max = Packet::new(1, 0, 0, 0, Payload::PlayerPose(max_pose.clone()))
         .encode()
-        .expect("MAX_BONES_PER_PACKET (186) must fit in 1200 B");
+        .expect("MAX_BONES_PER_PACKET (182) must fit in 1175 B");
     assert!(raw_max.len() <= MAX_PACKET_SIZE);
     assert_eq!(raw_max.len(), max_pose.wire_packet_size());
     assert!(max_pose.bones.len() >= 150);
@@ -1659,7 +1745,7 @@ fn player_pose_budget_150_plus_bones_keyframes_deltas_and_clothing_trim() {
         .expect("trimmed pose must encode within 1200 B");
     assert!(raw_trimmed.len() <= MAX_PACKET_SIZE);
 
-    // When part0 already consumes almost the whole datagram (186 bones = 1196 B), clothing is
+    // When part0 already consumes almost the whole datagram (182 bones = 1172 B), clothing is
     // dropped completely (receiver uses rigid-follow).
     let mut full_body_plus_cloth = max_pose.clone();
     full_body_plus_cloth.clothing_parts.push(ClothingPartPose {
@@ -1956,6 +2042,7 @@ fn hello_without_password_keeps_the_old_wire_bytes() {
         player_name: "A".into(),
         caps: 3,
         password: pw.into(),
+        host_key: None,
     };
     let plain = Packet::new(1, 0, 0, 0, Payload::Hello(mk(""))).encode().unwrap();
     // Old layout: header + nonce + len-prefixed version + len-prefixed name + caps.
