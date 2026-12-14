@@ -86,6 +86,7 @@ Get-FileHash .\ViceLink-v0.20.0-pre-FULL.zip   # compare with SHA256SUMS.txt
 | Aimed player's page (1v1, teleport, friend) | `G` | — |
 | Accept / decline a 1v1 | `Y` / `X` | — |
 | Pick up a weapon another player dropped | `E` | — |
+| Server Browser: join / copy link / star a favourite | `Enter` / `→` / `←` (or click the star) | — |
 
 Every key can be changed in **Settings**.
 
@@ -120,7 +121,7 @@ Chat, private messages, and **voice chat in stereo**: you hear your friends from
 The chat key opens a **console** with tabs: Players (search, ping, time here), Server, Report, and for staff Moderation, Bans, Staff, Rules and Logs. `/connect`, `/disconnect`, `/reconnect`, `/report` and `/rules` work there.
 
 ### 🌐 Play your way
-- Find games in the in-game **Server Browser**: description, tags, real ping, filters, and a badge that says if you can join and why not. Or host your own and share a link. Your IP stays private.
+- Find games in the in-game **Server Browser**: description, tags, real ping, who is playing, quick filters, favourites, Quick Join, servers on your own network, and a badge that says if you can join and why not. Or host your own and share a link. Your IP stays private.
 - Add friends with a code like `Name#1234`, and jump to them with `/tp`, car and passengers included.
 - See the same people **and street cars** as the friends near you: how people walk, their clothes, weapons, aim, shots and deaths, and the cars around you with the people inside. Your shots on a shared person count, and their shots hurt you.
 - Smooth movement: other players are shown about 100–150 ms behind. **Zones:** the players near you get almost all of the network; players more than 1 km away are sent only for the map, and a player farther than 600 m gets no body in your game until they come closer.

@@ -4,10 +4,13 @@
 //! asks for its password first), Right copies the link or address. Server icons are not drawn:
 //! the mod has no image decoder (`docs/CONTENT-PACKS.md`), so each card shows the name's initial.
 
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
 use super::*;
-use crate::master::ListedServer;
-use crate::net::probe::{self, Ping};
-use vicelink_mp_proto::{PROTO_VERSION, caps, listing};
+use crate::master::{ListedServer, ServerEntry as ListEntry, ServerListing};
+use crate::net::probe::{self, Answer, Ping};
+use vicelink_mp_proto::{InfoResponse, PROTO_VERSION, ServerStatus, caps, listing};
 use vicelink_mp_ui::ServerDetails;
 
 /// How a server fits this game, worst first in [`Compat::level`] order.
@@ -29,6 +32,18 @@ pub struct Compat {
     pub reason: String,
     /// Join is offered (a locked or account server is red but can still be tried).
     pub can_join: bool,
+}
+
+/// Where a row came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Origin {
+    /// The server list.
+    #[default]
+    Listed,
+    /// A favourite or recent server the list does not show: asked directly.
+    Saved,
+    /// Answered the broadcast on the local network and is not on the list.
+    Lan,
 }
 
 /// One sanitized Server Browser row.
@@ -59,6 +74,22 @@ pub struct BrowserRow {
     pub compat: Compat,
     /// `None` while it is being measured.
     pub ping: Option<Ping>,
+    /// [`sanitize_server_address`] of `address`: what favourites and recent servers are kept as.
+    pub key: String,
+    /// What the row was built from, updated by the server's own answer.
+    pub src: ListedServer,
+    pub origin: Origin,
+    /// Answered on the local network.
+    pub lan: bool,
+    /// Answered a query this game run (a saved row shows in All only then).
+    pub answered: bool,
+    /// The server's own status answer (names already cleaned).
+    pub live: Option<ServerStatus>,
+    /// Most players today, from the list.
+    pub peak_today: Option<u16>,
+    /// Starred, and among the recent servers (from `mp.ini`, set on each draw).
+    pub favourite: bool,
+    pub recent: bool,
 }
 
 /// Features a player notices, by capability bit. Bits a host turns on or off (shared people,
@@ -218,7 +249,70 @@ pub fn format_browser_row(s: &ListedServer, banned: Option<&str>) -> BrowserRow 
         coop: entry.coop,
         compat,
         ping: None,
+        key: sanitize_server_address(&entry.address),
+        src: s.clone(),
+        origin: Origin::Listed,
+        lan: false,
+        answered: false,
+        live: None,
+        peak_today: l.peak_today,
+        favourite: false,
+        recent: false,
     }
+}
+
+/// A server known only from its own answer (LAN, or a saved server the list doesn't show).
+fn listed_from_answer(address: &str, r: &InfoResponse) -> ListedServer {
+    let st = r.status.clone().unwrap_or_default();
+    ListedServer {
+        entry: ListEntry {
+            name: r.server_name.clone(),
+            host_name: r.host_name.clone(),
+            players: u16::from(r.players),
+            max_players: u16::from(r.max_players),
+            mp_version: r.mp_version.clone(),
+            // It decoded, so it speaks our wire version.
+            proto_version: u32::from(PROTO_VERSION),
+            address: address.to_owned(),
+            uses_tunnel: address.contains("://"),
+            coop: st.coop,
+            ..Default::default()
+        },
+        listing: ServerListing {
+            password: st.password,
+            uptime_s: r.status.as_ref().map(|s| u64::from(s.uptime_s)),
+            // Unknown: the answer says nothing about features.
+            caps: None,
+            ..Default::default()
+        },
+    }
+}
+
+/// A favourite or recent server the list does not show, before it answers.
+fn saved_row(address: &str) -> BrowserRow {
+    let src = ListedServer { entry: ListEntry { name: address.to_owned(), address: address.to_owned(), uses_tunnel: address.contains("://"), proto_version: u32::from(PROTO_VERSION), ..Default::default() }, ..Default::default() };
+    let mut row = format_browser_row(&src, None);
+    row.origin = Origin::Saved;
+    row.is_full = false;
+    row.label = row.name.clone();
+    row.compat = no_answer();
+    row
+}
+
+fn no_answer() -> Compat {
+    Compat { level: Level::Red, badge: "No answer".into(), reason: "Not on the list and not answering (it may be off). Enter still tries to join.".into(), can_join: true }
+}
+
+/// The server's own answer, cleaned (names are untrusted text).
+fn clean_status(st: &ServerStatus) -> ServerStatus {
+    let player_names = st
+        .player_names
+        .iter()
+        .map(|n| sanitize_display_text(n, vicelink_mp_proto::MAX_NAME_BYTES))
+        .filter(|n| !n.is_empty())
+        .take(vicelink_mp_proto::MAX_STATUS_NAMES)
+        .collect();
+    ServerStatus { player_names, ..st.clone() }
 }
 
 /// `"3 d 4 h"`, `"5 h 12 min"`, `"8 min"`.
@@ -255,12 +349,38 @@ pub enum Sort {
 const SORTS: [Sort; 4] = [Sort::BestPing, Sort::WorstPing, Sort::MostPlayers, Sort::FewestPlayers];
 const SORT_NAMES: [&str; 4] = ["Best ping", "Worst ping", "Most players", "Fewest players"];
 
+/// Which servers the list shows (the chips under the toolbar).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    All,
+    Favourites,
+    Recent,
+    /// Answered on the local network (LAN or VPN).
+    Lan,
+}
+
+const VIEWS: [View; 4] = [View::All, View::Favourites, View::Recent, View::Lan];
+const VIEW_NAMES: [&str; 4] = ["All", "Favourites", "Recent", "On my network"];
+
+/// The "Under 80 ms" chip.
+pub const FAST_PING_MS: u32 = 80;
+/// Quick Join never picks a server slower than this.
+pub const QUICK_MAX_PING_MS: u32 = 150;
+/// The list is fetched again this often while the browser is open.
+pub const AUTO_REFRESH: Duration = Duration::from_secs(30);
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filters {
-    /// Part of the name, any case; empty = all.
+    /// Part of a name, a player's name or a tag, any case; empty = all.
     pub search: String,
     pub sort: Sort,
-    pub hide_full: bool,
+    pub view: View,
+    /// Quick chips (combinable).
+    pub has_space: bool,
+    pub my_version: bool,
+    pub no_password: bool,
+    pub fast: bool,
     pub hide_empty: bool,
     /// Hide red rows.
     pub compatible_only: bool,
@@ -268,23 +388,52 @@ pub struct Filters {
     pub tag: String,
 }
 
+/// The row belongs in `view` (before search and the other filters).
+fn in_view(r: &BrowserRow, view: View) -> bool {
+    match view {
+        // A saved server that never answered shows only under Favourites / Recent.
+        View::All => r.origin != Origin::Saved || r.answered,
+        View::Favourites => r.favourite,
+        View::Recent => r.recent,
+        View::Lan => r.lan,
+    }
+}
+
+fn ping_ms(r: &BrowserRow) -> Option<u32> {
+    match r.ping {
+        Some(Ping::Ms(ms)) => Some(ms),
+        _ => None,
+    }
+}
+
+fn same_version(r: &BrowserRow) -> bool {
+    version(&r.mp_version).is_some() && version(&r.mp_version) == version(MP_VERSION)
+}
+
 /// Rows left by `f`, in its order (indices into `rows`). Rows without a ping sort last.
 pub fn visible(rows: &[BrowserRow], f: &Filters) -> Vec<usize> {
     let q = f.search.trim().to_lowercase();
+    let matches = |r: &BrowserRow| {
+        q.is_empty()
+            || r.name.to_lowercase().contains(&q)
+            || r.tags.iter().any(|t| t.contains(&q))
+            || r.live.as_ref().is_some_and(|st| st.player_names.iter().any(|n| n.to_lowercase().contains(&q)))
+    };
     let mut v: Vec<usize> = (0..rows.len())
         .filter(|&i| {
             let r = &rows[i];
-            (q.is_empty() || r.name.to_lowercase().contains(&q))
-                && !(f.hide_full && r.is_full)
+            in_view(r, f.view)
+                && matches(r)
+                && !(f.has_space && r.is_full)
+                && !(f.my_version && !same_version(r))
+                && !(f.no_password && (r.password || r.requires_account))
+                && !(f.fast && !ping_ms(r).is_some_and(|ms| ms < FAST_PING_MS))
                 && !(f.hide_empty && r.players == 0)
                 && !(f.compatible_only && r.compat.level == Level::Red)
                 && (f.tag.is_empty() || r.tags.contains(&f.tag))
         })
         .collect();
-    let ms = |i: usize| match rows[i].ping {
-        Some(Ping::Ms(ms)) => Some(ms),
-        _ => None,
-    };
+    let ms = |i: usize| ping_ms(&rows[i]);
     // Stable sorts: equal rows keep the list's order (friends first).
     match f.sort {
         Sort::BestPing => v.sort_by_key(|&i| (ms(i).is_none(), ms(i))),
@@ -295,9 +444,54 @@ pub fn visible(rows: &[BrowserRow], f: &Filters) -> Vec<usize> {
     v
 }
 
+/// The best server to just join: our version, room, no password or account, a measured ping up
+/// to [`QUICK_MAX_PING_MS`]; then the nearest in 25 ms bands, the fuller first within a band.
+/// Returns its index and why (`"45 ms, 6 of 16, same version"`).
+pub fn quick_join(rows: &[BrowserRow]) -> Option<(usize, String)> {
+    let (i, ms) = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let ms = ping_ms(r).filter(|&ms| ms <= QUICK_MAX_PING_MS)?;
+            let ok = r.compat.can_join
+                && r.compat.level != Level::Red
+                && same_version(r)
+                && !r.is_full
+                && !r.password
+                && !r.requires_account
+                && (r.origin != Origin::Saved || r.answered);
+            ok.then_some((i, ms))
+        })
+        .min_by_key(|&(i, ms)| (ms / 25, std::cmp::Reverse(rows[i].players), ms))?;
+    let r = &rows[i];
+    Some((i, format!("{ms} ms, {} of {}, same version", r.players, r.max_players)))
+}
+
+/// `"just now"`, `"12 s ago"`, `"3 min ago"`.
+pub fn ago_text(d: Duration) -> String {
+    match d.as_secs() {
+        0..=4 => "just now".into(),
+        s @ 5..=59 => format!("{s} s ago"),
+        s => format!("{} min ago", s / 60),
+    }
+}
+
+/// `"Co-op Story"`, `"Shared people"`, `"Players only"`, or empty when nothing says.
+fn world_text(r: &BrowserRow) -> &'static str {
+    match (&r.live, r.src.listing.caps) {
+        _ if r.coop => "Co-op Story",
+        (Some(st), _) if st.shared_people => "Shared people",
+        (Some(_), _) => "Players only",
+        (None, Some(c)) if c & caps::NPC_SYNC != 0 => "Shared people",
+        (None, Some(_)) => "Players only",
+        (None, None) => "",
+    }
+}
+
 /// Everything the Server Browser pages keep.
 #[derive(Default)]
 pub(super) struct BrowserState {
+    /// Listed rows first, then saved ones, then LAN-only ones (ping rounds index the first two).
     pub(super) rows: Vec<BrowserRow>,
     pub(super) loading: bool,
     /// A list came back at least once.
@@ -318,14 +512,32 @@ pub(super) struct BrowserState {
     /// Password typed on the server page for this address (memory only, never saved).
     password: Option<(String, String)>,
     /// When the news was last asked for (at most once a minute).
-    news_at: Option<std::time::Instant>,
+    news_at: Option<Instant>,
     /// The news item whose picture is being fetched or uploaded, and the feed it belongs to.
     news_image_item: Option<(u32, usize)>,
     news_seq: u32,
+    /// When a list last came back, and when one was last asked for (auto refresh).
+    updated_at: Option<Instant>,
+    asked_at: Option<Instant>,
+    /// The status line as last drawn ("updated 5 s ago" is redrawn when it changes), and whether
+    /// a note (Copied, why a join didn't start) replaced it until the next redraw.
+    status_drawn: String,
+    noted: bool,
+    /// Lowest and highest ping seen per server this game run.
+    ping_seen: HashMap<String, (u32, u32)>,
+    /// The last broadcast's answers, merged into every list.
+    lan: Vec<(String, Ping, InfoResponse)>,
+    /// A broadcast is wanted (once per refresh).
+    lan_wanted: bool,
+    /// The server Quick Join offered (its key), waiting for the confirm.
+    quick: Option<String>,
 }
 
 /// The news is asked for at most this often (opening the list or Refresh).
-pub const NEWS_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+pub const NEWS_EVERY: Duration = Duration::from_secs(60);
+
+/// The Quick Join confirm dialog.
+const QUICK_JOIN_ID: &str = "browser_quick_join";
 
 /// The Filters page and the password prompt of a locked server.
 pub(super) fn browser_pages() -> Vec<MenuPage> {
@@ -335,9 +547,8 @@ pub(super) fn browser_pages() -> Vec<MenuPage> {
             "browser_filters",
             "Filters",
             vec![
-                MenuItem::text_input("bf_search", "Search Name", TextInputField::new("Part of a server's name", 32)),
+                MenuItem::text_input("bf_search", "Search", TextInputField::new("A server, a player or a tag", 32)),
                 MenuItem::choice("bf_tag", "Tag", tags, 0),
-                MenuItem::toggle("bf_hide_full", "Hide Full", false),
                 MenuItem::toggle("bf_hide_empty", "Hide Empty", false),
                 MenuItem::toggle("bf_compatible", "Joinable Only", false).with_detail("Hides red servers"),
             ],
@@ -347,50 +558,173 @@ pub(super) fn browser_pages() -> Vec<MenuPage> {
     ]
 }
 
+/// Friends' servers are marked with "*" (matched by host name: listings carry no ids).
+fn mark_friend(row: &mut BrowserRow) {
+    if crate::friends::is_friend_name(&row.host_name) && !row.label.starts_with("* ") {
+        row.label.insert_str(0, "* ");
+    }
+}
+
+impl BrowserState {
+    /// Re-forms row `i` from its source (after the server's own answer), keeping what was measured.
+    fn reform(&mut self, i: usize) {
+        let Some(old) = self.rows.get(i) else { return };
+        let ban = self.banned.iter().find(|(a, _)| *a == old.address).map(|(_, r)| r.as_str());
+        let mut row = format_browser_row(&old.src, ban);
+        (row.ping, row.origin, row.lan, row.answered, row.live, row.favourite, row.recent) =
+            (old.ping.clone(), old.origin, old.lan, old.answered, old.live.clone(), old.favourite, old.recent);
+        if row.origin != Origin::Listed && !row.answered {
+            row = BrowserRow { ping: row.ping, origin: row.origin, lan: row.lan, favourite: row.favourite, recent: row.recent, ..saved_row(&row.address) };
+        }
+        mark_friend(&mut row);
+        self.rows[i] = row;
+    }
+
+    /// The server's own answer for row `i`: fresher players, rules and names.
+    fn apply_answer(&mut self, i: usize, r: &InfoResponse) {
+        let Some(row) = self.rows.get_mut(i) else { return };
+        row.answered = true;
+        if row.origin == Origin::Listed {
+            let src = &mut row.src;
+            src.entry.players = u16::from(r.players);
+            src.entry.max_players = u16::from(r.max_players);
+            if let Some(st) = &r.status {
+                src.listing.password = st.password;
+                src.listing.uptime_s = Some(u64::from(st.uptime_s));
+                src.entry.coop = st.coop;
+            }
+        } else {
+            row.src = listed_from_answer(&row.address, r);
+        }
+        if let Some(st) = &r.status {
+            row.live = Some(clean_status(st));
+        }
+        self.reform(i);
+    }
+
+    fn note_ping(&mut self, i: usize, ping: &Ping) {
+        let (Some(row), Ping::Ms(ms)) = (self.rows.get(i), ping) else { return };
+        let e = self.ping_seen.entry(row.key.clone()).or_insert((*ms, *ms));
+        *e = (e.0.min(*ms), e.1.max(*ms));
+    }
+
+    /// The last broadcast's answers: listed or saved rows that answered get the LAN mark, the
+    /// others are added at the end (after the ping targets, so a ping round stays valid).
+    fn merge_lan(&mut self) {
+        self.rows.retain(|r| r.origin != Origin::Lan);
+        for r in &mut self.rows {
+            r.lan = false;
+        }
+        for (key, ping, answer) in self.lan.clone() {
+            let i = match self.rows.iter().position(|r| r.key == key) {
+                Some(i) => i,
+                None => {
+                    let mut row = format_browser_row(&listed_from_answer(&key, &answer), None);
+                    row.origin = Origin::Lan;
+                    self.rows.push(row);
+                    self.rows.len() - 1
+                }
+            };
+            self.rows[i].lan = true;
+            if self.rows[i].ping.is_none() || self.rows[i].origin == Origin::Lan {
+                self.rows[i].ping = Some(ping.clone());
+            }
+            self.note_ping(i, &ping);
+            self.apply_answer(i, &answer);
+        }
+    }
+
+    /// Servers that answer or are listed, and the players on them: `(servers, players)`.
+    fn totals(&self) -> (usize, usize) {
+        self.rows.iter().filter(|r| in_view(r, View::All)).fold((0, 0), |(n, p), r| (n + 1, p + usize::from(r.players)))
+    }
+}
+
 impl MpMenuController {
-    /// Delivers the result of a background `/v1/servers` fetch to the Server Browser page.
+    /// Delivers the result of a background `/v1/servers` fetch to the Server Browser page. A
+    /// failed fetch keeps the rows already shown (an auto refresh must not empty the list).
     pub fn apply_browser_result(&mut self, result: Result<Vec<ListedServer>, String>) {
+        let keep = self.selected_browser_key();
+        let saved: Vec<String> = self.config.favourite_servers.iter().chain(&self.config.recent_servers).cloned().collect();
         let b = &mut self.browser;
         b.loading = false;
-        b.fetched = true;
-        b.ping_round = b.ping_round.wrapping_add(1);
         b.ping_targets = None;
         match result {
             Ok(entries) => {
+                b.fetched = true;
                 b.error = None;
-                b.rows = entries
+                b.updated_at = Some(Instant::now());
+                b.ping_round = b.ping_round.wrapping_add(1);
+                let old: HashMap<String, BrowserRow> = b.rows.drain(..).map(|r| (r.key.clone(), r)).collect();
+                let mut rows: Vec<BrowserRow> = entries
                     .iter()
                     .map(|e| {
                         let ban = b.banned.iter().find(|(a, _)| *a == e.entry.address).map(|(_, r)| r.as_str());
-                        format_browser_row(e, ban)
+                        let mut row = format_browser_row(e, ban);
+                        mark_friend(&mut row);
+                        row
                     })
                     .collect();
-                // Friends' servers first, marked with "*" (matched by host name: listings carry no ids).
-                for row in &mut b.rows {
-                    if crate::friends::is_friend_name(&row.host_name) {
-                        row.label.insert_str(0, "* ");
-                    }
-                }
-                b.rows.sort_by_key(|r| !crate::friends::is_friend_name(&r.host_name));
-                for row in b.rows.iter_mut().skip(probe::MAX_TARGETS) {
+                rows.sort_by_key(|r| !crate::friends::is_friend_name(&r.host_name));
+                for row in rows.iter_mut().skip(probe::MAX_TARGETS) {
                     row.ping = Some(Ping::NotAvailable(format!("only the first {} servers are pinged", probe::MAX_TARGETS)));
                 }
-                b.ping_targets = Some(b.rows.iter().take(probe::MAX_TARGETS).enumerate().map(|(i, r)| (i, r.address.clone())).collect());
+                // Favourites and recent servers the list doesn't show: asked directly.
+                let listed = rows.len();
+                for a in saved {
+                    if !rows.iter().any(|r| r.key == a) {
+                        rows.push(match old.get(&a) {
+                            Some(o) if o.origin == Origin::Saved => o.clone(),
+                            _ => saved_row(&a),
+                        });
+                    }
+                }
+                // What was measured stays until the new answers (no flicker on an auto refresh).
+                for r in &mut rows {
+                    if let Some(o) = old.get(&r.key) {
+                        if r.ping.is_none() {
+                            r.ping = o.ping.clone();
+                        }
+                        if r.origin == Origin::Listed {
+                            r.live = o.live.clone();
+                            r.answered = o.answered;
+                        }
+                    }
+                }
+                let targets = rows.iter().enumerate().filter(|(i, _)| *i < listed.min(probe::MAX_TARGETS) || *i >= listed);
+                b.ping_targets = Some(targets.map(|(i, r)| (i, r.address.clone())).collect());
+                b.rows = rows;
+                b.merge_lan();
             }
             Err(reason) => {
-                b.rows.clear();
                 b.error = Some(sanitize_display_text(&reason, 96));
             }
         }
         b.open = None;
         self.sync_browser_page();
+        self.select_browser_key(keep.as_deref());
         self.sync_home_pages(); // the server count chips
+    }
+
+    /// The broadcast's answers; `Err` (it could not be sent) drops the rows from the last one.
+    pub fn apply_lan(&mut self, found: Result<Vec<(std::net::SocketAddr, Ping, InfoResponse)>, String>) {
+        let keep = self.selected_browser_key();
+        self.browser.lan = found.unwrap_or_default().into_iter().map(|(a, p, r)| (sanitize_server_address(&a.to_string()), p, r)).collect();
+        self.browser.merge_lan();
+        self.sync_browser_page();
+        self.select_browser_key(keep.as_deref());
+    }
+
+    /// A broadcast on the local network is wanted (once per refresh).
+    pub fn take_lan_scan(&mut self) -> bool {
+        std::mem::take(&mut self.browser.lan_wanted)
     }
 
     /// `"6 servers"` for the Online cards, from the last list fetched (none before one or after an error).
     pub(super) fn server_count_chip(&self) -> Option<(String, u8)> {
         let b = &self.browser;
-        (b.fetched && b.error.is_none()).then(|| (if b.rows.len() == 1 { "1 server".to_owned() } else { format!("{} servers", b.rows.len()) }, 4))
+        let n = b.rows.iter().filter(|r| r.origin == Origin::Listed).count();
+        (b.fetched && b.error.is_none()).then(|| (if n == 1 { "1 server".to_owned() } else { format!("{n} servers") }, 4))
     }
 
     /// The news panel: the fetched feed, or this version's built-in text with why the fetch
@@ -433,20 +767,31 @@ impl MpMenuController {
         self.browser.news_at = None;
     }
 
+    #[cfg(test)]
+    pub(super) fn browser_asked_long_ago(&mut self) {
+        self.browser.asked_at = Instant::now().checked_sub(AUTO_REFRESH);
+        self.browser.updated_at = Instant::now().checked_sub(Duration::from_secs(12));
+    }
+
     /// Servers to ping for the list just shown, with its round (once per list).
     pub fn take_ping_targets(&mut self) -> Option<(u32, Vec<(usize, String)>)> {
         let t = self.browser.ping_targets.take()?;
         Some((self.browser.ping_round, t))
     }
 
-    /// One ping answer; an answer for an older list is dropped.
-    pub fn apply_ping(&mut self, round: u32, row: usize, ping: Ping) {
-        if round != self.browser.ping_round {
+    /// One probe's answer; an answer for an older list is dropped.
+    pub fn apply_ping(&mut self, round: u32, row: usize, (ping, answer): Answer) {
+        if round != self.browser.ping_round || row >= self.browser.rows.len() {
             return;
         }
-        let Some(r) = self.browser.rows.get_mut(row) else { return };
-        r.ping = Some(ping);
+        let keep = self.selected_browser_key();
+        self.browser.note_ping(row, &ping);
+        self.browser.rows[row].ping = Some(ping);
+        if let Some(r) = answer {
+            self.browser.apply_answer(row, &r);
+        }
         self.sync_browser_page();
+        self.select_browser_key(keep.as_deref());
     }
 
     /// Current formatted rows (all of them, in fetch order).
@@ -466,6 +811,7 @@ impl MpMenuController {
     pub fn set_browser_note(&mut self, msg: &str) {
         self.set_label_value("browser_server", "bs_note", msg);
         self.set_item_label("browser", "browser_status", msg);
+        self.browser.noted = true;
     }
 
     /// Remembers a "Banned ..." refusal from a server joined from the list (this game run only).
@@ -484,38 +830,97 @@ impl MpMenuController {
     }
 
     pub(super) fn begin_browser_refresh(&mut self, fx: &mut MenuSideEffects) {
-        if self.browser.news_at.is_none_or(|t| t.elapsed() >= NEWS_EVERY) {
-            self.browser.news_at = Some(std::time::Instant::now());
+        let now = Instant::now();
+        if self.browser.news_at.is_none_or(|t| now.saturating_duration_since(t) >= NEWS_EVERY) {
+            self.browser.news_at = Some(now);
             fx.refresh_news = true;
         }
         self.browser.loading = true;
+        self.browser.asked_at = Some(now);
+        self.browser.lan_wanted = true;
         self.browser.error = None;
         self.sync_browser_page();
         fx.refresh_browser = true;
     }
 
-    fn browser_status_text(&self, shown: usize) -> String {
+    /// Every frame: while the list is on screen, fetch it again every [`AUTO_REFRESH`] (never
+    /// while one is on its way, a box is typed in or a dialog is open), and keep "updated ... ago"
+    /// current.
+    pub fn browser_tick(&mut self, now: Instant, fx: &mut MenuSideEffects) {
+        if !self.ui.menu.is_open() || self.ui.menu.current_page_id() != "browser" || self.ui.menu.confirm_dialog.is_some() {
+            return;
+        }
         let b = &self.browser;
-        let total = b.rows.len();
-        if b.loading {
+        if !b.loading && !self.ui.is_typing_text() && b.asked_at.is_some_and(|t| now.saturating_duration_since(t) >= AUTO_REFRESH) {
+            self.begin_browser_refresh(fx);
+            return;
+        }
+        // A note (Copied, why a join didn't start) stays until the next redraw for another reason.
+        let shown = visible(&self.browser.rows, &self.browser.filters).len();
+        let text = self.browser_status_text(shown, now);
+        if text != self.browser.status_drawn && !self.browser.noted {
+            self.set_item_label("browser", "browser_status", &text);
+            self.browser.status_drawn = text;
+        }
+    }
+
+    fn browser_status_text(&self, shown: usize, now: Instant) -> String {
+        let b = &self.browser;
+        let (servers, players) = b.totals();
+        let s = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+        let stats = format!("{} up \u{00B7} {} online", s(servers, "server", "servers"), s(players, "player", "players"));
+        let when = b.updated_at.map(|t| ago_text(now.saturating_duration_since(t))).unwrap_or_default();
+        if b.loading && !b.fetched {
             "Loading".to_owned()
         } else if let Some(ref reason) = b.error {
             format!("Couldn't reach the server list: {reason}")
-        } else if total == 0 {
-            "No public servers right now".to_owned()
-        } else if shown != total {
-            format!("{shown} of {total} servers match the filters")
-        } else if total == 1 {
-            "1 server".to_owned()
+        } else if b.loading {
+            format!("{stats} \u{00B7} updating")
+        } else if b.rows.is_empty() {
+            format!("No public servers right now \u{00B7} updated {when}")
+        } else if shown != b.rows.iter().filter(|r| in_view(r, View::All)).count() {
+            format!("{shown} shown \u{00B7} {stats} \u{00B7} {when}")
         } else {
-            format!("{total} servers")
+            format!("{stats} \u{00B7} updated {when}")
         }
+    }
+
+    /// The selected server's key, to keep it selected when the rows change under it.
+    fn selected_browser_key(&self) -> Option<String> {
+        let idx = self.ui.menu.page("browser").and_then(|p| p.selected_item()).and_then(|i| parse_browser_server_item_id(&i.id))?;
+        self.browser.rows.get(idx).map(|r| r.key.clone())
+    }
+
+    fn select_browser_key(&mut self, key: Option<&str>) {
+        let Some(idx) = key.and_then(|k| self.browser.rows.iter().position(|r| r.key == k)) else { return };
+        let id = browser_server_item_id(idx);
+        self.ui.with_menu_mut(|m| {
+            if let Some(page) = m.page_mut("browser")
+                && let Some(i) = page.items.iter().position(|it| it.id == id)
+            {
+                page.selected = i;
+                page.sync_scroll();
+            }
+        });
     }
 
     pub(super) fn sync_browser_page(&mut self) {
         use vicelink_mp_ui::icons::ui;
-        let shown = visible(&self.browser.rows, &self.browser.filters);
-        let sort = SORTS.iter().position(|&s| s == self.browser.filters.sort).unwrap_or(0);
+        let (favs, recent) = (&self.config.favourite_servers, &self.config.recent_servers);
+        for r in &mut self.browser.rows {
+            r.favourite = favs.contains(&r.key);
+            r.recent = recent.contains(&r.key);
+        }
+        let now = Instant::now();
+        let f = &self.browser.filters;
+        let shown = visible(&self.browser.rows, f);
+        let sort = SORTS.iter().position(|&s| s == f.sort).unwrap_or(0);
+        let view = VIEWS.iter().position(|&v| v == f.view).unwrap_or(0);
+        let counts: Vec<String> = VIEWS
+            .iter()
+            .zip(VIEW_NAMES)
+            .map(|(&v, name)| format!("{name} {}", self.browser.rows.iter().filter(|r| in_view(r, v)).count()))
+            .collect();
         // The search box filters while typing (0.20.0 test); one being typed in is kept as is.
         let search = self
             .ui
@@ -524,20 +929,25 @@ impl MpMenuController {
             .and_then(|p| p.items.iter().find(|i| i.id == "browser_search"))
             .filter(|i| matches!(&i.kind, vicelink_mp_ui::MenuItemKind::TextInput(f) if f.editing))
             .cloned()
-            .unwrap_or_else(|| MenuItem::text_input("browser_search", format!("{}Search", ic(ui::MAP)), TextInputField::new("Type a name", 32).with_value(&self.browser.filters.search)));
+            .unwrap_or_else(|| MenuItem::text_input("browser_search", format!("{}Search", ic(ui::MAP)), TextInputField::new("Server, player or tag", 32).with_value(&f.search)));
+        let status = self.browser_status_text(shown.len(), now);
         let mut items = vec![
             search,
             MenuItem::action("browser_refresh", format!("{}Refresh", ic(ui::PROGRESS))),
             MenuItem::choice("browser_sort", format!("{}Sort", ic(ui::ARROW)), SORT_NAMES.iter().map(|s| (*s).to_owned()).collect(), sort),
             MenuItem::submenu("browser_filters", format!("{}Filters", ic(ui::SETTINGS)), "browser_filters").with_detail(self.filter_summary()),
-            MenuItem::label("browser_status", self.browser_status_text(shown.len()), ""),
+            MenuItem::action("browser_quick", format!("{}Quick Join", ic(ui::RACING))),
+            MenuItem::choice("browser_view", "Show", counts, view),
+            MenuItem::toggle("bq_space", "Has space", f.has_space),
+            MenuItem::toggle("bq_version", "My version", f.my_version),
+            MenuItem::toggle("bq_password", "No password", f.no_password),
+            MenuItem::toggle("bq_ping", format!("Under {FAST_PING_MS} ms"), f.fast),
+            MenuItem::label("browser_status", status.clone(), ""),
         ];
         for &idx in &shown {
             let row = &self.browser.rows[idx];
-            let ping_ms = match row.ping {
-                Some(Ping::Ms(ms)) => ms,
-                _ => 0,
-            };
+            let ping_ms = ping_ms(row).unwrap_or(0);
+            let range = self.browser.ping_seen.get(&row.key).filter(|(lo, hi)| lo != hi).map(|(lo, hi)| format!("{lo}-{hi} ms seen")).unwrap_or_default();
             let details = ServerDetails {
                 coop: row.coop,
                 description: row.description.clone(),
@@ -550,6 +960,13 @@ impl MpMenuController {
                 password: row.password,
                 requires_account: row.requires_account,
                 cannot_join: !row.compat.can_join,
+                favourite: row.favourite,
+                lan: row.lan,
+                player_names: row.live.as_ref().map(|st| st.player_names.clone()).unwrap_or_default(),
+                peak_today: row.peak_today.map(|p| p.max(row.players)),
+                pvp: row.live.as_ref().map(|st| st.pvp),
+                world: world_text(row).to_owned(),
+                ping_range: range,
             };
             let ui_entry = UiServerEntry::new(&row.name, &row.address, row.players, row.max_players, ping_ms)
                 .with_host_name(&row.host_name)
@@ -562,6 +979,8 @@ impl MpMenuController {
                 .with_details(details);
             items.push(MenuItem::server_row_with_label(browser_server_item_id(idx), &row.label, ui_entry));
         }
+        self.browser.status_drawn = status;
+        self.browser.noted = false;
 
         self.ui.with_menu_mut(|m| {
             if let Some(page) = m.page_mut("browser") {
@@ -589,7 +1008,7 @@ impl MpMenuController {
         if !f.tag.is_empty() {
             parts.push(f.tag.clone());
         }
-        for (on, name) in [(f.hide_full, "Hide full"), (f.hide_empty, "Hide empty"), (f.compatible_only, "Joinable only")] {
+        for (on, name) in [(f.hide_empty, "Hide empty"), (f.compatible_only, "Joinable only")] {
             if on {
                 parts.push(name.to_owned());
             }
@@ -656,11 +1075,78 @@ impl MpMenuController {
         self.browser.joined = Some(row.address.clone());
         match self.request_join_address(&row.address, row.server_key, fx) {
             Ok(()) => {
+                // Recent: the address only, never the password.
+                self.config.note_recent(&row.address);
+                fx.save_config = true;
                 self.ui.with_menu_mut(Menu::close_menu);
                 fx.menu_closed = true;
             }
             Err(err) => self.set_browser_note(&err),
         }
+    }
+
+    /// Stars or unstars the selected server (Left on a row, or a click on its star); saved in `mp.ini`.
+    fn toggle_selected_favourite(&mut self, fx: &mut MenuSideEffects) {
+        let Some(key) = self.selected_browser_key() else { return };
+        let was = self.config.favourite_servers.contains(&key);
+        if !self.config.toggle_favourite(&key) && !was {
+            self.set_browser_note(&format!("At most {} favourites: unstar one first", crate::config::MAX_FAVOURITES));
+            return;
+        }
+        fx.save_config = true;
+        self.sync_browser_page();
+        self.select_browser_key(Some(&key));
+    }
+
+    /// Left on a server row of the browser stars it (Left does nothing else there).
+    pub(super) fn browser_key(&mut self, ev: &InputEvent, fx: &mut MenuSideEffects) -> bool {
+        if !matches!(ev, InputEvent::Left)
+            || !self.ui.menu.is_open()
+            || self.ui.menu.current_page_id() != "browser"
+            || self.ui.is_typing_text()
+            || self.ui.menu.confirm_dialog.is_some()
+            || self.selected_browser_key().is_none()
+        {
+            return false;
+        }
+        self.toggle_selected_favourite(fx);
+        true
+    }
+
+    /// A click on a row's star (the mouse).
+    pub(super) fn click_star(&mut self, item: usize, fx: &mut MenuSideEffects) {
+        let ok = self.ui.with_menu_mut(|m| {
+            let Some(page) = m.current_page_mut().filter(|p| p.id == "browser") else { return false };
+            if !page.items.get(item).is_some_and(|i| i.is_selectable()) {
+                return false;
+            }
+            page.selected = item;
+            page.sync_scroll();
+            true
+        });
+        if ok {
+            self.toggle_selected_favourite(fx);
+        }
+    }
+
+    /// Quick Join: select the best server and ask, with why it was picked.
+    fn offer_quick_join(&mut self) {
+        let b = &self.browser;
+        let Some((idx, why)) = quick_join(&b.rows) else {
+            let msg = if b.rows.is_empty() {
+                "Quick Join: no servers yet".to_owned()
+            } else {
+                format!("Quick Join: none fits (your version, room, no password, under {QUICK_MAX_PING_MS} ms)")
+            };
+            self.set_browser_note(&msg);
+            return;
+        };
+        let (key, name) = (b.rows[idx].key.clone(), b.rows[idx].name.clone());
+        self.browser.quick = Some(key.clone());
+        self.select_browser_key(Some(&key));
+        let mut dlg = ConfirmDialog::new(QUICK_JOIN_ID, "Quick Join", format!("{name}: {why}")).with_labels("Join", "Cancel");
+        dlg.selected_confirm = true;
+        self.ui.with_menu_mut(|m| m.show_confirm(dlg));
     }
 
     /// Server Browser actions; `true` when `action` was one of them.
@@ -701,6 +1187,30 @@ impl MpMenuController {
                 self.sync_browser_page();
                 true
             }
+            UiAction::ChoiceChanged { id, index, .. } if id == "browser_view" => {
+                self.browser.filters.view = VIEWS[(*index).min(VIEWS.len() - 1)];
+                self.sync_browser_page();
+                true
+            }
+            UiAction::Triggered(id) if id == "browser_quick" => {
+                self.offer_quick_join();
+                true
+            }
+            UiAction::Confirmed(id) if id == QUICK_JOIN_ID => {
+                let key = self.browser.quick.take();
+                match key.and_then(|k| self.browser.rows.iter().position(|r| r.key == k)) {
+                    Some(idx) => {
+                        self.browser.open = Some(idx);
+                        self.join_open_row(fx);
+                    }
+                    None => self.set_browser_note("Quick Join: that server left the list"),
+                }
+                true
+            }
+            UiAction::Cancelled(id) if id == QUICK_JOIN_ID => {
+                self.browser.quick = None;
+                true
+            }
             UiAction::Triggered(id) if id == "bs_join" => {
                 self.join_open_row(fx);
                 true
@@ -720,12 +1230,15 @@ impl MpMenuController {
                 self.filters_changed();
                 true
             }
-            UiAction::ToggleChanged { id, value } if id.starts_with("bf_") => {
+            UiAction::ToggleChanged { id, value } if id.starts_with("bf_") || id.starts_with("bq_") => {
                 let f = &mut self.browser.filters;
                 match id.as_str() {
-                    "bf_hide_full" => f.hide_full = *value,
                     "bf_hide_empty" => f.hide_empty = *value,
                     "bf_compatible" => f.compatible_only = *value,
+                    "bq_space" => f.has_space = *value,
+                    "bq_version" => f.my_version = *value,
+                    "bq_password" => f.no_password = *value,
+                    "bq_ping" => f.fast = *value,
                     _ => return false,
                 }
                 self.filters_changed();
@@ -863,7 +1376,7 @@ mod tests {
         let list = Filters { sort: Sort::MostPlayers, ..Default::default() };
         assert_eq!(visible(&r, &list), vec![2, 0, 3, 1]);
         assert_eq!(visible(&r, &Filters { search: " BETA ".into(), ..Default::default() }), vec![1]);
-        assert_eq!(visible(&r, &Filters { hide_full: true, hide_empty: true, ..Default::default() }), vec![3, 0]);
+        assert_eq!(visible(&r, &Filters { has_space: true, hide_empty: true, ..Default::default() }), vec![3, 0]);
         assert_eq!(visible(&r, &Filters { compatible_only: true, ..Default::default() }), vec![3, 0, 1], "full is red");
         assert_eq!(visible(&r, &Filters { tag: "roleplay".into(), ..Default::default() }), vec![0]);
         assert_eq!(visible(&r, &Filters::default()), vec![3, 0, 1, 2], "best ping first; no ping last, list order kept");
@@ -890,5 +1403,117 @@ mod tests {
         let r = format_browser_row(&s, None);
         assert_eq!((r.name.as_str(), r.description.as_str(), r.website.as_str()), ("BadName", "Jobs and cars", "https://example.org"));
         assert_eq!(r.tags, vec!["roleplay".to_owned(), "pvp".to_owned()]);
+    }
+
+    fn row(name: &str, players: u16, max: u16, ver: &str, ms: Option<u32>) -> BrowserRow {
+        let mut r = format_browser_row(&listed(name, players, max, ver), None);
+        r.ping = ms.map(Ping::Ms);
+        r
+    }
+
+    #[test]
+    fn quick_join_takes_the_nearest_band_then_the_fuller_server() {
+        let ours = version(MP_VERSION).unwrap();
+        let mut locked = row("Locked", 3, 8, MP_VERSION, Some(20));
+        locked.password = true;
+        let mut rows = vec![
+            row("Quiet", 2, 8, MP_VERSION, Some(60)),
+            row("Busy", 6, 8, MP_VERSION, Some(55)),
+            locked,
+            row("Full", 8, 8, MP_VERSION, Some(10)),
+            row("Other build", 4, 8, &bump(ours, 2, true), Some(30)),
+            row("Far", 7, 8, MP_VERSION, Some(QUICK_MAX_PING_MS + 1)),
+            row("Silent", 5, 8, MP_VERSION, None),
+        ];
+        // 55 and 60 ms share the 50-74 band: the fuller one wins.
+        assert_eq!(quick_join(&rows), Some((1, "55 ms, 6 of 8, same version".into())));
+        // A nearer band beats more players.
+        rows.push(row("Near", 1, 8, MP_VERSION, Some(45)));
+        assert_eq!(quick_join(&rows).map(|(i, _)| i), Some(7));
+        // Nothing fits: none offered.
+        assert_eq!(quick_join(&rows[2..7]), None);
+        // A saved server that never answered is never picked.
+        let mut saved = saved_row("198.51.100.4:27460");
+        saved.ping = Some(Ping::Ms(5));
+        assert_eq!(quick_join(&[saved]), None);
+    }
+
+    #[test]
+    fn quick_chips_views_and_search_by_player_name() {
+        let ours = version(MP_VERSION).unwrap();
+        let mut locked = row("Locked", 3, 8, MP_VERSION, Some(20));
+        locked.password = true;
+        let mut rows = vec![row("Near", 2, 8, MP_VERSION, Some(40)), row("Full", 8, 8, MP_VERSION, Some(30)), locked, row("Old", 1, 8, &bump(ours, 1, false), Some(90)), row("Silent", 0, 8, MP_VERSION, None)];
+        rows[0].live = Some(ServerStatus { player_names: vec!["Kai".into()], ..Default::default() });
+        fn sorted(rows: &[BrowserRow], f: Filters) -> Vec<usize> {
+            let mut v = visible(rows, &f);
+            v.sort_unstable();
+            v
+        }
+        macro_rules! all {
+            ($f:expr) => {
+                sorted(&rows, $f)
+            };
+        }
+        assert_eq!(all!(Filters { has_space: true, ..Default::default() }), vec![0, 2, 3, 4]);
+        assert_eq!(all!(Filters { my_version: true, ..Default::default() }), vec![0, 1, 2, 4]);
+        assert_eq!(all!(Filters { no_password: true, ..Default::default() }), vec![0, 1, 3, 4]);
+        assert_eq!(all!(Filters { fast: true, ..Default::default() }), vec![0, 1, 2], "under 80 ms; unmeasured left out");
+        assert_eq!(all!(Filters { has_space: true, my_version: true, no_password: true, fast: true, ..Default::default() }), vec![0], "they combine");
+        assert_eq!(all!(Filters { search: "kAI".into(), ..Default::default() }), vec![0], "a player's name finds the server");
+
+        // Views: a saved server shows under All only once it answered.
+        let mut saved = saved_row("198.51.100.4:27460");
+        saved.favourite = true;
+        rows.push(saved);
+        rows[1].recent = true;
+        rows[2].lan = true;
+        assert!(!all!(Filters::default()).contains(&5));
+        assert_eq!(all!(Filters { view: View::Favourites, ..Default::default() }), vec![5]);
+        assert_eq!(all!(Filters { view: View::Recent, ..Default::default() }), vec![1]);
+        assert_eq!(all!(Filters { view: View::Lan, ..Default::default() }), vec![2]);
+        rows[5].answered = true;
+        assert!(all!(Filters::default()).contains(&5));
+    }
+
+    #[test]
+    fn a_server_answer_fills_the_row_and_its_names_are_cleaned() {
+        let mut b = BrowserState { rows: vec![row("Listed", 1, 8, MP_VERSION, None), saved_row("198.51.100.4:27460")], ..Default::default() };
+        assert_eq!((b.rows[1].compat.badge.as_str(), b.rows[1].compat.can_join, b.rows[1].is_full), ("No answer", true, false));
+        let answer = |players: u8, names: Vec<String>| InfoResponse {
+            server_name: "Night\u{202E} Market".into(),
+            host_name: "Kim".into(),
+            players,
+            max_players: 16,
+            mp_version: MP_VERSION.into(),
+            public: true,
+            uses_tunnel: false,
+            nonce: 0,
+            status: Some(ServerStatus { password: true, pvp: true, uptime_s: 90, player_names: names, ..Default::default() }),
+        };
+        b.apply_answer(0, &answer(4, vec!["Ann\u{0007}".into(), "  ".into()]));
+        let r = &b.rows[0];
+        assert_eq!((r.players, r.password, r.uptime_s, r.name.as_str()), (4, true, Some(90), "Listed"), "live players and rules; the listed name stays");
+        assert_eq!(r.live.as_ref().unwrap().player_names, vec!["Ann".to_owned()], "control characters and blanks go");
+        assert_eq!(r.compat.badge, "Password");
+
+        b.apply_answer(1, &answer(2, vec![]));
+        let r = &b.rows[1];
+        assert_eq!((r.name.as_str(), r.players, r.max_players, r.answered, r.origin), ("Night Market", 2, 16, true, Origin::Saved));
+        assert_ne!(r.compat.badge, "No answer");
+
+        // The lowest and highest ping seen are kept per server.
+        for ms in [40, 25, 60] {
+            b.note_ping(0, &Ping::Ms(ms));
+        }
+        assert_eq!(b.ping_seen[&b.rows[0].key], (25, 60));
+        assert_eq!(world_text(&b.rows[0]), "Players only");
+    }
+
+    #[test]
+    fn ago_text_reads_plainly() {
+        assert_eq!(ago_text(Duration::from_secs(2)), "just now");
+        assert_eq!(ago_text(Duration::from_secs(12)), "12 s ago");
+        assert_eq!(ago_text(Duration::from_secs(185)), "3 min ago");
     }
 }

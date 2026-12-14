@@ -619,6 +619,20 @@ pub struct ServerDetails {
     pub requires_account: bool,
     /// Join is not offered (other version, full, banned).
     pub cannot_join: bool,
+    /// Starred by the player: a star on the row, counted in the Favourites chip.
+    pub favourite: bool,
+    /// Answered on the local network (LAN or VPN).
+    pub lan: bool,
+    /// Who is in the session, from the server's own status answer (empty: unknown or nobody).
+    pub player_names: Vec<String>,
+    /// Most players today, from the list (`None`: the list doesn't say).
+    pub peak_today: Option<u16>,
+    /// Players can hurt each other right now (`None`: the server didn't say).
+    pub pvp: Option<bool>,
+    /// `"Co-op Story"`, `"Shared people"`, `"Players only"`; empty = unknown.
+    pub world: String,
+    /// Lowest and highest ping seen this game run (`"38-60 ms seen"`); empty = one value or none.
+    pub ping_range: String,
 }
 
 /// One entry of the browser's "What's new" panel.

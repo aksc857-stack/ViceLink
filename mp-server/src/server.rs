@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use vicelink_mp_proto::{
     Bye, ByeReason, DecodeError, EntityAdmitted, EntityStateMsg, EventPayload, Header, Hello,
-    InfoRequest, InfoResponse, MAX_REASON_BYTES, MP_VERSION, PROTO_VERSION, Packet, PacketType,
+    InfoRequest, InfoResponse, MAX_PACKET_SIZE, MAX_REASON_BYTES, MP_VERSION, STATUS_REQUEST_BYTES, ServerStatus, encode_info_within, PROTO_VERSION, Packet, PacketType,
     Payload, PedLooksState, Ping, PlayerPoseMsg, PlayerState, PlayerStateMsg, Pong, Refuse,
     RefuseReason, ReliableChannel, ReliableEventsMsg, VehicleLooksState, VehicleState, Welcome,
     WorldState, caps, math::vec3_dist, seq_newer, version_mismatch_message, wflag,
@@ -45,6 +45,7 @@ mod guard;
 mod moderation; // mute, invisible, spectate, /pinfo, /rules (0.20.0 console tabs)
 mod npc;
 mod numbers;
+mod query_limit; // browser queries per IP (0.20.0)
 mod staff;
 mod script_hooks; // owner scripts (Phase 7): every hook below is one `scripts_*` call
 mod weapon_names;
@@ -228,6 +229,8 @@ pub struct Server {
     players: numbers::PlayerBook,
     /// Owner scripts (`scripts/*.wasm`, docs/SCRIPTING.md).
     scripts: crate::scripts::ScriptHost,
+    /// Browser queries answered per IP and per second (0.20.0).
+    info_limit: query_limit::QueryLimit,
 }
 
 /// Time a player may stay a story character (Jason/Lucia) while `require_character` is on.
@@ -331,6 +334,7 @@ impl Server {
             last_world: None,
             vehicle_looks: HashMap::new(),
             vehicle_owners: HashMap::new(),
+            info_limit: query_limit::QueryLimit::default(),
         }
     }
 
@@ -613,7 +617,21 @@ impl Server {
         }
     }
 
-    fn on_info_request(&self, src: SocketAddr, req: InfoRequest, now: Instant) -> Vec<Datagram> {
+    /// A browser query: the plain answer, or with [`ServerStatus`] for a status query (never
+    /// longer than that query). Rate-limited per IP; over the limit the query goes unanswered.
+    fn on_info_request(&mut self, src: SocketAddr, req: InfoRequest, now: Instant) -> Vec<Datagram> {
+        if !self.info_limit.allow(src, now) {
+            self.cfg.logger.tally(|t| t.bump("browser query over the rate limit"));
+            return Vec::new();
+        }
+        let status = req.status.then(|| ServerStatus {
+            password: self.cfg.needs_password(),
+            pvp: self.pvp_enabled(),
+            coop: self.cfg.coop,
+            shared_people: self.cfg.npc_sync || self.cfg.coop,
+            uptime_s: u32::try_from(now.saturating_duration_since(self.started).as_secs()).unwrap_or(u32::MAX),
+            player_names: self.clients.iter().filter(|c| !c.tools.invisible).map(|c| truncate_utf8(&c.name, vicelink_mp_proto::MAX_NAME_BYTES)).collect(),
+        });
         let resp = InfoResponse {
             nonce: req.nonce,
             server_name: self.cfg.name.clone(),
@@ -623,18 +641,10 @@ impl Server {
             mp_version: MP_VERSION.to_owned(),
             public: self.cfg.public,
             uses_tunnel: self.uses_tunnel(),
+            status,
         };
-        let pkt = Packet::new(
-            0,
-            0,
-            0,
-            self.server_time_ms(now),
-            Payload::InfoResponse(resp),
-        );
-        match pkt.encode() {
-            Ok(bytes) => vec![(src, bytes)],
-            Err(_) => Vec::new(),
-        }
+        let max = if req.status { STATUS_REQUEST_BYTES } else { MAX_PACKET_SIZE };
+        encode_info_within(self.server_time_ms(now), resp, max).map(|b| vec![(src, b)]).unwrap_or_default()
     }
 
     fn mp_version_compatible(&self, client_ver: &str) -> bool {
@@ -4563,5 +4573,34 @@ mod tests {
         // Players can't manage accounts.
         let out = wl.on_datagram(addr(2), &chat_pkt(5, 3, "/accounts approve x1x"), t0);
         assert_eq!(infos(&out, 2), vec!["You can't manage accounts (needs the accounts permission)".to_owned()]);
+    }
+
+    #[test]
+    fn status_query_answers_names_and_rules_within_its_size_and_is_rate_limited() {
+        let t0 = Instant::now();
+        let cfg = Config { password: "pw".into(), npc_sync: true, ..Config::default() };
+        let mut srv = Server::new(cfg, t0);
+        let _ = srv.on_datagram(addr(1), &hello_pw(1, "Ana", "pw"), t0);
+        let _ = srv.on_datagram(addr(2), &hello_pw(2, "Ben", "pw"), t0);
+        srv.clients[1].tools.invisible = true;
+        let ask = |status: bool, nonce: u64| Packet::new(0, 0, 0, 0, Payload::InfoRequest(InfoRequest { nonce, status })).encode().unwrap();
+        let far = SocketAddr::from(([198, 51, 100, 7], 50_000));
+        let t1 = t0 + Duration::from_secs(90);
+        let q = ask(true, 77);
+        let out = srv.on_datagram(far, &q, t1);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].1.len() <= q.len(), "never more bytes than the query");
+        let Payload::InfoResponse(r) = Packet::decode(&out[0].1).unwrap().payload else { panic!() };
+        let st = r.status.unwrap();
+        assert_eq!((r.nonce, r.players, st.password, st.shared_people, st.coop, st.uptime_s), (77, 2, true, true, false, 90));
+        assert_eq!(st.player_names, vec!["Ana".to_owned()], "invisible staff are not named");
+        // A plain query gets the answer older mods know (no status bytes).
+        let out = srv.on_datagram(far, &ask(false, 78), t1);
+        let Payload::InfoResponse(r) = Packet::decode(&out[0].1).unwrap().payload else { panic!() };
+        assert!(r.status.is_none());
+        // One IP: a burst, then nothing until its bucket refills.
+        let answered = (0..20).filter(|i| !srv.on_datagram(far, &ask(true, *i), t1).is_empty()).count();
+        assert_eq!(answered, 6, "8 in the burst, 2 used above");
+        assert!(!srv.on_datagram(SocketAddr::from(([198, 51, 100, 8], 1)), &ask(true, 1), t1).is_empty(), "other IPs still answered");
     }
 }

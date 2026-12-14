@@ -579,8 +579,12 @@ fn run_ui_input_loop(
     let mut news_upload: Option<(u32, u32)> = None;
     let mut news_gen: u32 = 0;
     // Server Browser pings (0.20.0): answers by round, and the switch that stops an older round.
-    let (ping_tx, ping_rx) = std::sync::mpsc::channel::<(u32, usize, crate::net::probe::Ping)>();
+    let (ping_tx, ping_rx) = std::sync::mpsc::channel::<(u32, usize, crate::net::probe::Answer)>();
     let mut ping_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = None;
+    // "On my network": one broadcast at a time (bounded in `net::probe::lan_scan`).
+    type LanFound = Result<Vec<(std::net::SocketAddr, crate::net::probe::Ping, vicelink_mp_proto::InfoResponse)>, String>;
+    let (lan_tx, lan_rx) = std::sync::mpsc::channel::<LanFound>();
+    let mut lan_in_flight = false;
     // `/auth <ticket>` lines from the ticket thread, and whether this session already got one.
     let (auth_tx, auth_rx) = std::sync::mpsc::channel::<String>();
     // Token the ticket was asked with in this session (a new sign-in asks again).
@@ -1026,6 +1030,8 @@ fn run_ui_input_loop(
             }
         }
 
+        // Every 30 s while the list is on screen (never while a fetch is on its way).
+        ctrl.browser_tick(Instant::now(), &mut fx);
         // Fetch public server list off the UI thread whenever the browser opens or Refresh is pressed.
         if fx.refresh_browser && !browser_fetch_in_flight {
             browser_fetch_in_flight = true;
@@ -1120,8 +1126,26 @@ fn run_ui_input_loop(
             crate::net::probe::spawn(round, targets, ping_tx.clone(), cancel.clone());
             ping_cancel = Some(cancel);
         }
-        while let Ok((round, row, ping)) = ping_rx.try_recv() {
-            ctrl.apply_ping(round, row, ping);
+        while let Ok((round, row, answer)) = ping_rx.try_recv() {
+            ctrl.apply_ping(round, row, answer);
+        }
+        // The broadcast: one at a time; a refresh while one runs just uses its answers.
+        if ctrl.take_lan_scan() && !lan_in_flight {
+            let ports: Vec<u16> = [vicelink_mp_server::DEFAULT_PORT, ctrl.config.server_port].into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+            let tx = lan_tx.clone();
+            lan_in_flight = std::thread::Builder::new()
+                .name("mp-browser-lan".into())
+                .spawn(move || {
+                    let _ = tx.send(crate::net::probe::lan_scan(&ports));
+                })
+                .is_ok();
+        }
+        while let Ok(found) = lan_rx.try_recv() {
+            lan_in_flight = false;
+            if let Err(ref why) = found {
+                logger.info(format!("[browser] local network not searched: {why}"));
+            }
+            ctrl.apply_lan(found);
         }
 
         // Handle Host / Join / Leave / Copy Link actions requested from the menu.

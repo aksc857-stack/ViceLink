@@ -135,6 +135,9 @@ pub struct ServerListing {
     /// SHA-256 (hex) of the server's icon; [`fetch_icon`] gets it.
     #[serde(default)]
     pub icon_hash: Option<String>,
+    /// Most players the list saw today (UTC), 0.20.0 Worker; absent from older lists.
+    #[serde(default)]
+    pub peak_today: Option<u16>,
 }
 
 /// One mod a server asks for (0.20.0): download it from `url` (github.com or git.gtahub.st) and

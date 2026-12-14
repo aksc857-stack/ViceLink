@@ -51,9 +51,11 @@ writes the new columns; deployed first, the list and every heartbeat fail until 
 
 1. `npx wrangler d1 execute vicelink --remote --file=migrate-0.20.0-listing.sql`
 2. `npx wrangler d1 execute vicelink --remote --file=migrate-0.20.0-server-key.sql`
-3. `npx wrangler deploy`
+3. `npx wrangler d1 execute vicelink --remote --file=migrate-0.20.0-peak.sql`
+4. `npx wrangler deploy`
 
-They add the listing columns, the `icons` table and the `server_key` column. Rows already there keep working, and servers
+They add the listing columns, the `icons` table, the `server_key` column and the `peak_today` /
+`peak_day` columns (most players today, UTC, shown in the Server Browser's details). Rows already there keep working, and servers
 that send none of the new fields list exactly as before. A new database gets everything from
 `schema.sql`.
 

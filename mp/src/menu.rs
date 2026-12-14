@@ -497,7 +497,7 @@ impl MpMenuController {
         let under = vicelink_mp_ui::hit_at(&hits, [at[0] as f32, at[1] as f32]);
         let typing = self.ui.is_typing_text();
         let point_at = |ui: &mut vicelink_mp_ui::UiState, t: HitTarget| match t {
-            HitTarget::Item(i) => ui.with_menu_mut(|m| {
+            HitTarget::Item(i) | HitTarget::Option { item: i, .. } | HitTarget::Star(i) => ui.with_menu_mut(|m| {
                 if m.confirm_dialog.is_none()
                     && let Some(page) = m.current_page_mut()
                     && page.items.get(i).is_some_and(|it| it.is_selectable())
@@ -547,10 +547,42 @@ impl MpMenuController {
                 // A click elsewhere ends typing first, as Enter would.
                 return self.handle_event(InputEvent::Select);
             }
+            match t {
+                // A segment picks its option; a star stars, it does not join.
+                HitTarget::Option { item, option } => return self.click_option(item, option),
+                HitTarget::Star(item) => {
+                    let mut fx = MenuSideEffects::default();
+                    self.click_star(item, &mut fx);
+                    return fx;
+                }
+                _ => {}
+            }
             point_at(&mut self.ui, t);
             return self.handle_event(InputEvent::Select);
         }
         MenuSideEffects::default()
+    }
+
+    /// A click on one segment of a choice: that option, as Left/Right would pick it.
+    fn click_option(&mut self, item: usize, option: usize) -> MenuSideEffects {
+        let mut fx = MenuSideEffects::default();
+        let action = self.ui.with_menu_mut(|m| {
+            if m.confirm_dialog.is_some() {
+                return None;
+            }
+            let page = m.current_page_mut()?;
+            let it = page.items.get_mut(item).filter(|i| i.is_selectable())?;
+            let id = it.id.clone();
+            let MenuItemKind::Choice { options, selected } = &mut it.kind else { return None };
+            let value = options.get(option)?.clone();
+            *selected = option;
+            page.selected = item;
+            Some(UiAction::ChoiceChanged { id, index: option, value })
+        });
+        if let Some(a) = action {
+            self.apply_action(a, &mut fx);
+        }
+        fx
     }
 
     /// Applies a single discrete [`InputEvent`] (typing, Ctrl+V paste, cursor keys, tests).
@@ -568,8 +600,8 @@ impl MpMenuController {
         let was_open = self.ui.menu.is_open();
         let was_typing = self.ui.is_typing_text();
         let is_paste = matches!(event, InputEvent::Paste(_));
-        let action = if self.console_key(&event) { None } else { handle_ui_input(&mut self.ui, event) };
         let mut fx = MenuSideEffects::default();
+        let action = if self.console_key(&event) || self.browser_key(&event, &mut fx) { None } else { handle_ui_input(&mut self.ui, event) };
 
         if let Some(act) = action {
             self.apply_action(act, &mut fx);
@@ -3865,6 +3897,19 @@ mod tests {
         item(ctrl, "browser", "browser_status").label.clone()
     }
 
+    impl MpMenuController {
+        fn click_star_fx(&mut self, item: usize) -> MenuSideEffects {
+            let mut fx = MenuSideEffects::default();
+            self.click_star(item, &mut fx);
+            fx
+        }
+    }
+
+    /// The browser's toolbar, its quick chips and the status line, before the server rows.
+    const BROWSER_HEAD_IDS: [&str; 11] =
+        ["browser_search", "browser_refresh", "browser_sort", "browser_filters", "browser_quick", "browser_view", "bq_space", "bq_version", "bq_password", "bq_ping", "browser_status"];
+    const HEAD: usize = BROWSER_HEAD_IDS.len();
+
     #[test]
     fn browser_rows_status_details_copy_and_join() {
         let mut ctrl = test_controller();
@@ -3875,12 +3920,12 @@ mod tests {
         let page = ctrl.ui.menu.page("browser").unwrap();
         assert!(page.split);
         let ids: Vec<&str> = page.items.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, ["browser_search", "browser_refresh", "browser_sort", "browser_filters", "browser_status"], "toolbar, then the status");
+        assert_eq!(ids, BROWSER_HEAD_IDS, "toolbar, the quick chips, then the status");
         assert_eq!(status(&ctrl), "Loading");
         assert!(item(&ctrl, "root", "online").chip.is_none(), "no count before a list");
 
         ctrl.apply_browser_result(Ok(vec![]));
-        assert_eq!(status(&ctrl), "No public servers right now");
+        assert_eq!(status(&ctrl), "No public servers right now \u{00B7} updated just now");
         assert!(ctrl.take_ping_targets().unwrap().1.is_empty());
         ctrl.apply_browser_result(Err("timed out".into()));
         assert_eq!(status(&ctrl), "Couldn't reach the server list: timed out");
@@ -3891,7 +3936,7 @@ mod tests {
         select_row(&mut ctrl, "browser_refresh");
         let fx_ref = ctrl.handle_event(InputEvent::Select);
         assert!(fx_ref.refresh_browser);
-        assert_eq!(status(&ctrl), "Loading");
+        assert_eq!(status(&ctrl), "0 servers up \u{00B7} 0 players online \u{00B7} updating", "a list came before: no Loading");
 
         let older = "0.1.0"; // same major as ours: it joins, with a reason
         let mut servers = vec![
@@ -3907,12 +3952,12 @@ mod tests {
         assert_eq!(item(&ctrl, "online", "browser").chip, Some(("3 servers".into(), 4)));
 
         let page = ctrl.ui.menu.page("browser").unwrap();
-        assert_eq!(status(&ctrl), "3 servers");
+        assert_eq!(status(&ctrl), "3 servers up \u{00B7} 13 players online \u{00B7} updated just now");
         assert_eq!(item(&ctrl, "browser", "browser_filters").detail, "", "no filters on");
-        let rows: Vec<&str> = page.items[5..].iter().map(|i| i.label.as_str()).collect();
+        let rows: Vec<&str> = page.items[HEAD..].iter().map(|i| i.label.as_str()).collect();
         // Best ping first; nothing is measured yet, so the list's order stays.
         assert_eq!(rows, ["Full Lobby   8/8   Alice (full)", "Tide's session   3/8   Tide", &format!("Older Build   2/8   Bob (v{older})")]);
-        assert!(page.items[5..].iter().all(MenuItem::is_selectable), "every server shows its details, a full one too");
+        assert!(page.items[HEAD..].iter().all(MenuItem::is_selectable), "every server shows its details, a full one too");
         let full = browser_entry(&ctrl, 0);
         assert_eq!((full.badge.as_str(), full.badge_level), ("Full", 2));
         assert!(full.details.cannot_join);
@@ -3927,12 +3972,12 @@ mod tests {
         let (round, targets) = ctrl.take_ping_targets().expect("ping round");
         assert_eq!(targets.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![0, 1, 2]);
         assert!(ctrl.take_ping_targets().is_none());
-        ctrl.apply_ping(round, 1, crate::net::probe::Ping::Ms(42));
-        ctrl.apply_ping(round.wrapping_sub(1), 2, crate::net::probe::Ping::Ms(9));
+        ctrl.apply_ping(round, 1, (crate::net::probe::Ping::Ms(42), None));
+        ctrl.apply_ping(round.wrapping_sub(1), 2, (crate::net::probe::Ping::Ms(9), None));
         assert_eq!(browser_entry(&ctrl, 1).ping_ms, 42);
         assert_eq!(browser_entry(&ctrl, 1).details.ping_note, "", "the panel shows the number");
         assert_eq!(ctrl.browser_rows()[2].ping, None, "an older round's answer is dropped");
-        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[5].id, "browser_server_1", "measured first");
+        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[HEAD].id, "browser_server_1", "measured first");
 
         // Right on a row copies its link (the tunnel link here), Enter joins with the listed key.
         select_row(&mut ctrl, "browser_server_1");
@@ -3987,37 +4032,151 @@ mod tests {
         assert_eq!(ctrl.browser_rows().len(), 45, "no cap");
         let ids = |ctrl: &MpMenuController| ctrl.ui.menu.page("browser").unwrap().items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
         let page = ctrl.ui.menu.page("browser").unwrap();
-        assert_eq!(page.items.len(), 5 + 45, "one scrolling list, no pages");
-        assert!(page.items[5].label.starts_with("Room #00"));
+        assert_eq!(page.items.len(), HEAD + 45, "one scrolling list, no pages");
+        assert!(page.items[HEAD].label.starts_with("Room #00"));
 
         // Pinged: only the first MAX_TARGETS; the rest say why.
         let (round, targets) = ctrl.take_ping_targets().unwrap();
         assert_eq!(targets.len(), 45.min(crate::net::probe::MAX_TARGETS));
-        ctrl.apply_ping(round, 4, crate::net::probe::Ping::Ms(15));
-        ctrl.apply_ping(round, 9, crate::net::probe::Ping::Ms(30));
-        assert_eq!(&ids(&ctrl)[5..7], ["browser_server_4", "browser_server_9"], "best ping is the default sort");
+        ctrl.apply_ping(round, 4, (crate::net::probe::Ping::Ms(15), None));
+        ctrl.apply_ping(round, 9, (crate::net::probe::Ping::Ms(30), None));
+        assert_eq!(&ids(&ctrl)[HEAD..HEAD + 2], ["browser_server_4", "browser_server_9"], "best ping is the default sort");
 
         // The toolbar's Sort: Left/Right on it.
         select_row(&mut ctrl, "browser_sort");
         ctrl.handle_event(InputEvent::Right);
-        assert_eq!(&ids(&ctrl)[5..7], ["browser_server_9", "browser_server_4"], "worst ping; unmeasured still last");
+        assert_eq!(&ids(&ctrl)[HEAD..HEAD + 2], ["browser_server_9", "browser_server_4"], "worst ping; unmeasured still last");
         ctrl.handle_event(InputEvent::Right);
-        assert!(ctrl.browser_rows()[usize::from(ids(&ctrl)[5]["browser_server_".len()..].parse::<u8>().unwrap())].players == 4, "most players");
+        assert!(ctrl.browser_rows()[usize::from(ids(&ctrl)[HEAD]["browser_server_".len()..].parse::<u8>().unwrap())].players == 4, "most players");
         let mut fx = MenuSideEffects::default();
         ctrl.apply_action(UiAction::ChoiceChanged { id: "browser_sort".into(), index: 0, value: "Best ping".into() }, &mut fx);
 
         // Filters page: search, hide, joinable only, tag; summed up next to Filters.
         ctrl.apply_action(UiAction::TextSubmitted { id: "bf_search".into(), value: "room #4".into() }, &mut fx);
-        assert_eq!(status(&ctrl), "5 of 45 servers match the filters");
+        assert_eq!(status(&ctrl), "5 shown \u{00B7} 45 servers up \u{00B7} 90 players online \u{00B7} just now");
         assert_eq!(item(&ctrl, "browser", "browser_filters").detail, "\"room #4\"");
         ctrl.apply_action(UiAction::TextSubmitted { id: "bf_search".into(), value: String::new() }, &mut fx);
         ctrl.apply_action(UiAction::ToggleChanged { id: "bf_hide_empty".into(), value: true }, &mut fx);
-        assert_eq!(status(&ctrl), "36 of 45 servers match the filters");
+        assert_eq!(status(&ctrl), "36 shown \u{00B7} 45 servers up \u{00B7} 90 players online \u{00B7} just now");
         ctrl.apply_action(UiAction::ChoiceChanged { id: "bf_tag".into(), index: 1, value: "roleplay".into() }, &mut fx);
-        assert_eq!(status(&ctrl), "0 of 45 servers match the filters");
+        assert_eq!(status(&ctrl), "0 shown \u{00B7} 45 servers up \u{00B7} 90 players online \u{00B7} just now");
         assert_eq!(item(&ctrl, "browser", "browser_filters").detail, "roleplay, Hide empty");
         assert!(!ctrl.ui.menu.page("browser_filters").unwrap().items.iter().any(|i| i.id == "bf_sort"), "sort lives in the toolbar");
         assert!(fx.session_action.is_none() && !fx.refresh_browser);
+    }
+
+    #[test]
+    fn browser_favourites_recent_quick_join_lan_and_auto_refresh() {
+        use crate::net::probe::Ping;
+        use vicelink_mp_proto::{InfoResponse, ServerStatus};
+        let mut ctrl = test_controller();
+        ctrl.config.favourite_servers.clear();
+        ctrl.config.recent_servers = vec!["198.51.100.9:27460".into()];
+        open_browser(&mut ctrl);
+        let list = vec![
+            make_entry("01", "Quiet", "Ann", 1, 8, MP_VERSION, "203.0.113.1:27460"),
+            make_entry("02", "Busy", "Bob", 5, 8, MP_VERSION, "203.0.113.2:27460"),
+        ];
+        ctrl.apply_browser_result(Ok(list.clone()));
+        // The recent server the list doesn't show is asked directly (row 2), not shown under All yet.
+        let (round, targets) = ctrl.take_ping_targets().unwrap();
+        assert_eq!(targets.iter().map(|(i, a)| (*i, a.as_str())).collect::<Vec<_>>(), [(0, "203.0.113.1:27460"), (1, "203.0.113.2:27460"), (2, "198.51.100.9:27460")]);
+        assert_eq!(item(&ctrl, "browser", "browser_view").right_text().as_deref(), Some("All 2"));
+        let MenuItemKind::Choice { options, .. } = &item(&ctrl, "browser", "browser_view").kind else { panic!() };
+        assert_eq!(options, &["All 2", "Favourites 0", "Recent 1", "On my network 0"]);
+        assert_eq!(status(&ctrl), "2 servers up \u{00B7} 6 players online \u{00B7} updated just now");
+
+        // Answers: ping and the server's own status (names for the panel and the search).
+        let answer = |players: u8, names: &[&str]| InfoResponse {
+            server_name: "Saved One".into(),
+            players,
+            max_players: 8,
+            mp_version: MP_VERSION.into(),
+            status: Some(ServerStatus { pvp: true, player_names: names.iter().map(|n| (*n).to_owned()).collect(), ..Default::default() }),
+            ..Default::default()
+        };
+        ctrl.apply_ping(round, 0, (Ping::Ms(70), Some(answer(1, &["Ann"]))));
+        ctrl.apply_ping(round, 1, (Ping::Ms(60), Some(answer(6, &["Bob", "Cy", "Di", "Ed", "Flo", "Gus"]))));
+        ctrl.apply_ping(round, 2, (Ping::Ms(20), Some(answer(2, &["Hal", "Ivy"]))));
+        let busy = browser_entry(&ctrl, 1);
+        assert_eq!((busy.players, busy.details.pvp, busy.details.player_names.len()), (6, Some(true), 6), "live count and names");
+        assert_eq!(ctrl.browser_rows()[2].name, "Saved One", "a saved server names itself once it answers");
+        assert_eq!(status(&ctrl), "3 servers up \u{00B7} 9 players online \u{00B7} updated just now");
+        let mut fx = MenuSideEffects::default();
+        ctrl.apply_action(UiAction::TextSubmitted { id: "browser_search".into(), value: "ivy".into() }, &mut fx);
+        assert_eq!(&ctrl.ui.menu.page("browser").unwrap().items[HEAD].id, "browser_server_2", "found by a player's name");
+        ctrl.apply_action(UiAction::TextSubmitted { id: "browser_search".into(), value: String::new() }, &mut fx);
+
+        // Left on a row stars it (saved), again unstars; the Favourites chip shows only starred.
+        select_row(&mut ctrl, "browser_server_1");
+        let fx_star = ctrl.handle_event(InputEvent::Left);
+        assert!(fx_star.save_config);
+        assert_eq!(ctrl.config.favourite_servers, vec!["203.0.113.2:27460".to_owned()]);
+        assert!(browser_entry(&ctrl, 1).details.favourite);
+        assert_eq!(ctrl.ui.menu.current_page().unwrap().selected_item().unwrap().id, "browser_server_1", "the selection stays");
+        ctrl.apply_action(UiAction::ChoiceChanged { id: "browser_view".into(), index: 1, value: String::new() }, &mut fx);
+        let shown: Vec<String> = ctrl.ui.menu.page("browser").unwrap().items[HEAD..].iter().map(|i| i.id.clone()).collect();
+        assert_eq!(shown, ["browser_server_1"]);
+        // A click on a segment picks it (here: Recent), as Left/Right would.
+        let view_at = BROWSER_HEAD_IDS.iter().position(|i| *i == "browser_view").unwrap();
+        ctrl.click_option(view_at, 2);
+        let shown: Vec<String> = ctrl.ui.menu.page("browser").unwrap().items[HEAD..].iter().map(|i| i.id.clone()).collect();
+        assert_eq!(shown, ["browser_server_2"]);
+        // A click on a row's star stars it (no join).
+        let star_at = HEAD;
+        assert_eq!(ctrl.click_star_fx(star_at).session_action, None);
+        assert!(ctrl.config.favourite_servers.contains(&"198.51.100.9:27460".to_owned()));
+        ctrl.click_star_fx(star_at);
+        ctrl.apply_action(UiAction::ChoiceChanged { id: "browser_view".into(), index: 0, value: String::new() }, &mut fx);
+        // The quick chips combine (Has space + Under 80 ms).
+        ctrl.apply_action(UiAction::ToggleChanged { id: "bq_ping".into(), value: true }, &mut fx);
+        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items.len(), HEAD + 3);
+        ctrl.apply_action(UiAction::ToggleChanged { id: "bq_ping".into(), value: false }, &mut fx);
+
+        // Quick Join: asks with the reason, Enter on Join joins and the server becomes recent.
+        select_row(&mut ctrl, "browser_quick");
+        assert_eq!(ctrl.handle_event(InputEvent::Select).session_action, None);
+        let dlg = ctrl.ui.menu.confirm_dialog.as_ref().expect("asks first");
+        assert_eq!(dlg.message, "Saved One: 20 ms, 2 of 8, same version");
+        assert!(dlg.selected_confirm, "Join is the default button");
+        let fx_join = ctrl.handle_event(InputEvent::Select);
+        assert_eq!(fx_join.session_action, Some(MenuSessionAction::Join("198.51.100.9:27460".into(), None)));
+        assert!(fx_join.save_config);
+        assert_eq!(ctrl.config.recent_servers[0], "198.51.100.9:27460");
+
+        // Back on the list: the Ping range seen is kept; a failed fetch keeps the rows.
+        ctrl.handle_event(InputEvent::ToggleOpen);
+        ctrl.apply_browser_result(Ok(list));
+        let (round, _) = ctrl.take_ping_targets().unwrap();
+        assert_eq!(browser_entry(&ctrl, 1).ping_ms, 60, "the last ping shows until the new one");
+        ctrl.apply_ping(round, 1, (Ping::Ms(90), None));
+        assert_eq!(browser_entry(&ctrl, 1).details.ping_range, "60-90 ms seen");
+        ctrl.apply_browser_result(Err("timed out".into()));
+        assert_eq!(ctrl.browser_rows().len(), 3);
+        assert_eq!(status(&ctrl), "Couldn't reach the server list: timed out");
+
+        // On my network: a server off the list joins it at the end, marked LAN.
+        assert!(ctrl.take_lan_scan(), "every refresh asks for one broadcast");
+        assert!(!ctrl.take_lan_scan());
+        let lan: std::net::SocketAddr = "192.168.1.20:27460".parse().unwrap();
+        ctrl.apply_lan(Ok(vec![(lan, Ping::Ms(1), InfoResponse { server_name: "Garage PC".into(), players: 0, max_players: 4, mp_version: MP_VERSION.into(), ..Default::default() })]));
+        let r = ctrl.browser_rows().last().unwrap();
+        assert_eq!((r.name.as_str(), r.lan, r.origin), ("Garage PC", true, crate::menu::browser::Origin::Lan));
+        let MenuItemKind::Choice { options, .. } = &item(&ctrl, "browser", "browser_view").kind else { panic!() };
+        assert_eq!(options[3], "On my network 1");
+
+        // Auto refresh: nothing before 30 s; then one fetch, never a second while it runs.
+        let mut fx = MenuSideEffects::default();
+        ctrl.browser_tick(std::time::Instant::now(), &mut fx);
+        assert!(!fx.refresh_browser);
+        ctrl.browser_asked_long_ago();
+        ctrl.browser_tick(std::time::Instant::now(), &mut fx);
+        assert!(fx.refresh_browser);
+        let mut fx = MenuSideEffects::default();
+        ctrl.browser_asked_long_ago();
+        ctrl.browser.loading = true;
+        ctrl.browser_tick(std::time::Instant::now(), &mut fx);
+        assert!(!fx.refresh_browser, "one at a time");
     }
 
     #[test]

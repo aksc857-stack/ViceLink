@@ -297,7 +297,7 @@ fn plain_packets_other_than_browser_queries_never_reach_the_session_logic() {
         .encode()
         .unwrap();
     assert!(matches!(srv.on_datagram(addr(1), &state, now), ServerInbound::Drop(_)));
-    let info = Packet::new(0, 0, 0, 0, Payload::InfoRequest(InfoRequest { nonce: 5 })).encode().unwrap();
+    let info = Packet::new(0, 0, 0, 0, Payload::InfoRequest(InfoRequest { nonce: 5, status: false })).encode().unwrap();
     assert_eq!(deliver(srv.on_datagram(addr(1), &info, now)), info);
     // A spoofed sealed packet from a connected player's address does not open.
     let (mut cli, _) = connect(&mut srv, addr(3), now);
