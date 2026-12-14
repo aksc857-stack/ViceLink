@@ -33,6 +33,24 @@ pub const PERSONAL_TAG: u64 = 0x5645_4C49_0000_0001;
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(15);
 const SET_VEHICLE_FIXED: u64 = 0x04A9_3300;
 const SET_VEHICLE_ON_GROUND_PROPERLY: u64 = 0x04A9_4020;
+/// `MISC::GET_MODEL_DIMENSIONS(u64 model hash, *min, *max)`: the handler (1.0.2.1) looks the model
+/// up by the full 64-bit hash (`0xBF810`) and copies its box with `vmovaps` (16-byte aligned
+/// buffers); an unknown model writes nothing.
+const GET_MODEL_DIMENSIONS: u64 = 0x03E8_67B0;
+/// How far below the player the ground is looked for.
+const GROUND_PROBE_M: f32 = 5.0;
+/// Old spawn height over the player's position, kept when the ground or the car's size is unknown.
+const SPAWN_FALLBACK_UP_M: f32 = 0.5;
+/// Gap left under the wheels so the car settles instead of starting inside the road.
+const SPAWN_CLEARANCE_M: f32 = 0.05;
+
+/// Height of the car's origin at spawn: on the `ground` with its lowest point (`min_z`, model box,
+/// below the origin) just above it. The reason when either is unknown.
+fn spawn_z_on_ground(ground: Option<f32>, min_z: Option<f32>) -> Result<f32, &'static str> {
+    let ground = ground.filter(|g| g.is_finite()).ok_or("no ground under the player")?;
+    let min_z = min_z.filter(|m| m.is_finite() && (-4.0..0.0).contains(m)).ok_or("car size unknown")?;
+    Ok(ground - min_z + SPAWN_CLEARANCE_M)
+}
 /// Cars of the same model read per Tune read.
 const TUNE_LEARN_CARS: usize = 24;
 
@@ -164,15 +182,33 @@ impl VehiclesModule {
             .and_then(|h| natives::call(gt, base, rvas.get("native.get_entity_heading").unwrap_or(rva::GET_ENTITY_HEADING), &[Arg::Handle(h)]))
             .map_or(0.0, |r| f32::from_bits(r[0] as u32));
         let p = input.local_pos;
+        // 0.20.0 test: the car came 0.5 m over the player's position (his body, not his feet), so
+        // about a metre in the air, and dropped. Stand it on the ground under him instead.
+        let z = match spawn_z_on_ground(self.ground_under(gt, base, rvas, input), model_min_z(gt, base, model)) {
+            Ok(z) => z,
+            Err(why) => {
+                self.log_info(logger, format!("[free_tools] spawn height: {why}, using the player's height + {SPAWN_FALLBACK_UP_M} m"));
+                p[2] + SPAWN_FALLBACK_UP_M
+            }
+        };
         let slab = self.pools.vehicles.as_ref().map(|p| &p.slab);
-        let r = spawn_vehicle_copy(gt, base, rvas, slab, &mut self.spawner, PERSONAL_TAG, model, [p[0], p[1], p[2] + 0.5], quat_from_heading_deg(heading), SpawnPurpose::Player);
+        let r = spawn_vehicle_copy(gt, base, rvas, slab, &mut self.spawner, PERSONAL_TAG, model, [p[0], p[1], z], quat_from_heading_deg(heading), SpawnPurpose::Player);
         let name = crate::cars_table::name_of(model).unwrap_or("car");
-        self.log_info(logger, format!("[free_tools] spawn {name} ({model:#x}): {r:?}"));
+        self.log_info(logger, format!("[free_tools] spawn {name} ({model:#x}) at {:.2} m from the player's height: {r:?}", z - p[2]));
         match r {
             SpawnResult::SpawnedImmediate { entity, .. } => self.garage.seat = Some((entity, model, looks, 0)),
             SpawnResult::Failed { .. } => push(ToastKind::Warn, format!("{name} can't be spawned now"), now),
             _ => self.garage.pending = Some((model, looks, now)),
         }
+    }
+
+    /// Ground height under the player: a line straight down from his position, skipping the car
+    /// he sits in (or him on foot). The ground he stands on has its collision loaded.
+    fn ground_under(&self, gt: &GameThread, base: u64, rvas: &RvaTable, input: &LocalVehicleInput) -> Option<f32> {
+        let skip = if input.vehicle_entity != 0 { input.vehicle_entity } else { input.local_ped };
+        let h = get_script_handle(gt, base, rvas, skip)?;
+        let p = input.local_pos;
+        crate::sync::markers::los_probe(gt, base, rvas, p, [p[0], p[1], p[2] - GROUND_PROBE_M], h).map(|(hit, _)| hit[2])
     }
 
     /// The spawner finished our car (`true`: it was ours, not a copy).
@@ -202,12 +238,13 @@ impl VehiclesModule {
                 self.pending_releases.push(super::PendingRelease { entity: old, spawned_here: true, ..Default::default() });
             }
             let name = crate::cars_table::name_of(model).unwrap_or("Your car");
-            // 0.20.0 test: the car hung in the air until driven. Slots from the 1.0.2.1 handler:
-            // (vehicle[2], bool, i32, bool) -> bool; zeros are the plain call.
-            let grounded = get_script_handle(gt, base, rvas, entity).and_then(|h| {
+            // Slots from the 1.0.2.1 handler: (vehicle[2], bool, i32, bool) -> bool. Its body
+            // (0xF26720 -> 0xF26870) only stores a place-on-ground request in the car's component
+            // for a later update and returns true for that: `true` is "asked", not "on the ground".
+            let asked = get_script_handle(gt, base, rvas, entity).and_then(|h| {
                 natives::call(gt, base, SET_VEHICLE_ON_GROUND_PROPERLY, &[Arg::Handle(h), Arg::Bool(false), Arg::I32(0), Arg::Bool(false)]).map(natives::ret_bool)
             });
-            self.log_info(logger, format!("[free_tools] in the spawned car {entity:#x}, put on the ground: {grounded:?}"));
+            self.log_info(logger, format!("[free_tools] in the spawned car {entity:#x}, ground request queued: {asked:?}"));
             push(ToastKind::Info, format!("{name} is here"), now);
         } else if tries < 30 {
             self.garage.seat = Some((entity, model, looks, tries + 1));
@@ -243,6 +280,36 @@ impl VehiclesModule {
             learn_parts(book, &parts);
         }
         tune_slots_from(book, &fitted.parts)
+    }
+}
+
+/// Lowest point of the model's box under its origin (`GET_MODEL_DIMENSIONS` min z).
+fn model_min_z(gt: &GameThread, base: u64, model: u64) -> Option<f32> {
+    #[repr(C, align(16))]
+    struct Out([f32; 4]);
+    let (mut min, mut max) = (Out([0.0; 4]), Out([0.0; 4]));
+    natives::call(gt, base, GET_MODEL_DIMENSIONS, &[Arg::U64(model), Arg::U64(min.0.as_mut_ptr() as u64), Arg::U64(max.0.as_mut_ptr() as u64)])?;
+    // Untouched buffers: the game does not know this model.
+    (min.0 != max.0).then_some(min.0[2])
+}
+
+#[cfg(test)]
+mod spawn_height_tests {
+    use super::*;
+
+    #[test]
+    fn car_stands_on_the_ground() {
+        let z = spawn_z_on_ground(Some(10.0), Some(-0.6)).unwrap();
+        assert!((z - 10.65).abs() < 1e-5);
+    }
+
+    #[test]
+    fn unknown_ground_or_size_gives_a_reason() {
+        assert_eq!(spawn_z_on_ground(None, Some(-0.6)), Err("no ground under the player"));
+        assert_eq!(spawn_z_on_ground(Some(f32::NAN), Some(-0.6)), Err("no ground under the player"));
+        assert_eq!(spawn_z_on_ground(Some(10.0), None), Err("car size unknown"));
+        assert_eq!(spawn_z_on_ground(Some(10.0), Some(0.0)), Err("car size unknown"), "a box with no bottom below the origin");
+        assert_eq!(spawn_z_on_ground(Some(10.0), Some(-9.0)), Err("car size unknown"));
     }
 }
 
