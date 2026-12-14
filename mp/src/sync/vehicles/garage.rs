@@ -57,6 +57,12 @@ fn tune_slots_from(book: &std::collections::BTreeMap<u32, Vec<u32>>, fitted: &[(
         .map(|(&slot, items)| TuneSlot { slot, items: items.clone(), current: fitted.iter().find(|p| p.0 == slot).and_then(|p| items.iter().position(|&i| i == p.1)) })
         .collect()
 }
+/// What the last kit read found `(slots, parts)`, for the log line after it.
+static LAST_KIT: std::sync::Mutex<(usize, usize)> = std::sync::Mutex::new((0, 0));
+fn note_kit(slots: usize, parts: usize) {
+    *LAST_KIT.lock().unwrap_or_else(|e| e.into_inner()) = (slots, parts);
+}
+
 /// Most parts one slot lists (a broken array never floods the menu).
 const MAX_SLOT_ITEMS: u32 = 400;
 const MAX_SLOTS: u32 = 64;
@@ -124,9 +130,10 @@ impl VehiclesModule {
                 if !at_wheel {
                     push(ToastKind::Warn, "Sit at the wheel to tune", now);
                 } else if slots.is_empty() {
-                    push(ToastKind::Info, "No other parts seen for this car yet: drive near cars of the same model and Read again", now);
+                    push(ToastKind::Info, "This car has no parts to change", now);
                 }
-                self.log_info(logger, format!("[free_tools] tune: {} slots, {} parts", slots.len(), slots.iter().map(|s| s.items.len()).sum::<usize>()));
+                let (ks, kp) = *LAST_KIT.lock().unwrap_or_else(|e| e.into_inner());
+                self.log_info(logger, format!("[free_tools] tune: {} slots, {} parts (the car's kit: {ks} slots, {kp} parts)", slots.len(), slots.iter().map(|s| s.items.len()).sum::<usize>()));
                 ft::set_tune_slots(slots);
             }
             CarReq::Tune { slot, item } => {
@@ -222,10 +229,18 @@ impl VehiclesModule {
             .as_ref()
             .map(|p| p.iter_live().filter(|e| e.model_hash64 == model && e.ptr as u64 != veh).take(TUNE_LEARN_CARS).filter_map(|e| read_vehicle_looks(gt, base, rvas, slab, e.ptr as u64)).collect())
             .unwrap_or_default();
+        // 0.20.0 after the test: every part the car's kit lists, read like the game's own list
+        // native reads it (memory only); same-model cars around still add what they wear.
+        let kit = vicelink_game::vehicle::read::read_kit_parts(gt, base, rvas, slab, veh);
+        note_kit(kit.len(), kit.values().map(Vec::len).sum());
         let mut seen = TUNE_SEEN.lock().unwrap_or_else(|e| e.into_inner());
         let book = seen.entry(model).or_default();
         for parts in std::iter::once(&fitted.parts).chain(others.iter().map(|l| &l.parts)) {
             learn_parts(book, parts);
+        }
+        for (&slot, items) in &kit {
+            let parts: Vec<(u32, u32)> = items.iter().map(|&i| (slot, i)).collect();
+            learn_parts(book, &parts);
         }
         tune_slots_from(book, &fitted.parts)
     }

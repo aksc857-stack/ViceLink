@@ -24,6 +24,7 @@
 
 pub mod ai;
 pub mod apply;
+pub mod kit;
 pub mod math;
 pub mod read;
 pub mod spawn;

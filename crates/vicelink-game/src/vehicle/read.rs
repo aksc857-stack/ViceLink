@@ -787,6 +787,28 @@ pub fn read_vehicle_looks(
     })
 }
 
+/// Every part each slot of this car can take, from the game's kit data (memory reads only,
+/// see [`crate::vehicle::kit`]). Empty for cars without a kit, aircraft and boats.
+pub fn read_kit_parts(
+    gt: &GameThread,
+    base: u64,
+    rvas: &RvaTable,
+    veh_slab: Option<&PoolSlab>,
+    veh: u64,
+) -> std::collections::BTreeMap<u32, Vec<u32>> {
+    if base == 0 || !classify(veh, veh_slab, rvas).is_road_or_bike() {
+        return std::collections::BTreeMap::new();
+    }
+    let fn_mod = resolve_rva(rvas, "get_veh_mod_comp", RVA_GET_VEH_MOD_COMP);
+    let Some(comp) = ecs_comp(gt, base, rvas, fn_mod, veh_slab, veh) else { return std::collections::BTreeMap::new() };
+    let t = crate::vehicle::kit::KitTables {
+        kit_table: base + resolve_rva(rvas, "veh_kit_table", crate::vehicle::kit::RVA_KIT_TABLE),
+        item_table: base + resolve_rva(rvas, "veh_kit_item_table", crate::vehicle::kit::RVA_ITEM_TABLE),
+        entry_base: base + resolve_rva(rvas, "veh_kit_entry_base", crate::vehicle::kit::RVA_ENTRY_BASE),
+    };
+    crate::vehicle::kit::kit_parts(&crate::vehicle::kit::GameMem, &t, comp)
+}
+
 /// Validates a raw driver seat byte read from `seat_list + 0x00` against `seat_count` (`0..=16`),
 /// falling back to `0` if negative (`-1i8` / `0xFF`) or out of bounds so invalid engine bytes
 /// never shift seat 0 or cause `logical_to_raw_seat` to map passenger seat 1 onto raw seat 0.
