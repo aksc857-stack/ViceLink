@@ -1058,8 +1058,15 @@ fn run_ui_input_loop(
         while let Ok((seq, res)) = browser_rx.try_recv() {
             if seq == browser_fetch_seq {
                 browser_fetch_in_flight = false;
-                if let Err(ref e) = res {
-                    logger.warn(format!("Server browser fetch failed: {e}"));
+                match res {
+                    Err(ref e) => logger.warn(format!("Server browser fetch failed: {e}")),
+                    // What the list showed, so a "not in the browser" report can be checked.
+                    Ok(ref list) => logger.info(format!(
+                        "[browser] list: {} servers ({} co-op, {} through a tunnel)",
+                        list.len(),
+                        list.iter().filter(|s| s.entry.coop).count(),
+                        list.iter().filter(|s| s.entry.uses_tunnel).count()
+                    )),
                 }
                 ctrl.apply_browser_result(res);
             }
