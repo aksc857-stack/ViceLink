@@ -55,6 +55,10 @@ A test version: please play it and send your logs (`/sendlogs`) before the offic
 - The last 5 runs are kept (`ViceLink.1.log` is the run before), with a summary at the end of each session.
 - A hang watcher writes where the game got stuck.
 
+### Co-op (Experimental): who plays whom
+- **Everyone sees who plays Jason, Lucia or their own character**, and can pick from the menu: your own character and back to your story character are done for you; Jason ↔ Lucia uses the game's character wheel. Two or more players may play the same story character. *Needs an in-game test.*
+- **Players on the same mission are told when one game's copy of it ends:** each game runs its own copy, so a mission counts in your story only when you finish it in yours. *Needs an in-game test.* See [docs/COOP.md](docs/COOP.md#does-a-mission-count-for-everyone).
+
 ### Cutscene study (for testers)
 - While a mission cutscene plays, the log notes its time and speed. `/cutscene dump`, `/cutscene rate`, `/cutscene pause` help us learn how to show the same cutscene to every player. `/cutscene off` turns it off.
 

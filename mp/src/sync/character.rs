@@ -83,6 +83,9 @@ pub struct CharacterStatus {
     pub looks: Vec<u32>,
     /// Short state for the menu ("Ready", "Loading model...", "Waiting: in a vehicle"...).
     pub state: String,
+    /// The story character (Jason/Lucia model) last seen under the player (0: not seen yet);
+    /// kept while a body is worn (co-op story picks).
+    pub story_model: u64,
 }
 
 static STATUS: Mutex<Option<CharacterStatus>> = Mutex::new(None);
@@ -807,6 +810,9 @@ impl CharacterModule {
                 set_status(|s| {
                     s.body_model = 0;
                     s.looks.clear();
+                    if profile::is_story_lead(local_model) {
+                        s.story_model = local_model;
+                    }
                 });
                 if want_model == 0 {
                     if self.story.is_some() && !self.in_session {

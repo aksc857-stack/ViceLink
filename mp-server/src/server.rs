@@ -176,6 +176,8 @@ pub struct Server {
     pub registry: EntityRegistry,
     /// Co-op: order of lock-on option votes (a tie goes to the first).
     pub coop_choice_seq: u64,
+    /// Co-op (0.20.0): who plays whom as last sent, and the players who got that list.
+    coop_picks: (Vec<(u16, u8, String)>, Vec<u16>),
     pub started: Instant,
     next_player_id: u16,
     next_ping_nonce: u32,
@@ -317,6 +319,7 @@ impl Server {
             clients: Vec::new(),
             registry: EntityRegistry::new(),
             coop_choice_seq: 0,
+            coop_picks: (Vec::new(), Vec::new()),
             started: now,
             next_player_id: 0,
             next_ping_nonce: 1,
@@ -1988,6 +1991,7 @@ impl Server {
                     self.clients[i].reliable.enqueue(0, p.clone());
                 }
             }
+            out.extend(self.coop_picks_tick(now));
         }
 
         // 4. Flush due reliable events (new roster entries + retransmissions under packet loss).
@@ -2499,6 +2503,61 @@ mod tests {
         let _ = srv.run_command(a, "/coopscene 2", t0);
         let out = srv.run_command(b, "/coopstory 0 0 0", t0);
         assert!(has(&out, 1, SessionEvent::CoopRelease { scene: 2 }));
+    }
+
+    #[test]
+    fn coop_story_roster_goes_to_everyone_and_same_mission_players_are_told() {
+        use crate::session_events::coop_role::{JASON, LUCIA, OWN};
+        let state = |seq: u16, model: u64| {
+            Packet::new(seq, 0, 0, 20, Payload::PlayerState(PlayerStateMsg { player_id: 0, state: PlayerState { model_hash: model, ..PlayerState::default() } }))
+                .encode()
+                .unwrap()
+        };
+        let (lucia, jason) = (STORY_MODELS[0], STORY_MODELS[1]);
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config { coop: true, ..Config::default() }, t0);
+        for n in 1..=4 {
+            let _ = srv.on_datagram(addr(n), &hello_bytes(u32::from(n), &format!("P{n}")), t0);
+        }
+        let ids: Vec<u16> = srv.clients.iter().map(|c| c.id).collect();
+        let _ = srv.on_datagram(addr(1), &state(1, jason), t0);
+        let _ = srv.on_datagram(addr(2), &state(1, jason), t0);
+        let _ = srv.on_datagram(addr(3), &state(1, 0x1234), t0);
+        // P4 sent no state yet: not listed, but gets the list.
+        let picks = |out: &[Datagram], n: u8| events_for(out, addr(n)).iter().filter_map(decode_session_event).find_map(|e| match e {
+            SessionEvent::CoopPicks { you, players } => Some((you, players)),
+            _ => None,
+        });
+        let out = srv.coop_picks_tick(t0);
+        let want = vec![(ids[0], JASON, "P1".to_owned()), (ids[1], JASON, "P2".to_owned()), (ids[2], OWN, "P3".to_owned())];
+        for n in 1..=4u8 {
+            assert_eq!(picks(&out, n), Some((ids[usize::from(n) - 1], want.clone())), "player {n}");
+        }
+        // Nothing changed: nothing sent again.
+        assert!(srv.coop_picks_tick(t0).is_empty());
+        // P2 switches to Lucia (character wheel): everyone gets the new list.
+        let _ = srv.on_datagram(addr(2), &state(2, lucia), t0);
+        let out = srv.coop_picks_tick(t0);
+        assert_eq!(picks(&out, 3).unwrap().1[1], (ids[1], LUCIA, "P2".to_owned()));
+        // Two Jasons on the same mission: told when they start it together and when one copy ends.
+        let _ = srv.on_datagram(addr(2), &state(3, jason), t0);
+        let _ = srv.run_command(ids[0], "/coopstory 1 0 abc", t0);
+        let out = srv.run_command(ids[1], "/coopstory 1 0 abc", t0);
+        let info = |out: &[Datagram], n: u8, part: &str| {
+            events_for(out, addr(n)).iter().filter_map(decode_session_event).any(|e| matches!(e, SessionEvent::Info { ref text } if text.contains(part)))
+        };
+        assert!(info(&out, 2, "P1 play this mission too"));
+        let out = srv.run_command(ids[0], "/coopstory 0 0 0", t0);
+        assert!(info(&out, 2, "P1's copy of this mission ended") && info(&out, 1, "P2 still play this mission"));
+        assert!(!info(&out, 3, "mission ended"), "not on that mission: not told");
+        // A different mission: nobody told.
+        let _ = srv.run_command(ids[0], "/coopstory 1 0 def", t0);
+        let out = srv.run_command(ids[0], "/coopstory 0 0 0", t0);
+        assert!(!info(&out, 2, "ended"));
+        // Without coop: no list.
+        let mut plain = Server::new(Config::default(), t0);
+        let _ = plain.on_datagram(addr(1), &hello_bytes(1, "A"), t0);
+        assert!(plain.coop_picks_tick(t0).is_empty());
     }
 
     #[test]

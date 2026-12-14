@@ -472,7 +472,7 @@ impl Server {
             if story.0 && !was.0 { "; story character rules wait until the mission ends, and this player owns the people around it" } else { "" }
         ));
         let ids: Vec<u16> = self.clients.iter().filter(|c| c.id != sender && c.caps & caps::COOP != 0).map(|c| c.id).collect();
-        let mut out = Vec::new();
+        let mut out = self.coop_same_mission_lines(sender, was, story, now);
         for id in ids {
             out.extend(self.send_event(id, 0, crate::session_events::encode_coop_story(sender, story.0, story.1, h), now));
         }
@@ -483,6 +483,80 @@ impl Server {
         } else if story.1 && !was.1 {
             out.extend(self.coop_tell_waiting_players(sender, now));
         }
+        out
+    }
+
+    /// Co-op (0.20.0): who plays Jason, Lucia or their own character, read from the model each
+    /// player's states show (two may play the same one). Sent to every co-op player when it
+    /// changes and to each newcomer once (1 Hz, with the roster).
+    pub(super) fn coop_picks_tick(&mut self, now: Instant) -> Vec<Datagram> {
+        use crate::session_events::coop_role;
+        if !self.cfg.coop {
+            return Vec::new();
+        }
+        let picks: Vec<(u16, u8, String)> = self
+            .clients
+            .iter()
+            .filter(|c| c.caps & caps::COOP != 0 && !c.tools.invisible)
+            .filter_map(|c| {
+                let role = match c.last_state?.model_hash {
+                    0 => return None,
+                    m if m == super::STORY_MODELS[1] => coop_role::JASON,
+                    m if m == super::STORY_MODELS[0] => coop_role::LUCIA,
+                    _ => coop_role::OWN,
+                };
+                Some((c.id, role, c.name.clone()))
+            })
+            .collect();
+        if picks != self.coop_picks.0 {
+            let desc: Vec<String> = picks.iter().map(|(_, r, n)| format!("{n}: {}", ["Jason", "Lucia", "own character"][usize::from(*r)])).collect();
+            self.cfg.logger.info(format!("[coop] who plays whom: {}", if desc.is_empty() { "nobody yet".into() } else { desc.join(", ") }));
+            self.coop_picks = (picks, Vec::new());
+        }
+        let to: Vec<u16> = self.clients.iter().filter(|c| c.caps & caps::COOP != 0 && !self.coop_picks.1.contains(&c.id)).map(|c| c.id).collect();
+        let mut out = Vec::new();
+        for id in to {
+            self.coop_picks.1.push(id);
+            let payload = crate::session_events::encode_coop_picks(id, &self.coop_picks.0);
+            out.extend(self.send_event(id, 0, payload, now));
+        }
+        let clients = &self.clients;
+        self.coop_picks.1.retain(|id| clients.iter().any(|c| c.id == *id));
+        out
+    }
+
+    /// Co-op: each game runs its own copy of a mission, so it counts in a player's story only
+    /// when their own copy ends. Players on the same mission (same mission hash) are told when
+    /// one copy ends (the game does not tell us passed or failed) and when they start it together.
+    fn coop_same_mission_lines(&mut self, sender: u16, was: (bool, bool, u32), story: (bool, bool, u32), now: Instant) -> Vec<Datagram> {
+        let hash = if story.0 && !was.0 { story.2 } else if was.0 && !story.0 { was.2 } else { return Vec::new() };
+        if hash == 0 {
+            return Vec::new();
+        }
+        let others: Vec<u16> = self
+            .clients
+            .iter()
+            .filter(|c| c.id != sender && c.caps & caps::COOP != 0 && c.coop_story.0 && c.coop_story.2 == hash)
+            .map(|c| c.id)
+            .collect();
+        if others.is_empty() {
+            return Vec::new();
+        }
+        let name = self.name_of(sender);
+        let names = others.iter().map(|&id| self.name_of(id)).collect::<Vec<_>>().join(", ");
+        let mut out = Vec::new();
+        if story.0 {
+            self.cfg.logger.info(format!("[coop] {name} starts mission {hash:#x} that {names} also play: each game runs its own copy"));
+            let line = format!("{names} play this mission too. Each game runs its own copy: it counts in your story when you finish it in yours");
+            out.extend(self.tell(sender, &line, now));
+            return out;
+        }
+        self.cfg.logger.info(format!("[coop] {name}'s copy of mission {hash:#x} ended; still on it: {names}"));
+        let line = format!("{name}'s copy of this mission ended (passed, failed or quit: the game does not say). Yours goes on: finish it in your game so it counts in your story");
+        for id in others {
+            out.extend(self.tell(id, &line, now));
+        }
+        out.extend(self.tell(sender, &format!("{names} still play this mission in their own game: it counts for them when they finish it"), now));
         out
     }
 
