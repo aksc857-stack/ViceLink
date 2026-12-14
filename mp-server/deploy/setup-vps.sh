@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
-# Prepares a fresh Debian or Ubuntu VPS for the Vice Link dedicated server. Run once as root:
+# A copy made on Windows may have CRLF line ends: fix this file and run it again. (Must stay
+# before any other command: with CRLF only the trailing comment of the next line gets the \r.)
+if [ -f "$0" ] && grep -qU $'\r' "$0" 2>/dev/null; then sed -i 's/\r$//' "$0" && exec bash "$0" "$@"; fi #
+# Prepares a fresh Debian or Ubuntu VPS for the Vice Link dedicated server. Run once with sudo:
 #
-#   sudo bash setup-vps.sh [--user NAME] [--game-port 27460] [--repo URL]
+#   sudo bash setup-vps.sh [--user NAME] [--game-port 27460] [--repo URL] [--no-docker]
 #
+# Images that forbid root SSH log you in as their own user (Aruba Debian: "debian", Ubuntu
+# cloud images: "ubuntu"): run it with sudo from that user and it becomes the admin user
+# (the default is the user who ran sudo, else "deploy").
 # It is safe to run again: every step checks first and says what it did or skipped.
-#  1. Installs updates tools, git, curl, ufw, unattended-upgrades and Docker (Docker's own apt repo).
-#  2. Creates a non-root admin user (default "deploy") with sudo and docker rights.
+#  1. Installs updates tools, git, curl, ufw, unattended-upgrades and Docker (Docker's own apt
+#     repo; --no-docker skips it, for the systemd install with install.sh).
+#  2. Creates the admin user if needed, with sudo (and docker) rights.
 #  3. SSH: key-only login, no root login. Only done when the admin user has a working key
-#     (copied from root's authorized_keys if needed), so nobody gets locked out.
+#     (copied from root's or the sudo user's authorized_keys if needed), so nobody gets
+#     locked out.
 #  4. Firewall: allows only SSH (the port(s) sshd listens on, tcp) and the game port (udp).
 #  5. Automatic security updates.
 #  6. Creates /opt/vicelink/{data,deploy-backups}, clones the repository (with --repo) and
@@ -15,9 +23,11 @@
 # No secrets are written by this script.
 set -euo pipefail
 
-ADMIN_USER="deploy"
+ADMIN_USER="${SUDO_USER:-}"
+[ -n "$ADMIN_USER" ] && [ "$ADMIN_USER" != "root" ] || ADMIN_USER="deploy"
 GAME_PORT="27460"
 REPO_URL=""
+WITH_DOCKER=1
 BASE="/opt/vicelink"
 DATA_UID="10001"
 
@@ -29,12 +39,13 @@ while [ "$#" -gt 0 ]; do
         --user) ADMIN_USER="${2:?--user needs a name}"; shift 2 ;;
         --game-port) GAME_PORT="${2:?--game-port needs a number}"; shift 2 ;;
         --repo) REPO_URL="${2:?--repo needs a URL}"; shift 2 ;;
-        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+        --no-docker) WITH_DOCKER=0; shift ;;
+        -h|--help) sed -n '5,24p' "$0"; exit 0 ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
 done
 
-[ "$(id -u)" -eq 0 ] || die "run as root (sudo bash $0)"
+[ "$(id -u)" -eq 0 ] || die "run it with sudo: sudo bash $0 (root SSH not needed)"
 [[ "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid user name: $ADMIN_USER"
 [[ "$GAME_PORT" =~ ^[0-9]+$ ]] && [ "$GAME_PORT" -ge 1 ] && [ "$GAME_PORT" -le 65535 ] || die "invalid game port: $GAME_PORT"
 
@@ -51,7 +62,9 @@ say "Installing base packages"
 apt-get update -q
 apt-get install -y -q ca-certificates curl git ufw unattended-upgrades openssh-server sudo
 
-if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+if [ "$WITH_DOCKER" -eq 0 ]; then
+    say "--no-docker: Docker not installed (use install.sh for the systemd service)"
+elif command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     say "Docker and the compose plugin are already installed: skipped"
 else
     say "Installing Docker from Docker's apt repository"
@@ -72,7 +85,8 @@ else
     useradd --create-home --shell /bin/bash "$ADMIN_USER"
     say "Created user $ADMIN_USER (no password: it logs in with an SSH key)"
 fi
-usermod -aG sudo,docker "$ADMIN_USER"
+usermod -aG sudo "$ADMIN_USER"
+if getent group docker >/dev/null; then usermod -aG docker "$ADMIN_USER"; fi
 SUDOERS="/etc/sudoers.d/90-vicelink-$ADMIN_USER"
 if [ ! -f "$SUDOERS" ]; then
     # Key-only login means the user has no password to type for sudo.
@@ -86,10 +100,15 @@ fi
 # 3. SSH keys, then key-only login ---------------------------------------------------------
 USER_HOME="$(getent passwd "$ADMIN_USER" | cut -d: -f6)"
 AUTH_KEYS="$USER_HOME/.ssh/authorized_keys"
-if [ ! -s "$AUTH_KEYS" ] && [ -s /root/.ssh/authorized_keys ]; then
+# Keys to copy when the admin user has none: root's, or (no root SSH) the sudo user's.
+KEY_SOURCE=""
+for f in /root/.ssh/authorized_keys "$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)/.ssh/authorized_keys"; do
+    if [ -z "$KEY_SOURCE" ] && [ -s "$f" ] && [ "$f" != "$AUTH_KEYS" ]; then KEY_SOURCE="$f"; fi
+done
+if [ ! -s "$AUTH_KEYS" ] && [ -n "$KEY_SOURCE" ]; then
     install -d -m 0700 -o "$ADMIN_USER" -g "$ADMIN_USER" "$USER_HOME/.ssh"
-    install -m 0600 -o "$ADMIN_USER" -g "$ADMIN_USER" /root/.ssh/authorized_keys "$AUTH_KEYS"
-    say "Copied root's SSH keys to $ADMIN_USER"
+    install -m 0600 -o "$ADMIN_USER" -g "$ADMIN_USER" "$KEY_SOURCE" "$AUTH_KEYS"
+    say "Copied the SSH keys in $KEY_SOURCE to $ADMIN_USER"
 fi
 
 key_ok=0
@@ -142,6 +161,10 @@ say "Automatic security updates: on"
 
 # 6. Folders and the source ----------------------------------------------------------------
 install -d -m 0755 "$BASE"
+if [ "$WITH_DOCKER" -eq 0 ]; then
+    say "Done. Next: sudo bash install.sh (installs the server as a systemd service)"
+    exit 0
+fi
 install -d -m 0750 -o "$DATA_UID" -g "$DATA_UID" "$BASE/data"
 install -d -m 0750 "$BASE/deploy-backups"
 say "Data folder: $BASE/data (owned by uid $DATA_UID, the server inside the container)"

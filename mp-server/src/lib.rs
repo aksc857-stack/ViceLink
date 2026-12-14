@@ -17,7 +17,9 @@ pub mod config;
 pub mod fsutil;
 pub mod heartbeat;
 pub mod logging;
+pub mod perf;
 pub mod registry;
+pub mod release;
 pub mod server;
 pub mod session_events;
 pub mod tunnel;
@@ -26,7 +28,7 @@ pub mod ws;
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -40,6 +42,7 @@ pub use config::{
 };
 pub mod winhttp;
 pub use logging::{LogCallback, LogLevel, Logger};
+pub use perf::PerfReport;
 pub use registry::{EntityRegistry, LeaveTransferOutcome, TrackedEntity};
 pub use server::{Client, Datagram, Server, ServerInfo};
 pub use session_events::{
@@ -57,6 +60,10 @@ const MAINTENANCE_TICK: Duration = Duration::from_millis(20);
 const MIN_WIRE_BYTES: usize = 5;
 /// UDP socket read timeout so reader threads notice shutdown promptly.
 const UDP_READ_TIMEOUT: Duration = Duration::from_millis(50);
+/// Most UDP sender threads ([`UdpSenders`]).
+const MAX_SENDER_THREADS: usize = 4;
+/// Batches waiting per sender thread (~0.2 s of a 200-player server) before packets are dropped.
+const SENDER_QUEUE_BATCHES: usize = 256;
 
 /// Internal control messages sent from [`ServerHandle`] to the server thread.
 enum Control {
@@ -64,6 +71,8 @@ enum Control {
     KickName { name: String, reason: Option<String> },
     /// A console line run as admin; the replies go back on `reply`.
     Console { line: String, reply: Sender<Vec<String>> },
+    /// Load numbers since the last request (see [`perf`]).
+    Perf { reply: Sender<PerfReport> },
     Stop,
 }
 
@@ -101,6 +110,75 @@ impl Sockets {
         };
         if let Some(s) = sock {
             let _ = s.send_to(bytes, addr);
+        }
+    }
+}
+
+/// UDP sends run off the server thread: the load test showed nearly all of that thread's time
+/// went into `send_to` (game logic was ~5 %). Each address always uses the same sender thread,
+/// so a player's packets keep their order. A full queue drops packets, as a full network
+/// link would, instead of letting delays and memory grow without end.
+struct UdpSenders {
+    txs: Vec<mpsc::SyncSender<Vec<Datagram>>>,
+    threads: Vec<JoinHandle<()>>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl UdpSenders {
+    fn start(socks: &Arc<Sockets>) -> io::Result<Self> {
+        let n = std::thread::available_parallelism().map_or(1, usize::from).saturating_sub(1).clamp(1, MAX_SENDER_THREADS);
+        let mut senders = Self { txs: Vec::new(), threads: Vec::new(), dropped: Arc::new(AtomicU64::new(0)) };
+        for _ in 0..n {
+            let (tx, rx) = mpsc::sync_channel::<Vec<Datagram>>(SENDER_QUEUE_BATCHES);
+            let socks = Arc::clone(socks);
+            senders.threads.push(std::thread::Builder::new().name("g2a-mp-udp-tx".into()).spawn(move || {
+                for batch in rx {
+                    for d in &batch {
+                        socks.send(d);
+                    }
+                }
+            })?);
+            senders.txs.push(tx);
+        }
+        Ok(senders)
+    }
+
+    fn shard(addr: &SocketAddr, n: usize) -> usize {
+        let ip = match addr.ip() {
+            IpAddr::V4(a) => u64::from(u32::from(a)),
+            IpAddr::V6(a) => a.octets().iter().fold(0u64, |h, b| h.rotate_left(8) ^ u64::from(*b)),
+        };
+        ((ip ^ (u64::from(addr.port()) << 32)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as usize % n
+    }
+
+    fn send(&self, out: Vec<Datagram>) {
+        let n = self.txs.len();
+        if out.is_empty() || n == 0 {
+            return;
+        }
+        let mut shards: Vec<Vec<Datagram>> = (0..n).map(|_| Vec::new()).collect();
+        if n == 1 {
+            shards[0] = out;
+        } else {
+            for d in out {
+                shards[Self::shard(&d.0, n)].push(d);
+            }
+        }
+        for (tx, batch) in self.txs.iter().zip(shards) {
+            if batch.is_empty() {
+                continue;
+            }
+            if let Err(mpsc::TrySendError::Full(b) | mpsc::TrySendError::Disconnected(b)) = tx.try_send(batch) {
+                self.dropped.fetch_add(b.len() as u64, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Sends what is queued, then ends the threads.
+    fn finish(self) {
+        drop(self.txs);
+        for t in self.threads {
+            let _ = t.join();
         }
     }
 }
@@ -300,6 +378,14 @@ impl ServerHandle {
         rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default()
     }
 
+    /// Load numbers (packets, bytes, tick times, CPU) since the previous call or the start;
+    /// `None` if the server is gone. Each call starts a new measuring window.
+    pub fn perf(&self) -> Option<PerfReport> {
+        let (reply, rx) = mpsc::channel();
+        self.ctrl_tx.send(Control::Perf { reply }).ok()?;
+        rx.recv_timeout(Duration::from_secs(5)).ok()
+    }
+
     /// `true` after an `update-notice` countdown reached 0: shut down like `stop`.
     pub fn exit_requested(&self) -> bool {
         self.exit_requested.load(Ordering::Relaxed)
@@ -428,6 +514,24 @@ fn serve(
             socks.send(d);
         }
     };
+    let senders = UdpSenders::start(&socks)?;
+    let mut perf = perf::PerfWindow::new(Instant::now());
+    // Sends a batch (WebSocket peers here, UDP through the sender threads), counted for `perf`.
+    let emit = |perf: &mut perf::PerfWindow, out: Vec<Datagram>| {
+        let started = Instant::now();
+        perf.pkts_out += out.len() as u64;
+        let mut udp = Vec::with_capacity(out.len());
+        for d in out {
+            perf.bytes_out += d.1.len() as u64;
+            if ws::WsHub::is_ws_addr(d.0) {
+                send_datagram(&d, &socks, ws_hub.as_ref());
+            } else {
+                udp.push(d);
+            }
+        }
+        senders.send(udp);
+        perf.sending += started.elapsed();
+    };
 
     let mut readers = Vec::new();
     for s in [socks.v4.as_ref(), socks.v6.as_ref()].into_iter().flatten() {
@@ -478,26 +582,27 @@ fn serve(
 
         match pkt_rx.recv_timeout(wait) {
             Ok((src, bytes)) => {
-                let now = Instant::now();
-                let out = server.on_datagram(src, &bytes, now);
+                let started = Instant::now();
+                perf.pkts_in += 1;
+                perf.bytes_in += bytes.len() as u64;
+                let out = server.on_datagram(src, &bytes, started);
                 sync_snapshots(&server);
-                for d in out {
-                    send_datagram(&d, &socks, ws_hub.as_ref());
-                }
+                emit(&mut perf, out);
                 // Drain burst immediately with zero sleep (capped per batch to keep control responsive).
                 for _ in 0..255 {
                     match pkt_rx.try_recv() {
                         Ok((src, bytes)) => {
                             let now = Instant::now();
+                            perf.pkts_in += 1;
+                            perf.bytes_in += bytes.len() as u64;
                             let out = server.on_datagram(src, &bytes, now);
                             sync_snapshots(&server);
-                            for d in out {
-                                send_datagram(&d, &socks, ws_hub.as_ref());
-                            }
+                            emit(&mut perf, out);
                         }
                         Err(_) => break,
                     }
                 }
+                perf.busy += started.elapsed();
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -510,24 +615,23 @@ fn serve(
                 Control::KickId { player_id, reason } => {
                     let out = server.kick(player_id, reason.as_deref(), now);
                     sync_snapshots(&server);
-                    for d in out {
-                        send_datagram(&d, &socks, ws_hub.as_ref());
-                    }
+                    emit(&mut perf, out);
                 }
                 Control::KickName { name, reason } => {
                     let out = server.kick_by_name(&name, reason.as_deref(), now);
                     sync_snapshots(&server);
-                    for d in out {
-                        send_datagram(&d, &socks, ws_hub.as_ref());
-                    }
+                    emit(&mut perf, out);
                 }
                 Control::Console { line, reply } => {
                     let out = server.console_command(&line, now);
                     let _ = reply.send(server.take_console_out());
                     sync_snapshots(&server);
-                    for d in out {
-                        send_datagram(&d, &socks, ws_hub.as_ref());
-                    }
+                    emit(&mut perf, out);
+                }
+                Control::Perf { reply } => {
+                    let mut report = perf.take(now);
+                    report.dropped_out = senders.dropped.swap(0, Ordering::Relaxed);
+                    let _ = reply.send(report);
                 }
                 Control::Stop => {
                     stop.store(true, Ordering::Relaxed);
@@ -547,13 +651,15 @@ fn serve(
                 exit_requested.store(true, Ordering::Relaxed);
             }
             sync_snapshots(&server);
-            for d in out {
-                send_datagram(&d, &socks, ws_hub.as_ref());
-            }
+            emit(&mut perf, out);
+            let took = now.elapsed();
+            perf.record_tick(took);
+            perf.busy += took;
         }
     }
 
-    // Notify remaining clients and tear down transports cleanly.
+    // Notify remaining clients (after everything queued) and tear down transports cleanly.
+    senders.finish();
     for d in server.stop_all(Instant::now()) {
         send_datagram(&d, &socks, ws_hub.as_ref());
     }

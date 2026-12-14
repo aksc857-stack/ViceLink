@@ -9,7 +9,7 @@ use std::time::Duration;
 use vicelink_mp_proto::math::vec3_dist;
 use vicelink_mp_proto::{
     DEFAULT_PLAYER_TICK_HZ, DEFAULT_TRAFFIC_TICK_HZ, DEFAULT_VEHICLE_TICK_HZ, MAX_NAME_BYTES,
-    MAX_SERVER_NAME_BYTES, caps,
+    MAX_PASSWORD_BYTES, MAX_SERVER_NAME_BYTES, caps,
 };
 
 use crate::logging::Logger;
@@ -21,8 +21,8 @@ pub const DEFAULT_MAX_PLAYERS: u8 = 8;
 /// Most players in a co-op session.
 pub const COOP_MAX_PLAYERS: u8 = 6;
 
-/// Hard upper bound for `max_players` in configuration.
-pub const MAX_PLAYERS_LIMIT: u8 = 64;
+/// Hard upper bound for `max_players` in configuration (fits the `u8` player counts on the wire).
+pub const MAX_PLAYERS_LIMIT: u8 = 200;
 /// Default client inactivity timeout (seconds).
 pub const DEFAULT_TIMEOUT_SECS: u64 = 10;
 /// Default server settings file name beside the standalone executable.
@@ -391,7 +391,8 @@ name = Vice Link Server
 ; UDP port to listen on (default 27460).
 port = 27460
 
-; Maximum simultaneous players (1 to 64, default 8).
+; Maximum simultaneous players (1 to 200, default 8). More than 64 needs a strong machine:
+; see docs/HOSTING.md (hardware) and docs/LOADTEST.md.
 max_players = 8
 
 ; Advertise this server as public in INFO responses (true or false).
@@ -410,7 +411,15 @@ nearby_chat_m = 40
 
 ; Password for /login in chat. An admin can /kick, /ban, /unban and /announce. Leave blank to
 ; have no admins. Bans are kept in bans.txt next to this file.
+; It must be strong or the server will not start: at least 12 characters with 3 of these 4:
+; capital letters, small letters, numbers, symbols; not a common password. No ; in it (that
+; starts a comment here). Make one with: vicelink-server gen-password
+; Never reuse a password from anywhere else: game traffic is not encrypted yet.
 ; admin_password =
+
+; Join password: players type it on the Join page (blank = anyone with the address can join).
+; Same rules as admin_password, at most 32 characters.
+; password =
 
 ; Proximity voice: how far players hear each other, in metres (0 turns voice off).
 voice_range_m = 60
@@ -581,6 +590,13 @@ impl Config {
             "admin_password" => {
                 self.admin_password = v.trim().to_owned();
             }
+            "password" | "join_password" => {
+                let pw = v.trim();
+                if pw.len() > MAX_PASSWORD_BYTES {
+                    return Err(format!("password: at most {MAX_PASSWORD_BYTES} bytes (the game sends no more)"));
+                }
+                self.password = pw.to_owned();
+            }
             // 0.9.0: renamed so the 0.8.0 template's `npc_sync = true` turns off; old key ignored.
             "npc_sync" => {}
             "shared_npcs" => {
@@ -743,6 +759,81 @@ impl Config {
     }
 }
 
+/// Letters-only cores of passwords everyone tries first. A password whose letters are one of
+/// these (plus digits and symbols) is weak however long it is: `Password1234!`, `Vicelink2026?`.
+const COMMON_PASSWORD_WORDS: &[&str] = &[
+    "password", "passwort", "passw", "pass", "admin", "administrator", "root", "qwerty", "qwertyuiop", "asdf",
+    "asdfgh", "asdfghjkl", "zxcvbnm", "azerty", "letmein", "welcome", "iloveyou", "monkey", "dragon",
+    "master", "login", "abc", "abcdef", "abcdefgh", "changeme", "secret", "server", "vicelink", "gta",
+    "gtavi", "gtasix", "vice", "vicecity", "leonida", "jason", "lucia", "football", "baseball", "superman",
+    "batman", "trustno", "sunshine", "princess", "shadow", "michael", "test", "testing", "default", "guest",
+    "user", "owner", "",
+];
+/// Whole passwords that are common and long enough to pass the length rule.
+const COMMON_PASSWORDS: &[&str] = &[
+    "123456789012", "1234567890123", "12345678901234", "1q2w3e4r5t6y", "1qaz2wsx3edc", "q1w2e3r4t5y6",
+    "qazwsxedcrfv", "zaq12wsxcde3", "!qaz2wsx#edc", "1q2w3e4r5t6y7u", "0987654321!@", "!@#$%^&*()_+",
+];
+
+/// Why `pw` is not strong enough, or `None` when it is. The rules: at least 12 characters,
+/// 3 of 4 kinds (capital, small, number, symbol), and not a common password.
+pub fn password_weakness(pw: &str) -> Option<String> {
+    if pw.chars().count() < 12 {
+        return Some("it has fewer than 12 characters".into());
+    }
+    let kinds = [
+        pw.chars().any(|c| c.is_uppercase()),
+        pw.chars().any(|c| c.is_lowercase()),
+        pw.chars().any(|c| c.is_ascii_digit()),
+        pw.chars().any(|c| !c.is_alphanumeric()),
+    ];
+    if kinds.iter().filter(|k| **k).count() < 3 {
+        return Some("it needs 3 of these 4: capital letters, small letters, numbers, symbols".into());
+    }
+    let lower = pw.to_lowercase();
+    let letters: String = lower.chars().filter(|c| c.is_alphabetic()).collect();
+    if COMMON_PASSWORDS.contains(&lower.as_str()) || COMMON_PASSWORD_WORDS.contains(&letters.as_str()) {
+        return Some("it is a common password (a common word plus numbers or symbols)".into());
+    }
+    None
+}
+
+impl Config {
+    /// Every set password that is too weak for a dedicated server, as `setting: reason` lines.
+    pub fn weak_passwords(&self) -> Vec<String> {
+        [("admin_password", &self.admin_password), ("password", &self.password)]
+            .into_iter()
+            .filter(|(_, pw)| !pw.is_empty())
+            .filter_map(|(key, pw)| password_weakness(pw).map(|why| format!("{key} is too weak: {why}")))
+            .collect()
+    }
+}
+
+/// [`DEFAULT_INI`] with `settings` filled in (the setup scripts use it through
+/// `vicelink-server new-config`): each `key = value` replaces that key's line or its commented
+/// example, or is added at the end. Every value must be a valid setting.
+pub fn default_ini_with(settings: &[(&str, &str)]) -> Result<String, String> {
+    let mut lines: Vec<String> = DEFAULT_INI.lines().map(str::to_owned).collect();
+    for (key, value) in settings {
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if value.contains([';', '\r', '\n']) {
+            return Err(format!("{key}: no ; or line breaks in a value (; starts a comment)"));
+        }
+        Config::default().set(&key, value)?;
+        let is_key = |l: &String| {
+            let t = l.trim_start_matches(';').trim();
+            t.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(&key))
+        };
+        let line = format!("{key} = {value}");
+        match lines.iter().position(is_key) {
+            Some(i) => lines[i] = line,
+            None => lines.push(line),
+        }
+    }
+    Ok(lines.join("\n") + "\n")
+}
+
 /// Default INI path (`vicelink-mp-server.ini` beside the executable).
 pub fn default_ini_path() -> PathBuf {
     std::env::current_exe()
@@ -755,6 +846,48 @@ pub fn default_ini_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weak_passwords_are_named_and_strong_ones_pass() {
+        for weak in ["", "short1A!", "alllowercaseletters", "ALLUPPER12345", "Password1234!", "Vicelink-2026?", "123456789012", "1q2w3e4r5t6y"] {
+            assert!(password_weakness(weak).is_some(), "{weak}");
+        }
+        for strong in ["Tr0ub4dor&3xyz", "kV7-pq9!Zr2m", "correct horse Battery 9"] {
+            assert_eq!(password_weakness(strong), None, "{strong}");
+        }
+        let mut cfg = Config::default();
+        assert!(cfg.weak_passwords().is_empty(), "blank = none, allowed");
+        assert!(cfg.apply_ini("admin_password = admin12345!\npassword = kV7-pq9!Zr2m").is_empty());
+        assert_eq!(cfg.password, "kV7-pq9!Zr2m");
+        let weak = cfg.weak_passwords();
+        assert_eq!(weak.len(), 1);
+        assert!(weak[0].starts_with("admin_password is too weak"), "{weak:?}");
+        assert!(cfg.set("password", &"x".repeat(33)).is_err(), "the game sends at most 32 bytes");
+    }
+
+    #[test]
+    fn setup_scripts_fill_in_the_default_ini() {
+        let pw = "kV7-pq9!Zr2m";
+        let text = default_ini_with(&[("name", "My City"), ("max_players", "64"), ("host_name", "Owner"), ("admin_password", pw), ("port", "27461")]).unwrap();
+        let mut cfg = Config::default();
+        assert!(cfg.apply_ini(&text).is_empty());
+        assert_eq!((cfg.name.as_str(), cfg.max_players, cfg.host_name.as_deref(), cfg.admin_password.as_str(), cfg.port), ("My City", 64, Some("Owner"), pw, 27461));
+        assert_eq!(text.matches("name = My City").count(), 1, "replaced, not added");
+        assert!(text.contains("; It must be strong"), "the notes stay");
+        assert!(default_ini_with(&[("name", "a;b")]).is_err());
+        assert!(default_ini_with(&[("max_players", "lots")]).is_err());
+        assert!(default_ini_with(&[("colour", "red")]).is_err());
+    }
+
+    #[test]
+    fn max_players_goes_to_200() {
+        let mut cfg = Config::default();
+        cfg.set("max_players", "200").unwrap();
+        assert_eq!(cfg.max_players, 200);
+        cfg.set("max_players", "255").unwrap();
+        assert_eq!(cfg.max_players, MAX_PLAYERS_LIMIT);
+        assert!(cfg.set("max_players", "256").is_err());
+    }
 
     #[test]
     fn default_ini_parses_cleanly() {

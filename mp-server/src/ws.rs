@@ -21,7 +21,7 @@ use vicelink_mp_proto::outbox::{PopError, SharedOutbox, stream_key};
 /// Minimum datagram bytes forwarded to the server (enough for `peek_version` on legacy/bad packets).
 const MIN_WIRE_BYTES: usize = 5;
 /// Maximum simultaneous WebSocket connections (headroom above max players for reconnects).
-pub const MAX_WS_PEERS: usize = 64;
+pub const MAX_WS_PEERS: usize = crate::config::MAX_PLAYERS_LIMIT as usize + 32;
 /// Maximum HTTP upgrade request header size accepted on the loopback listener.
 const MAX_HANDSHAKE_BYTES: usize = 8192;
 /// Periodic WebSocket Ping interval to keep connections alive past Cloudflare's 100 s idle timeout.

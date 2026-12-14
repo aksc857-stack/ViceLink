@@ -3,5 +3,6 @@
 !Cargo.lock
 !crates/vicelink-mp-proto/
 !mp-server/
+!mp/src/weapons_table.rs
 **/target/
 mp-server/deploy/.env

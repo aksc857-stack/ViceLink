@@ -13,14 +13,19 @@
 | **منفذ UDP واحد مفتوح** | `27460` افتراضياً، مفتوح في جدار الحماية (وفي الراوتر إذا كنت في البيت). |
 | **اختياري: اسم دومين** | اسم مثل `play.example.com` يشير إلى عنوانك، أسهل من الأرقام. |
 
-**الحجم (تقدير، لم يُقَس بعد):**
+**الحجم.** السيرفر يشغّل منطق اللعب على خيط (thread) واحد، ويرسل الحزم من 4 خيوط أخرى على الأكثر. أغلب شغله هو *الإرسال*: حركة كل لاعب تُرسل لكل لاعب قريب منه، فالحِمل يكبر بسرعة كلما تجمّع اللاعبون في مكان واحد. الأرقام هنا **تقديرات** من اختبار حِمل على كمبيوتر مكتبي واحد (شبكة داخلية loopback، والبوتات على نفس الجهاز؛ [LOADTEST.md](LOADTEST.md))، وليست من لاعبين حقيقيين على VPS بعد. جرّب اختبار الحِمل على جهازك قبل أن تَعِد بـ 200 لاعب.
 
-| | التقدير |
-| --- | --- |
-| المعالج | نواة واحدة تكفي من 2 إلى 30 لاعباً. |
-| الذاكرة | السيرفر يستعمل أقل من 100 MB. لكن بناءه على الـ VPS (وهذا ما يفعله `deploy.sh`) يحتاج حوالي 2 GB، أو أضف swap. |
-| القرص | حوالي 10 GB فارغة: النظام وDocker وملفات البناء والسجلات (14 يوماً) والنسخ الاحتياطية. |
-| الإنترنت | كل لاعب يرسل حوالي 30 تحديثاً صغيراً في الثانية، والسيرفر يرسلها لمن هو قريب منه. احسب تقريباً 50 إلى 100 kbit/s لكل لاعب مقابل كل لاعب قريب منه: 16 لاعباً معاً قد يصلون إلى بضعة Mbit/s رفع. الاستهلاك الشهري حسب وقت اللعب؛ VPS بـ 1 TB في الشهر أو أكثر يكفي براحة. |
+| اللاعبون | المعالج (تقدير) | الذاكرة | الرفع إذا لعب الجميع في مكان واحد (أسوأ حالة) | الرفع إذا توزعوا على الخريطة |
+| --- | --- | --- | --- | --- |
+| حتى 32 | 1 vCPU | 512 MB | حوالي 100 Mbit/s | من 5 إلى 20 Mbit/s |
+| حتى 64 | 2 vCPU | 1 GB | حوالي 400 Mbit/s | من 20 إلى 60 Mbit/s |
+| حتى 200 | 4 vCPU مخصصة أو أكثر | 2 GB | أكثر من 1 Gbit/s | من 100 إلى 300 Mbit/s |
+
+- ما قِسناه على جهاز الاختبار: 50 بوت في تجمّع واحد استعملوا من 0.6 إلى 1.3 نواة وأرسل السيرفر 252 Mbit/s؛ و200 بوت في 4 تجمعات (50 في كل واحد) استعملوا حوالي 3.7 نواة وأرسل السيرفر حوالي 1 Gbit/s، أكثر مما تحمله الشبكة الداخلية للجهاز بدون ضياع بعض الحزم. الشبكة الحقيقية تضيف حوالي 28 بايت لكل حزمة.
+- التجمّع هو ما يكلّف: 200 لاعب موزعون على الخريطة يحتاجون أقل بكثير من 200 لاعب في شارع واحد.
+- بناء السيرفر على الـ VPS (`deploy.sh`) يحتاج حوالي 2 GB ذاكرة (أو swap). أما `install.sh` فيحمّل برنامجاً جاهزاً.
+- القرص: حوالي 10 GB فارغة للنظام والسجلات (14 يوماً) والنسخ الاحتياطية. الاستهلاك الشهري حسب وقت اللعب: راجع حد الاستهلاك في الـ VPS.
+- أكثر من 64 لاعباً يعمل على سيرفرك، لكن قائمة السيرفرات العامة تقبل 64 كحد أقصى حالياً: السيرفر الذي فيه `max_players` أكثر من 64 يدخله اللاعبون بالعنوان فقط حتى يُرفع حد القائمة.
 
 ## 2. كيف يدخل اللاعبون
 
@@ -34,16 +39,16 @@
 ### 3.1 أول مرة (حوالي 15 دقيقة)
 
 1. أنشئ الـ VPS بنظام Debian 12 أو Ubuntu 24.04، و**أضف مفتاح SSH العام** عند الإنشاء.
-2. ادخل كـ root (أو المستخدم الافتراضي مع `sudo`) وشغّل سكربت التجهيز مرة واحدة:
+2. ادخل كـ root، أو بمستخدم النظام نفسه إذا كان دخول root ممنوعاً (Aruba Debian: `debian`، صور Ubuntu السحابية: `ubuntu`)، وشغّل سكربت التجهيز مرة واحدة:
 
    ```bash
-   apt-get update && apt-get install -y git
-   git clone <رابط هذا المستودع> /opt/vicelink/src
-   sudo bash /opt/vicelink/src/mp-server/deploy/setup-vps.sh --user deploy
+   sudo apt-get update && sudo apt-get install -y git
+   sudo git clone <رابط هذا المستودع> /opt/vicelink/src
+   sudo bash /opt/vicelink/src/mp-server/deploy/setup-vps.sh
    ```
 
-   السكربت: ينشئ المستخدم `deploy`، ويجعل دخول SSH بالمفتاح فقط ويمنع دخول root (فقط بعد أن يتأكد أن عند `deploy` مفتاحاً صالحاً، حتى لا تُقفل خارج الجهاز)، ويفتح في جدار الحماية SSH وUDP 27460 فقط، ويشغّل التحديثات الأمنية التلقائية، ويثبّت Docker، وينشئ `/opt/vicelink/data`. يمكنك تشغيله مرة أخرى في أي وقت، فهو يتخطى ما تم.
-3. **جرّب الدخول الجديد في نافذة ثانية قبل إغلاق الأولى:** `ssh deploy@<عنوان الـ VPS>`.
+   إذا شغّلته من `debian` أو `ubuntu` يصبح هذا المستخدم هو مستخدم الإدارة (`--user اسم` يختار غيره؛ ومن root يكون الافتراضي `deploy`). إذا نسخته من Windows بنهايات أسطر CRLF فهو يصلح نفسه. السكربت: ينشئ المستخدم إذا لم يكن موجوداً، ويجعل دخول SSH بالمفتاح فقط ويمنع دخول root (فقط بعد أن يتأكد أن عند `deploy` مفتاحاً صالحاً، حتى لا تُقفل خارج الجهاز)، ويفتح في جدار الحماية SSH وUDP 27460 فقط، ويشغّل التحديثات الأمنية التلقائية، ويثبّت Docker، وينشئ `/opt/vicelink/data`. يمكنك تشغيله مرة أخرى في أي وقت، فهو يتخطى ما تم.
+3. **جرّب الدخول الجديد في نافذة ثانية قبل إغلاق الأولى:** `ssh <مستخدم الإدارة>@<عنوان الـ VPS>`.
 4. اكتب عنوان السيرفر واسمه:
 
    ```bash
@@ -71,33 +76,37 @@
 
 كل ما يحفظه السيرفر في `/opt/vicelink/data`: `server.ini` (الإعدادات)، `bans.txt`، `economy.txt` (مال وأسلحة كل اللاعبين)، `server.id` (هوية السيرفر في القائمة العامة)، `logs/` و`backups/`. إعدادات `.env` (الاسم، عدد اللاعبين، الظهور في القائمة، العنوان) تغلب نفس الإعدادات في `server.ini`.
 
-### 3.3 بدون Docker (systemd)
+### 3.3 بدون Docker (systemd، سكربت واحد)
 
-ابنِ السيرفر (`cargo build --release -p vicelink-mp-server`)، وانسخ `target/release/vicelink-server` إلى `/opt/vicelink/bin/`، واتبع الخطوات في أول ملف [`mp-server/deploy/vicelink-server.service`](../mp-server/deploy/vicelink-server.service). ثبّت `curl` و`ca-certificates`: على Linux يستعمل السيرفر برنامج `curl` للوصول إلى قائمة السيرفرات (https). التحديث هنا: ابنِ، انسخ البرنامج الجديد فوق القديم، اكتب `update-notice 60 <السبب>` في `console.cmd`، وsystemd يشغّل البرنامج الجديد بعد العد التنازلي. لا يوجد رجوع تلقائي في هذه الطريقة.
+`install.sh` يثبّت السيرفر كخدمة systemd، بدون Docker وبدون بناء:
+
+```bash
+sudo bash setup-vps.sh --no-docker     # اختياري: مفاتيح SSH فقط، جدار الحماية، التحديثات الأمنية
+sudo bash install.sh                   # يسأل: اسم السيرفر، أكثر عدد لاعبين، صاحب السيرفر، الظهور في القائمة
+```
+
+يحمّل أحدث إصدار لهذا الجهاز، ويتحقق من توقيعه ومن SHA-256 (ويرفض أي ملف غير موقّع أو متغيّر)، وينشئ المستخدم `vicelink`، ويكتب `/opt/vicelink/data/server.ini` مع كلمة سر إدارة قوية (تظهر مرة واحدة)، ويكتب إعدادات قائمة السيرفرات في `/opt/vicelink/server.env`، ويثبّت ويشغّل الخدمة `vicelink-server`، ويفتح منفذ UDP في ufw أو firewalld. الخيار `--binary ./vicelink-server` يثبّت برنامجاً بنيته بنفسك (`cargo build --release -p vicelink-mp-server`)؛ و`--yes` يأخذ القيم الافتراضية بدون أسئلة (انظر `--help`). تشغيله مرة أخرى يبقي الإعدادات والبيانات والبرنامج.
+
+| ماذا | الأمر |
+| --- | --- |
+| السجل مباشرة | `journalctl -u vicelink-server -f` |
+| الـ console | `echo "say hello" \| sudo tee /opt/vicelink/data/console.cmd` |
+| إيقاف / تشغيل | `sudo systemctl stop vicelink-server` / `sudo systemctl start vicelink-server` |
+| التحديث | `sudo /opt/vicelink/bin/vicelink-server update --config /opt/vicelink/data/server.ini` (القسم 6) |
+
+على Linux يستعمل السيرفر برنامج `curl` للـ https (و`install.sh` يثبّته).
 
 ## 4. Windows (كمبيوتر احتياطي أو VPS بنظام Windows)
 
-1. ضع مجلد `server` من حزمة Vice Link FULL في مكان ثابت، مثلاً `C:\ViceLink\server`.
-2. افتح المنفذ (PowerShell كمسؤول):
+1. ضع مجلد `server` من حزمة Vice Link FULL في مكان ثابت، مثلاً `C:\ViceLink\server`، وانسخ إليه `Setup-ViceLink-Server.cmd` و`Setup-ViceLink-Server.ps1` (من `mp-server\deploy\windows`).
+2. اضغط مرتين على `Setup-ViceLink-Server.cmd` ووافق عندما يطلب Windows صلاحيات المسؤول. يسأل عن اسم السيرفر، وأكثر عدد لاعبين، واسم صاحب السيرفر، وهل يظهر في القائمة، ثم:
+   - يكتب `server.ini` مع كلمة سر إدارة قوية (تظهر مرة واحدة؛ وإذا كان `server.ini` موجوداً يبقى كما هو)،
+   - يفتح منفذ UDP في Windows Firewall،
+   - يكتب `run-server.cmd` والمهمة **Vice Link Server**، التي تشغّل السيرفر مع Windows (بدون أن يسجّل أحد الدخول) وتعيد تشغيله بعد أي انهيار أو تحديث.
 
-   ```powershell
-   New-NetFirewallRule -DisplayName "Vice Link server" -Direction Inbound -Protocol UDP -LocalPort 27460 -Action Allow
-   ```
-
-   في البيت افتح أيضاً UDP 27460 في الراوتر لهذا الكمبيوتر (أو ضع `upnp = true` في `server.ini`).
-3. شغّله مرة بيدك ليُنشئ `server.ini`، وعدّل الإعدادات فيه، وأوقفه بـ `stop`:
-
-   ```bat
-   C:\ViceLink\server\vicelink-server.exe --config C:\ViceLink\server\server.ini
-   ```
-
-   ليظهر في القائمة العامة أضف `--public --master-url https://vicelink.vicelink-mp.workers.dev --public-address <عنوانك العام>:27460`.
-4. **التشغيل مع الكمبيوتر حتى بدون تسجيل دخول:** افتح Task Scheduler ثم *Create Task*:
-   - General: *Run whether user is logged on or not*.
-   - Triggers: *At startup*.
-   - Actions: شغّل `C:\ViceLink\server\vicelink-server.exe` بنفس الإعدادات أعلاه.
-   - Settings: *If the task fails, restart every 1 minute*، وأطفئ *Stop the task if it runs longer than*.
-5. المهمة ليس لها نافذة، فاستعمل `console.cmd` للأوامر: أمر في كل سطر داخل `C:\ViceLink\server\console.cmd` (مثلاً `echo stop> C:\ViceLink\server\console.cmd`). النتائج تُكتب في السجل داخل `logs\`.
+   السيرفر الظاهر في القائمة إما يعطي عنوانه على الإنترنت (افتح UDP 27460 في الراوتر لهذا الكمبيوتر)، أو يترك العنوان فارغاً ليستعمل Cloudflare tunnel (بدون تغيير في الراوتر، انظر القسم 9). الأمر `Setup-ViceLink-Server.cmd -DryRun` يعرض فقط ما سيفعله. تشغيله مرة أخرى آمن.
+3. المهمة ليس لها نافذة، فاستعمل `console.cmd` للأوامر: أمر في كل سطر داخل `C:\ViceLink\server\console.cmd` (مثلاً `echo say hello> C:\ViceLink\server\console.cmd`). النتائج تُكتب في السجل داخل `logs\`.
+4. الإيقاف: `Stop-ScheduledTask "Vice Link Server"` في PowerShell، أو `stop` في `console.cmd` (المهمة تعيد تشغيله بعد 3 ثوانٍ؛ عطّل المهمة أولاً ليبقى متوقفاً).
 
 ## 5. الـ console
 
@@ -112,6 +121,7 @@
 | `kick <لاعب> [سبب]`، `ban <لاعب أو اسم> [سبب]`، `unban <اسم>`، `bans` | الإشراف (`ban` يعمل أيضاً على لاعب غير متصل) |
 | `money <لاعب>`، `inv <لاعب>`، `give`/`take <لاعب> cash\|bank <مبلغ>`، `give`/`take <لاعب> weapon <اسم>` | الاقتصاد |
 | `save` | حفظ الحظر والاقتصاد الآن |
+| `perf` | الحِمل منذ آخر `perf`: المعالج، والحزم والبايتات في الثانية دخولاً وخروجاً، وأوقات الـ tick، والحزم التي ضاعت |
 | `backup` | نسخ `server.ini` و`bans.txt` و`economy.txt` و`server.id` إلى `backups/<التاريخ>_<الوقت>/` (تبقى آخر 14 نسخة) |
 | `update-notice <ثواني> <السبب>` | عد تنازلي يراه كل لاعب ("Server update in 60 s: <السبب>" عند 60 و30 و10 ومن 5 إلى 1)، ثم إيقاف نظيف |
 | `update-cancel` | إلغاء العد التنازلي |
@@ -123,10 +133,30 @@
 
 ## 6. التحديث
 
-على VPS بنظام Linux أمر واحد يفعل كل شيء، بدون أي شخص أمام الجهاز:
+### بدون Docker (Linux مع systemd، وWindows): `vicelink-server update`
 
 ```bash
-ssh deploy@<عنوان الـ VPS> sudo /opt/vicelink/src/mp-server/deploy/deploy.sh <النسخة الجديدة> "أسلحة جديدة وإصلاحات"
+sudo /opt/vicelink/bin/vicelink-server update --config /opt/vicelink/data/server.ini   # Linux
+C:\ViceLink\server\vicelink-server.exe update --config C:\ViceLink\server\server.ini     # Windows
+```
+
+1. يتحقق من الإعدادات الحالية، ثم يسأل صفحة الإصدارات عن أحدث نسخة (`--pre` يشمل النسخ التجريبية، و`--tag v0.20.0` يختار نسخة معيّنة).
+2. يحمّل `SHA256SUMS.txt` وتوقيعه، ويتحقق من التوقيع بمفتاح إصدارات Vice Link المبني داخل البرنامج. **الإصدار غير الموقّع أو المتغيّر لا يُثبَّت أبداً.**
+3. يحمّل برنامج السيرفر لهذا النظام ويتحقق من SHA-256 الخاص به.
+4. ينسخ `server.ini` وكل ملفات البيانات والبرنامج القديم إلى `backups/update-<التاريخ>_<الوقت>/` بجانب `server.ini`. لا يُحذف أي شيء.
+5. يضع البرنامج الجديد مكان القديم ويشغّله بـ `--check-config`. إذا فشل، يرجع البرنامج القديم فوراً ("rolled back")، ويبقى البرنامج الفاشل باسم `vicelink-server.failed` لتقرير الخطأ.
+6. إذا كان السيرفر شغالاً، يرى كل لاعب عداً تنازلياً 60 ثانية (`--notice-secs`)، ثم يتوقف السيرفر بشكل نظيف، وsystemd أو مهمة Windows تشغّل النسخة الجديدة.
+
+`--dry-run` ينفّذ الخطوات من 1 إلى 3 ويقول ماذا سيفعل. مع Docker يرفض العمل: استعمل `deploy.sh` هناك.
+
+**الرجوع يدوياً:** أوقف السيرفر، وانسخ البرنامج والملفات من `backups/update-<الوقت>/` إلى جانب `server.ini`، وشغّله من جديد. أو ثبّت إصداراً موقّعاً أقدم: `vicelink-server update --tag <النسخة الأقدم>`.
+
+### مع Docker: `deploy.sh`
+
+على VPS بنظام Linux مع Docker أمر واحد يفعل كل شيء، بدون أي شخص أمام الجهاز:
+
+```bash
+ssh <مستخدم الإدارة>@<عنوان الـ VPS> sudo /opt/vicelink/src/mp-server/deploy/deploy.sh <النسخة الجديدة> "أسلحة جديدة وإصلاحات"
 ```
 
 1. تُحمّل النسخة الجديدة وتُبنى **والسيرفر القديم ما زال يعمل**. إذا فشل البناء لا يتغير شيء.
@@ -138,12 +168,10 @@ ssh deploy@<عنوان الـ VPS> sudo /opt/vicelink/src/mp-server/deploy/deplo
 
 كل خطوة تُكتب في `/opt/vicelink/deploy.log`. اللاعبون يحتاجون نفس رقم الإصدار الرئيسي للمود مثل السيرفر، فحدّث المود والسيرفر معاً.
 
-على Windows: اكتب `update-notice 60 <السبب>` في `console.cmd`، وانتظر حتى تنتهي المهمة، وبدّل `vicelink-server.exe`، وشغّل المهمة من جديد (أو أعد تشغيل الكمبيوتر).
-
 ## 7. النسخ الاحتياطي
 
-- أمر `backup` في الـ console في أي وقت. وسكربت التحديث يأخذ نسخة قبل كل تحديث.
-- انسخ النسخ الاحتياطية خارج الجهاز من وقت لآخر، مثلاً: `scp -r deploy@<عنوان الـ VPS>:/opt/vicelink/deploy-backups ./vicelink-backups` (الملفات ملك root والمستخدم 10001؛ انسخها إلى مجلد `deploy` بـ `sudo cp` أولاً إذا لزم).
+- أمر `backup` في الـ console في أي وقت. و`vicelink-server update` (في `backups/update-<الوقت>/`) و`deploy.sh` (في `/opt/vicelink/deploy-backups/`) يأخذان نسخة قبل كل تحديث.
+- انسخ النسخ الاحتياطية خارج الجهاز من وقت لآخر، مثلاً: `scp -r <مستخدم الإدارة>@<عنوان الـ VPS>:/opt/vicelink/deploy-backups ./vicelink-backups` (الملفات ملك root ومستخدم السيرفر؛ انسخها إلى مجلدك بـ `sudo cp` أولاً إذا لزم).
 - **احتفظ بـ `server.id`**: يبقي سيرفرك نفس الإدخال في القائمة العامة بعد إعادة التشغيل والنقل. إذا ضاع، يظهر السيرفر كإدخال جديد فقط.
 
 ## 8. الأمان
@@ -151,7 +179,8 @@ ssh deploy@<عنوان الـ VPS> sudo /opt/vicelink/src/mp-server/deploy/deplo
 - ادخل إلى الـ VPS بمفتاح SSH فقط؛ بدون كلمات سر، وبدون دخول root (`setup-vps.sh` يفعل هذا).
 - افتح فقط SSH ومنفذ UDP الخاص باللعبة.
 - اترك التحديثات الأمنية التلقائية شغالة.
-- ضع `admin_password` قوية في `server.ini`، أو اتركها فارغة واستعمل الـ console فقط.
+- السيرفر يرفض أن يبدأ إذا كانت `admin_password` أو كلمة سر الدخول `password` ضعيفة: 12 حرفاً على الأقل، وفيها 3 على الأقل من: حروف صغيرة، حروف كبيرة، أرقام، رموز، وليست كلمة سر مشهورة. الأمر `vicelink-server gen-password` يصنع واحدة قوية (وسكربتات التجهيز تفعل ذلك لك). أو اترك `admin_password` فارغة واستعمل الـ console فقط.
+- التحديثات موقّعة: `vicelink-server update` و`install.sh` لا يثبّتان إلا إصدارات موقّعة بمفتاح إصدارات Vice Link.
 - لا تشارك أبداً `server.ini` ولا `server.id` ولا `bans.txt` ولا `economy.txt`. ملف `server.id` فيه السر الذي يثبت أن إدخال القائمة لك.
 - السيرفر لا يكتب الأسرار أبداً في سطر أوامر ولا في السجل.
 

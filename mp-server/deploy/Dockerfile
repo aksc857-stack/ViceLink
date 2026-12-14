@@ -10,8 +10,12 @@ WORKDIR /build
 
 # Only the two crates the server needs, in a tiny workspace of their own (the repository's
 # root workspace also holds Windows-only crates). The root Cargo.lock pins the versions.
+# Plus every file outside them that the server's source includes: the game's weapon list
+# (mp-server/src/server/weapon_names.rs, #[path]). Check with:
+#   git grep -n '#\[path\|include!\|include_str!\|include_bytes!' -- mp-server crates/vicelink-mp-proto
 COPY Cargo.lock Cargo.lock
 COPY crates/vicelink-mp-proto crates/vicelink-mp-proto
+COPY mp/src/weapons_table.rs mp/src/weapons_table.rs
 COPY mp-server mp-server
 RUN printf '[workspace]\nmembers = ["mp-server", "crates/vicelink-mp-proto"]\nresolver = "3"\n' > Cargo.toml
 RUN cargo build --release -p vicelink-mp-server --bin vicelink-server \

@@ -1,8 +1,12 @@
 # Vice Link dedicated server as a systemd service (the alternative to Docker).
+# install.sh in this folder does all of this in one go (and writes this same unit); by hand:
 #
 #   sudo useradd --system --home-dir /opt/vicelink/data --shell /usr/sbin/nologin vicelink
 #   sudo install -d -o vicelink -g vicelink -m 0750 /opt/vicelink/data
 #   sudo install -m 0755 target/release/vicelink-server /opt/vicelink/bin/vicelink-server
+#   sudo /opt/vicelink/bin/vicelink-server new-config /opt/vicelink/data/server.ini name="My City" \
+#       max_players=16 admin_password="$(/opt/vicelink/bin/vicelink-server gen-password)"
+#   sudo chown vicelink:vicelink /opt/vicelink/data/server.ini
 #   sudo install -m 0600 /dev/null /opt/vicelink/server.env   # MP_* settings, see below
 #   sudo cp vicelink-server.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now vicelink-server
@@ -10,6 +14,7 @@
 # server.env (one per line): MP_NAME=..., MP_PUBLIC=true,
 #   MP_MASTER_URL=https://vicelink.vicelink-mp.workers.dev, MP_PUBLIC_ADDRESS=<public ip>:27460
 # Needs curl for https (apt install curl ca-certificates).
+# Update: sudo /opt/vicelink/bin/vicelink-server update --config /opt/vicelink/data/server.ini
 # Console without a terminal: write lines to /opt/vicelink/data/console.cmd (as root or vicelink).
 # Logs: journalctl -u vicelink-server -f, and /opt/vicelink/data/logs/.
 

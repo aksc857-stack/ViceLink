@@ -6,10 +6,15 @@ The full guide (Windows too, security, updates, backups) is [docs/HOSTING.md](..
 
 | File | What it is |
 | --- | --- |
-| `setup-vps.sh` | Run once as root on a fresh Debian/Ubuntu VPS: admin user, SSH keys only, firewall, security updates, Docker, `/opt/vicelink` |
-| `deploy.sh <tag> ["reason"]` | Build a tag, 60 s countdown for players, clean stop, backup, swap, start, health check, automatic rollback |
+| `setup-vps.sh` | Run once with sudo on a fresh Debian/Ubuntu VPS (also from the image's own user, e.g. `debian` on Aruba, `ubuntu` on Ubuntu cloud): admin user, SSH keys only, firewall, security updates, Docker (`--no-docker` skips it), `/opt/vicelink` |
+| `deploy.sh <tag> ["reason"]` | Docker: build a tag, 60 s countdown for players, clean stop, backup, swap, start, health check, automatic rollback |
 | `Dockerfile`, `docker-compose.yml`, `.env.example` | The container (host networking, `restart: unless-stopped`, data in `DATA_DIR`) |
-| `vicelink-server.service` | systemd unit, the alternative to Docker |
+| `install.sh` | No Docker: downloads the newest signed release (or `--binary FILE`), asks name / players / owner, writes `server.ini`, installs the systemd service, opens the firewall. Safe to run again |
+| `vicelink-server.service` | The systemd unit `install.sh` writes, with the manual steps |
+| `windows/Setup-ViceLink-Server.cmd` | Windows: asks the same questions, writes `server.ini`, firewall rule, start-up task that restarts after updates |
+
+Without Docker, update with `vicelink-server update --config <server.ini>` (signed releases only, backup, rollback; see the guide).
+Shell scripts must keep LF line ends (`.gitattributes` does it); a CRLF copy fixes itself on first run.
 
 ## Quick start (after `setup-vps.sh`)
 

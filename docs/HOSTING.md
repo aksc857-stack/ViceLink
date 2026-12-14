@@ -13,14 +13,19 @@ The server is one small program, `vicelink-server`. It does not need the game or
 | **One open UDP port** | `27460` by default, open in the firewall (and forwarded in the router at home). |
 | **Optional: a domain name** | A name like `play.example.com` pointing at your IP is easier to share than numbers. |
 
-**Size (an estimate, not measured yet):**
+**Size.** The server keeps the game logic on one thread and sends packets from up to 4 more. Most of its work is *sending*: every player's moves go to every other player close by, so the traffic grows with the square of a crowd. The figures below are **estimates**, from a load test on one desktop PC (loopback network, bots on the same PC; [LOADTEST.md](LOADTEST.md)), not from real players on a VPS yet. Measure your own machine with the load test before you promise 200 players.
 
-| | Estimate |
-| --- | --- |
-| CPU | 1 core is plenty for 2 to 30 players. |
-| RAM | The server uses well under 100 MB. Building it from source on the VPS (what `deploy.sh` does) needs about 2 GB of RAM, or add swap. |
-| Disk | About 10 GB free: the system, Docker, the build cache, logs (14 days) and backups. |
-| Bandwidth | Each player sends about 30 small updates per second, and the server forwards them to the others nearby. Plan on roughly 50 to 100 kbit/s per player per other player close by: 16 players together can reach a few Mbit/s upload. Monthly traffic depends on play time; a VPS with 1 TB per month or more leaves room. |
+| Players | CPU (estimate) | RAM | Upload when everyone plays together (worst case) | Upload when spread over the map |
+| --- | --- | --- | --- | --- |
+| up to 32 | 1 vCPU | 512 MB | about 100 Mbit/s | 5 to 20 Mbit/s |
+| up to 64 | 2 vCPU | 1 GB | about 400 Mbit/s | 20 to 60 Mbit/s |
+| up to 200 | 4 dedicated vCPU or more | 2 GB | more than 1 Gbit/s | 100 to 300 Mbit/s |
+
+- Measured on the test PC: 50 bots in one crowd used 0.6 to 1.3 cores and sent 252 Mbit/s; 200 bots in 4 crowds of 50 used about 3.7 cores and sent about 1 Gbit/s, more than the PC's loopback could carry without dropping some packets. A real network adds about 28 bytes per packet on top.
+- A crowd is what costs: 200 players spread over the map need far less than 200 players in one street.
+- Building the server on the VPS (`deploy.sh`) needs about 2 GB of RAM (or swap). `install.sh` downloads a ready program instead.
+- Disk: about 10 GB free for the system, logs (14 days) and backups. Monthly traffic depends on play time: check your VPS's traffic allowance.
+- More than 64 players works on your own server, but the public server list still accepts at most 64 for now: a server with `max_players` above 64 joins by address only until the list is raised.
 
 ## 2. How players connect
 
@@ -34,16 +39,16 @@ A VPS gives a fixed address and plain UDP straight to the server, which is the s
 ### 3.1 First time (about 15 minutes)
 
 1. Create the VPS with Debian 12 or Ubuntu 24.04 and **add your SSH public key** when you create it.
-2. Log in as root (or the default user with `sudo`) and run the setup script once:
+2. Log in as root, or as the image's own user if root login is turned off (Aruba Debian: `debian`, Ubuntu cloud images: `ubuntu`), and run the setup script once:
 
    ```bash
-   apt-get update && apt-get install -y git
-   git clone <this repository URL> /opt/vicelink/src
-   sudo bash /opt/vicelink/src/mp-server/deploy/setup-vps.sh --user deploy
+   sudo apt-get update && sudo apt-get install -y git
+   sudo git clone <this repository URL> /opt/vicelink/src
+   sudo bash /opt/vicelink/src/mp-server/deploy/setup-vps.sh
    ```
 
-   It creates the user `deploy`, turns on key-only SSH and turns off root login (only after it confirmed `deploy` has a working key, so you are never locked out), opens only SSH and UDP 27460 in the firewall, turns on automatic security updates, installs Docker and creates `/opt/vicelink/data`. You can run it again at any time; it skips what is already done.
-3. **Test the new login in a second window before closing the first:** `ssh deploy@<your VPS IP>`.
+   Run from `debian` or `ubuntu` it makes that user the admin user (`--user NAME` chooses another; as root the default is `deploy`). A copy from Windows with CRLF line ends fixes itself. It creates the user if needed, turns on key-only SSH and turns off root login (only after it confirmed `deploy` has a working key, so you are never locked out), opens only SSH and UDP 27460 in the firewall, turns on automatic security updates, installs Docker and creates `/opt/vicelink/data`. You can run it again at any time; it skips what is already done.
+3. **Test the new login in a second window before closing the first:** `ssh <admin user>@<your VPS IP>`.
 4. Set your server's address and name:
 
    ```bash
@@ -71,33 +76,37 @@ A VPS gives a fixed address and plain UDP straight to the server, which is the s
 
 Everything the server keeps is in `/opt/vicelink/data`: `server.ini` (settings), `bans.txt`, `economy.txt` (money and weapons of every player), `server.id` (the server's identity in the public list), `logs/` and `backups/`. Settings in `.env` (name, players, listed, address) win over the same settings in `server.ini`.
 
-### 3.3 Without Docker (systemd)
+### 3.3 Without Docker (systemd, one script)
 
-Build the server (`cargo build --release -p vicelink-mp-server`), copy `target/release/vicelink-server` to `/opt/vicelink/bin/`, and follow the steps at the top of [`mp-server/deploy/vicelink-server.service`](../mp-server/deploy/vicelink-server.service). Install `curl` and `ca-certificates`: on Linux the server uses the system `curl` to reach the https server list. Updating then means: build, copy the new binary over the old one, write `update-notice 60 <reason>` to `console.cmd`; systemd starts the new binary after the countdown. There is no automatic rollback in this mode.
+`install.sh` installs the server as a systemd service, with no Docker and no build:
+
+```bash
+sudo bash setup-vps.sh --no-docker     # optional: SSH keys only, firewall, security updates
+sudo bash install.sh                   # asks: server name, most players, owner, listed or not
+```
+
+It downloads the newest release for the machine, checks its signature and SHA-256 (it refuses anything unsigned or changed), creates the user `vicelink`, writes `/opt/vicelink/data/server.ini` with a strong admin password (shown once), writes the server list settings to `/opt/vicelink/server.env`, installs and starts the service `vicelink-server`, and opens the UDP port in ufw or firewalld. `--binary ./vicelink-server` installs a program you built yourself (`cargo build --release -p vicelink-mp-server`); `--yes` takes the defaults without asking (see `--help`). Running it again keeps the settings, the data and the program.
+
+| What | Command |
+| --- | --- |
+| Live log | `journalctl -u vicelink-server -f` |
+| Console | `echo "say hello" \| sudo tee /opt/vicelink/data/console.cmd` |
+| Stop / start | `sudo systemctl stop vicelink-server` / `sudo systemctl start vicelink-server` |
+| Update | `sudo /opt/vicelink/bin/vicelink-server update --config /opt/vicelink/data/server.ini` (section 6) |
+
+The server uses the system `curl` for https on Linux (`install.sh` installs it).
 
 ## 4. Windows (spare computer or Windows VPS)
 
-1. Put the `server` folder from the Vice Link FULL package somewhere fixed, for example `C:\ViceLink\server`.
-2. Open the port (PowerShell as administrator):
+1. Put the `server` folder from the Vice Link FULL package somewhere fixed, for example `C:\ViceLink\server`, and copy `Setup-ViceLink-Server.cmd` and `Setup-ViceLink-Server.ps1` (from `mp-server\deploy\windows`) into it.
+2. Double-click `Setup-ViceLink-Server.cmd` and say yes when Windows asks for administrator rights. It asks the server name, the most players, the owner's name and whether to be listed, then:
+   - writes `server.ini` with a strong admin password (shown once; an existing `server.ini` is kept),
+   - opens the UDP port in Windows Firewall,
+   - writes `run-server.cmd` and the task **Vice Link Server**, which starts the server with Windows (nobody needs to log in) and starts it again after a crash or an update.
 
-   ```powershell
-   New-NetFirewallRule -DisplayName "Vice Link server" -Direction Inbound -Protocol UDP -LocalPort 27460 -Action Allow
-   ```
-
-   At home also forward UDP 27460 in your router to this computer (or set `upnp = true` in `server.ini`).
-3. Run it once by hand to create `server.ini`, set your settings in it, and stop it with `stop`:
-
-   ```bat
-   C:\ViceLink\server\vicelink-server.exe --config C:\ViceLink\server\server.ini
-   ```
-
-   To be listed, add `--public --master-url https://vicelink.vicelink-mp.workers.dev --public-address <your public IP>:27460`.
-4. **Start at boot, even when nobody is logged in:** open Task Scheduler, *Create Task*:
-   - General: *Run whether user is logged on or not*.
-   - Triggers: *At startup*.
-   - Actions: start `C:\ViceLink\server\vicelink-server.exe` with the same arguments as above.
-   - Settings: *If the task fails, restart every 1 minute*, and turn off *Stop the task if it runs longer than*.
-5. A task has no window, so use `console.cmd` for commands: put one command per line in `C:\ViceLink\server\console.cmd` (for example `echo stop> C:\ViceLink\server\console.cmd`). Results go to the log in `logs\`.
+   Listed servers either give their internet address (forward UDP 27460 in the router to this computer) or leave it blank to use the Cloudflare tunnel (no router change, see section 9). `Setup-ViceLink-Server.cmd -DryRun` only shows what it would do. Running it again is safe.
+3. A task has no window, so use `console.cmd` for commands: put one command per line in `C:\ViceLink\server\console.cmd` (for example `echo say hello> C:\ViceLink\server\console.cmd`). Results go to the log in `logs\`.
+4. Stop it: `Stop-ScheduledTask "Vice Link Server"` in PowerShell, or `stop` in `console.cmd` (the task starts it again after 3 seconds; disable the task first to keep it stopped).
 
 ## 5. The console
 
@@ -112,6 +121,7 @@ Every line typed in the console (or written to `console.cmd`) runs as the owner,
 | `kick <player> [reason]`, `ban <player or name> [reason]`, `unban <name>`, `bans` | Moderation (`ban` also works for someone offline) |
 | `money <player>`, `inv <player>`, `give`/`take <player> cash\|bank <amount>`, `give`/`take <player> weapon <name>` | Economy |
 | `save` | Write bans and economy to disk now |
+| `perf` | Load since the last `perf`: CPU, packets and bytes per second in and out, tick times, dropped packets |
 | `backup` | Copy `server.ini`, `bans.txt`, `economy.txt` and `server.id` to `backups/<date>_<time>/` (the last 14 are kept) |
 | `update-notice <seconds> <reason>` | Countdown for every player ("Server update in 60 s: <reason>" at 60, 30, 10, 5 to 1 s), then a clean stop |
 | `update-cancel` | Stop the countdown |
@@ -123,10 +133,30 @@ A clean stop (`stop`, the end of a countdown, Ctrl+C, `docker stop`, `systemctl 
 
 ## 6. Updating
 
-On a Linux VPS one command does everything, with no one at the keyboard:
+### Without Docker (Linux systemd and Windows): `vicelink-server update`
 
 ```bash
-ssh deploy@<your VPS IP> sudo /opt/vicelink/src/mp-server/deploy/deploy.sh <new tag> "New weapons and fixes"
+sudo /opt/vicelink/bin/vicelink-server update --config /opt/vicelink/data/server.ini   # Linux
+C:\ViceLink\server\vicelink-server.exe update --config C:\ViceLink\server\server.ini     # Windows
+```
+
+1. It checks the current settings, then asks the release page for the newest version (`--pre` includes test versions, `--tag v0.20.0` picks one).
+2. It downloads `SHA256SUMS.txt` and its signature and checks the signature against the Vice Link release key built into the program. **Unsigned or changed releases are never installed.**
+3. It downloads the server program for this system and checks its SHA-256.
+4. It copies `server.ini`, every data file and the old program to `backups/update-<date>_<time>/` beside `server.ini`. Nothing is deleted.
+5. It puts the new program in place and runs it with `--check-config`. If that fails, the old program is put back at once ("rolled back") and the failed one is kept as `vicelink-server.failed` for a bug report.
+6. If the server is running, every player gets a 60-second countdown (`--notice-secs`), then the server stops cleanly and systemd or the Windows task starts the new version.
+
+`--dry-run` does steps 1 to 3 and says what it would do. Docker installs are refused: use `deploy.sh` there.
+
+**Going back by hand:** stop the server, copy the program and files from `backups/update-<time>/` back beside `server.ini`, start it again. Or install an older signed release: `vicelink-server update --tag <older tag>`.
+
+### With Docker: `deploy.sh`
+
+On a Linux VPS with Docker one command does everything, with no one at the keyboard:
+
+```bash
+ssh <admin user>@<your VPS IP> sudo /opt/vicelink/src/mp-server/deploy/deploy.sh <new tag> "New weapons and fixes"
 ```
 
 1. The new version is downloaded and built **while the old server keeps running**. If the build fails, nothing changes.
@@ -138,12 +168,10 @@ ssh deploy@<your VPS IP> sudo /opt/vicelink/src/mp-server/deploy/deploy.sh <new 
 
 Each step is written to `/opt/vicelink/deploy.log`. Players need the same major mod version as the server, so update the mod and the server together.
 
-On Windows: write `update-notice 60 <reason>` to `console.cmd`, wait for the task to end, replace `vicelink-server.exe`, and run the task again (or restart the computer).
-
 ## 7. Backups
 
-- `backup` in the console, any time. The deploy script also backs up before every update.
-- Copy the backups off the machine from time to time, for example: `scp -r deploy@<VPS IP>:/opt/vicelink/deploy-backups ./vicelink-backups` (the files belong to root and uid 10001; copy them to the `deploy` home with `sudo cp` first if needed).
+- `backup` in the console, any time. `vicelink-server update` (into `backups/update-<time>/`) and `deploy.sh` (into `/opt/vicelink/deploy-backups/`) also back up before every update.
+- Copy the backups off the machine from time to time, for example: `scp -r <admin user>@<VPS IP>:/opt/vicelink/deploy-backups ./vicelink-backups` (the files belong to root and the server's user; copy them to your home with `sudo cp` first if needed).
 - **Keep `server.id`**: it keeps your server the same entry in the public list after restarts and moves. Losing it only means a new entry.
 
 ## 8. Security
@@ -151,7 +179,8 @@ On Windows: write `update-notice 60 <reason>` to `console.cmd`, wait for the tas
 - Log in to the VPS with an SSH key only; no passwords, no root login (`setup-vps.sh` does this).
 - Open only SSH and the game's UDP port.
 - Keep automatic security updates on.
-- Use a strong `admin_password` in `server.ini`, or leave it empty and use only the console.
+- The server refuses to start with a weak `admin_password` or join `password`: at least 12 characters, at least 3 of lower case, upper case, digits and symbols, and not a common password. `vicelink-server gen-password` makes a strong one (the setup scripts do this for you). Or leave `admin_password` empty and use only the console.
+- Updates are signed: `vicelink-server update` and `install.sh` install only releases signed with the Vice Link release key.
 - Never share `server.ini`, `server.id`, `bans.txt` or `economy.txt`. `server.id` holds the secret that proves the list entry is yours.
 - The server never writes secrets on a command line or in its log.
 

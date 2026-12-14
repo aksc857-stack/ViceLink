@@ -45,7 +45,7 @@ pub type Datagram = (SocketAddr, Vec<u8>);
 /// Minimum interval between version-mismatch refusal packets to the same address.
 const REFUSAL_COOLDOWN: Duration = Duration::from_millis(250);
 /// Hard cap on cached [`VehicleLooksState`] entries kept by the server for late joiners.
-const MAX_CACHED_VEHICLE_LOOKS: usize = 128;
+const MAX_CACHED_VEHICLE_LOOKS: usize = 2 * crate::config::MAX_PLAYERS_LIMIT as usize; // Phase 5: two cars per player at 200
 
 /// Public server metadata snapshot returned by [`Server::info`] and [`crate::ServerHandle::info`].
 #[derive(Clone, Debug, PartialEq, Eq)]
