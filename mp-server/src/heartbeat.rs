@@ -12,10 +12,13 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use vicelink_mp_proto::listing::{ICON_MAX_BYTES, ModInfo, icon_info, sha256_hex};
 
 use crate::server::ServerInfo;
 
@@ -148,12 +151,32 @@ impl Identity {
     }
 }
 
+/// What the list shows besides the live [`ServerInfo`] (0.20.0). Fixed for the whole run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListingDetails {
+    /// Checked with the list's rules already (`config::ListingSettings`).
+    pub description: String,
+    pub tags: Vec<String>,
+    pub website: String,
+    pub mods: Vec<ModInfo>,
+    /// A tunnel server that chose `show_address = true`: its direct `ip:port` (never for
+    /// `show_address = false`, the default with a tunnel).
+    pub direct_address: Option<SocketAddr>,
+    /// [`crate::config::Config::advertised_caps`]: lets a browser tell what works on this server.
+    pub caps: u32,
+    /// Only signed-in players may join (nothing enforces this yet, so it stays `false`).
+    pub requires_account: bool,
+    /// PNG or GIF uploaded with `PUT /v1/icon/{id}` whenever the list does not have this file.
+    pub icon: Option<PathBuf>,
+}
+
 /// Settings for [`Heartbeat::spawn`].
 #[derive(Clone, Debug)]
 pub struct HeartbeatConfig {
     pub master: MasterUrl,
     pub address: ListingAddress,
     pub identity: Identity,
+    pub listing: ListingDetails,
 }
 
 /// Pure scheduling state: when the next heartbeat is due.
@@ -206,6 +229,8 @@ pub fn heartbeat_body(
     secret: &str,
     info: &ServerInfo,
     address: &ListingAddress,
+    listing: &ListingDetails,
+    uptime_s: u64,
 ) -> Option<String> {
     let (address, uses_tunnel) = match address {
         ListingAddress::Direct(a) => (a.to_string(), false),
@@ -221,10 +246,13 @@ pub fn heartbeat_body(
     }
     let max_players = info.max_players.max(1);
     let players = info.players.min(max_players);
-    Some(format!(
+    // Only a tunnel server can keep its ip:port off the list (players need some way in).
+    let direct = listing.direct_address.filter(|_| uses_tunnel);
+    let mut body = format!(
         "{{\"server_id\":{},\"secret\":{},\"name\":{},\"host_name\":{},\"players\":{},\
          \"max_players\":{},\"mp_version\":{},\"proto_version\":{},\"address\":{},\
-         \"uses_tunnel\":{},\"coop\":{}}}",
+         \"uses_tunnel\":{},\"coop\":{},\"uptime_s\":{},\"caps\":{},\"password\":{},\
+         \"requires_account\":{},\"show_address\":{}",
         json_string(server_id),
         json_string(secret),
         json_string(&name),
@@ -236,7 +264,63 @@ pub fn heartbeat_body(
         json_string(&address),
         uses_tunnel,
         info.coop,
-    ))
+        uptime_s.min(vicelink_mp_proto::listing::MAX_UPTIME_S),
+        listing.caps,
+        info.password,
+        listing.requires_account,
+        !uses_tunnel || direct.is_some(),
+    );
+    if let Some(d) = direct {
+        body.push_str(&format!(",\"direct_address\":{}", json_string(&d.to_string())));
+    }
+    if !listing.description.is_empty() {
+        body.push_str(&format!(",\"description\":{}", json_string(&listing.description)));
+    }
+    if !listing.tags.is_empty() {
+        let tags: Vec<String> = listing.tags.iter().map(|t| json_string(t)).collect();
+        body.push_str(&format!(",\"tags\":[{}]", tags.join(",")));
+    }
+    if !listing.website.is_empty() {
+        body.push_str(&format!(",\"website\":{}", json_string(&listing.website)));
+    }
+    if !listing.mods.is_empty() {
+        let mods: Vec<String> = listing
+            .mods
+            .iter()
+            .map(|m| {
+                format!(
+                    "{{\"name\":{},\"version\":{},\"url\":{},\"sha256\":{}}}",
+                    json_string(&m.name),
+                    json_string(&m.version),
+                    json_string(&m.url),
+                    json_string(&m.sha256)
+                )
+            })
+            .collect();
+        body.push_str(&format!(",\"mods\":[{}]", mods.join(",")));
+    }
+    body.push('}');
+    Some(body)
+}
+
+/// `icon_hash` from a heartbeat reply: the icon the list has for us (`None`: none, or an older
+/// list service that keeps no icons).
+pub fn listed_icon_hash(reply: &str) -> Option<String> {
+    let rest = reply.split_once("\"icon_hash\":\"")?.1;
+    let hash = rest.get(..64)?;
+    (rest[64..].starts_with('"') && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hash.to_ascii_lowercase())
+}
+
+/// Reads and checks an icon file (PNG or GIF header, size): `(bytes, content type, sha256 hex)`.
+pub fn read_icon(path: &std::path::Path) -> Result<(Vec<u8>, &'static str, String), String> {
+    let len = std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?.len();
+    if len > ICON_MAX_BYTES as u64 {
+        return Err(format!("{} is larger than {} KB", path.display(), ICON_MAX_BYTES / 1024));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let (kind, _, _) = icon_info(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let hash = sha256_hex(&bytes);
+    Ok((bytes, kind.content_type(), hash))
 }
 
 /// `count` × 16 random hex characters: from `/dev/urandom` on Unix, otherwise from std
@@ -282,10 +366,21 @@ pub(crate) fn http_request(
     extra_headers: &[(&str, &str)],
     body: Option<&str>,
 ) -> Result<(u16, String), String> {
+    http_send(master, method, path, extra_headers, body.map(|b| ("application/json", b.as_bytes())))
+}
+
+/// [`http_request`] with any body: `(content type, bytes)`.
+fn http_send(
+    master: &MasterUrl,
+    method: &str,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+    body: Option<(&str, &[u8])>,
+) -> Result<(u16, String), String> {
     if master.secure {
         let mut headers: Vec<(&str, &str)> = extra_headers.to_vec();
-        if body.is_some() {
-            headers.push(("Content-Type", "application/json"));
+        if let Some((content_type, _)) = body {
+            headers.push(("Content-Type", content_type));
         }
         let ua = format!("vicelink-mp-server/{}", vicelink_mp_proto::MP_VERSION);
         let (status, bytes) = crate::winhttp::request(&crate::winhttp::Request {
@@ -295,7 +390,7 @@ pub(crate) fn http_request(
             method,
             path,
             headers: &headers,
-            body: body.map(str::as_bytes),
+            body: body.map(|(_, b)| b),
             user_agent: &ua,
             timeout_ms: HTTP_TIMEOUT.as_millis() as i32,
             max_body: MAX_RESPONSE_BYTES,
@@ -331,13 +426,14 @@ pub(crate) fn http_request(
         req.push_str(&format!("{k}: {v}\r\n"));
     }
     match body {
-        Some(b) => req.push_str(&format!(
-            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}",
-            b.len()
-        )),
+        Some((content_type, b)) => req.push_str(&format!("Content-Type: {content_type}\r\nContent-Length: {}\r\n\r\n", b.len())),
         None => req.push_str("Content-Length: 0\r\n\r\n"),
     }
-    stream.write_all(req.as_bytes()).map_err(|e| format!("send failed: {e}"))?;
+    let mut out = req.into_bytes();
+    if let Some((_, b)) = body {
+        out.extend_from_slice(b);
+    }
+    stream.write_all(&out).map_err(|e| format!("send failed: {e}"))?;
 
     let mut raw = Vec::new();
     let mut buf = [0u8; 4096];
@@ -414,12 +510,15 @@ fn run(
     let mut listed = false;
     let mut last_error = String::new();
     let mut waiting_for_tunnel_logged = false;
+    let started = Instant::now();
+    let mut icon = IconSync::default();
 
     while !stop.load(Ordering::SeqCst) {
         let snapshot = info();
         let now = Instant::now();
         if schedule.due(now, snapshot.players) {
-            match heartbeat_body(&server_id, &secret, &snapshot, &cfg.address) {
+            let uptime_s = now.saturating_duration_since(started).as_secs();
+            match heartbeat_body(&server_id, &secret, &snapshot, &cfg.address, &cfg.listing, uptime_s) {
                 None => {
                     if !waiting_for_tunnel_logged {
                         log("Server list: waiting for the Cloudflare Tunnel URL before listing");
@@ -429,19 +528,22 @@ fn run(
                 Some(body) => {
                     let result = http_request(&cfg.master, "POST", "/v1/heartbeat", &[], Some(&body))
                         .and_then(|(status, resp)| match status {
-                            200 | 201 => Ok(()),
+                            200 | 201 => Ok(resp),
                             429 => Err("rate limited by the server list".into()),
                             _ => Err(format!("HTTP {status}: {}", short(&resp))),
                         });
                     let ok = result.is_ok();
                     schedule.record(now, snapshot.players, ok);
                     match result {
-                        Ok(()) => {
+                        Ok(resp) => {
                             if !listed {
                                 log("Server list: listed in the public server browser");
                             }
                             listed = true;
                             last_error.clear();
+                            if let Some(path) = &cfg.listing.icon {
+                                icon.sync(&cfg.master, &server_id, &secret, path, listed_icon_hash(&resp), now, &log);
+                            }
                         }
                         Err(e) => {
                             if e != last_error {
@@ -467,6 +569,67 @@ fn run(
             Ok((204 | 200 | 404, _)) => log("Server list: removed from the public server browser"),
             Ok((status, body)) => log(&format!("Server list: delist failed: HTTP {status}: {}", short(&body))),
             Err(e) => log(&format!("Server list: delist failed: {e}")),
+        }
+    }
+}
+
+/// Keeps the list's copy of the icon in step with the file: after each good heartbeat the file is
+/// read again and uploaded when its SHA-256 differs from the `icon_hash` the list reported. A
+/// failure is logged once and retried after [`ICON_RETRY`] (a minute for "too soon").
+#[derive(Default)]
+struct IconSync {
+    next_try: Option<Instant>,
+    last_error: String,
+}
+
+/// Wait after a failed icon upload.
+const ICON_RETRY: Duration = Duration::from_secs(300);
+
+impl IconSync {
+    #[allow(clippy::too_many_arguments)]
+    fn sync(
+        &mut self,
+        master: &MasterUrl,
+        server_id: &str,
+        secret: &str,
+        path: &std::path::Path,
+        listed: Option<String>,
+        now: Instant,
+        log: &impl Fn(&str),
+    ) {
+        if self.next_try.is_some_and(|t| now < t) {
+            return;
+        }
+        let result = read_icon(path).and_then(|(bytes, content_type, hash)| {
+            if listed.as_deref() == Some(hash.as_str()) {
+                return Ok(false);
+            }
+            let route = format!("/v1/icon/{server_id}");
+            match http_send(master, "PUT", &route, &[("X-Server-Secret", secret)], Some((content_type, &bytes)))? {
+                (200, _) => Ok(true),
+                (429, _) => Err((Duration::from_secs(61), "the list allows one new icon a minute".to_owned())),
+                (status, resp) => Err((ICON_RETRY, format!("HTTP {status}: {}", short(&resp)))),
+            }
+            .map_err(|(wait, e)| {
+                self.next_try = Some(now + wait);
+                e
+            })
+        });
+        match result {
+            Ok(uploaded) => {
+                self.next_try = None;
+                self.last_error.clear();
+                if uploaded {
+                    log("Server list: icon uploaded");
+                }
+            }
+            Err(e) => {
+                self.next_try.get_or_insert(now + ICON_RETRY);
+                if e != self.last_error {
+                    log(&format!("Server list: icon not uploaded: {e}"));
+                    self.last_error = e;
+                }
+            }
         }
     }
 }
@@ -522,7 +685,7 @@ mod tests {
     #[test]
     fn body_is_valid_for_the_list_service() {
         let addr = ListingAddress::Direct("203.0.113.7:27460".parse().unwrap());
-        let body = heartbeat_body("ab", "secret-123", &info(3), &addr).unwrap();
+        let body = heartbeat_body("ab", "secret-123", &info(3), &addr, &ListingDetails::default(), 0).unwrap();
         assert!(body.contains("\"name\":\"Tide's \\\"24/7\\\" server with a very\""), "{body}");
         assert!(body.contains(&format!("\"host_name\":\"{EMPTY_HOST_NAME}\"")));
         assert!(body.contains("\"players\":3,\"max_players\":16"));
@@ -530,9 +693,9 @@ mod tests {
         assert!(body.contains("\"proto_version\":3"));
 
         let mut tunneled = info(0);
-        assert_eq!(heartbeat_body("ab", "s", &tunneled, &ListingAddress::Tunnel), None);
+        assert_eq!(heartbeat_body("ab", "s", &tunneled, &ListingAddress::Tunnel, &ListingDetails::default(), 0), None);
         tunneled.tunnel_url = Some("https://a-b.trycloudflare.com".into());
-        let body = heartbeat_body("ab", "s", &tunneled, &ListingAddress::Tunnel).unwrap();
+        let body = heartbeat_body("ab", "s", &tunneled, &ListingAddress::Tunnel, &ListingDetails::default(), 0).unwrap();
         assert!(body.contains("\"address\":\"https://a-b.trycloudflare.com\",\"uses_tunnel\":true"));
     }
 
@@ -570,6 +733,11 @@ mod tests {
 
     /// Fake list service: answers every request with `status` and reports each request line + body.
     fn fake_master(status: &'static str) -> (MasterUrl, mpsc::Receiver<String>) {
+        fake_master_with(move |_| (status, String::new()))
+    }
+
+    /// Fake list service answering each request (as text) with `reply(request) = (status, body)`.
+    fn fake_master_with(reply: impl Fn(&str) -> (&'static str, String) + Send + 'static) -> (MasterUrl, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = mpsc::channel();
@@ -599,9 +767,10 @@ mod tests {
                     }
                 }
                 let text = String::from_utf8_lossy(&got).to_string();
+                let (status, body) = reply(&text);
                 let _ = tx.send(text);
                 let _ = stream.write_all(
-                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
+                    format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes(),
                 );
             }
         });
@@ -615,6 +784,7 @@ mod tests {
             master,
             address: ListingAddress::Direct("203.0.113.7:27460".parse().unwrap()),
             identity: Identity::random(),
+            listing: ListingDetails::default(),
         };
         let (log_tx, log_rx) = mpsc::channel::<String>();
         let hb = Heartbeat::spawn(cfg, || info(2), move |l| {
@@ -648,6 +818,7 @@ mod tests {
             master,
             address: ListingAddress::Direct("203.0.113.7:27460".parse().unwrap()),
             identity: Identity::random(),
+            listing: ListingDetails::default(),
         };
         let (log_tx, log_rx) = mpsc::channel::<String>();
         let hb = Heartbeat::spawn(cfg, || info(1), move |l| {
@@ -684,10 +855,133 @@ mod tests {
     fn heartbeat_uses_the_given_identity() {
         let (master, rx) = fake_master("201 Created");
         let identity = Identity { server_id: "0123456789abcdef0123456789abcdef".into(), secret: "f".repeat(32) };
-        let cfg = HeartbeatConfig { master, address: ListingAddress::Direct("203.0.113.7:27460".parse().unwrap()), identity };
+        let cfg = HeartbeatConfig {
+            master,
+            address: ListingAddress::Direct("203.0.113.7:27460".parse().unwrap()),
+            identity,
+            listing: ListingDetails::default(),
+        };
         let hb = Heartbeat::spawn(cfg, || info(0), |_| {});
         let post = rx.recv_timeout(Duration::from_secs(5)).expect("heartbeat POST");
         assert!(post.contains("\"server_id\":\"0123456789abcdef0123456789abcdef\""), "{post}");
         hb.stop();
+    }
+
+    fn rich() -> ListingDetails {
+        ListingDetails {
+            description: "Real-life RP \"rules\" on the site".into(),
+            tags: vec!["roleplay".into(), "events".into()],
+            website: "https://example.org/rules".into(),
+            mods: vec![vicelink_mp_proto::listing::validate_mod("Menu", "1.2", "https://github.com/a/menu", &"ab".repeat(32)).unwrap()],
+            direct_address: Some("198.51.100.4:27460".parse().unwrap()),
+            caps: 0x7_ffff,
+            requires_account: false,
+            icon: None,
+        }
+    }
+
+    #[test]
+    fn body_carries_the_listing_fields() {
+        let direct = ListingAddress::Direct("203.0.113.7:27460".parse().unwrap());
+        let locked = ServerInfo { password: true, ..info(3) };
+        let body = heartbeat_body("ab", "s", &locked, &direct, &rich(), 125).unwrap();
+        for part in [
+            "\"uptime_s\":125,\"caps\":524287,\"password\":true,\"requires_account\":false,\"show_address\":true",
+            "\"description\":\"Real-life RP \\\"rules\\\" on the site\"",
+            "\"tags\":[\"roleplay\",\"events\"]",
+            "\"website\":\"https://example.org/rules\"",
+            &format!("\"mods\":[{{\"name\":\"Menu\",\"version\":\"1.2\",\"url\":\"https://github.com/a/menu\",\"sha256\":\"{}\"}}]", "ab".repeat(32)),
+        ] {
+            assert!(body.contains(part), "{part} not in {body}");
+        }
+        assert!(!body.contains("direct_address"), "a direct server's address is `address`");
+        assert!(body.ends_with("]}"));
+
+        let mut tunneled = info(0);
+        tunneled.tunnel_url = Some("https://a-b.trycloudflare.com".into());
+        let body = heartbeat_body("ab", "s", &tunneled, &ListingAddress::Tunnel, &rich(), 0).unwrap();
+        assert!(body.contains("\"show_address\":true,\"direct_address\":\"198.51.100.4:27460\""), "{body}");
+        let hidden = ListingDetails { direct_address: None, ..rich() };
+        let body = heartbeat_body("ab", "s", &tunneled, &ListingAddress::Tunnel, &hidden, 0).unwrap();
+        assert!(body.contains("\"show_address\":false") && !body.contains("198.51.100.4"), "{body}");
+        let plain = heartbeat_body("ab", "s", &info(1), &direct, &ListingDetails::default(), 0).unwrap();
+        assert!(plain.ends_with("\"show_address\":true}") && !plain.contains("tags"), "{plain}");
+    }
+
+    #[test]
+    fn icon_hash_from_the_reply() {
+        let h = "AB".repeat(32);
+        assert_eq!(listed_icon_hash(&format!("{{\"created\":true,\"icon_hash\":\"{h}\"}}")), Some("ab".repeat(32)));
+        assert_eq!(listed_icon_hash("{\"icon_hash\":null}"), None);
+        assert_eq!(listed_icon_hash("{\"created\":true}"), None);
+        assert_eq!(listed_icon_hash("{\"icon_hash\":\"abc\"}"), None);
+        assert_eq!(listed_icon_hash(&format!("{{\"icon_hash\":\"{h}0\"}}")), None);
+    }
+
+    fn png(w: u8, h: u8) -> Vec<u8> {
+        let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        b.extend_from_slice(&[0, 0, 0, w, 0, 0, 0, h, 8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        b.extend_from_slice(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]);
+        b
+    }
+
+    #[test]
+    fn icon_is_uploaded_once_then_again_when_the_file_changes() {
+        let dir = std::env::temp_dir().join(format!("g2mp_icon_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("icon.png");
+        std::fs::write(&path, png(32, 32)).unwrap();
+        let (master, rx) = fake_master_with(|_| ("200 OK", "{}".into()));
+        let mut icon = IconSync::default();
+        let now = Instant::now();
+        let log = |_: &str| {};
+        icon.sync(&master, "ab", "secret-123", &path, None, now, &log);
+        let put = rx.recv_timeout(Duration::from_secs(5)).expect("PUT");
+        assert!(put.starts_with("PUT /v1/icon/ab HTTP/1.1\r\n"), "{put}");
+        assert!(put.contains("Content-Type: image/png\r\n") && put.contains("X-Server-Secret: secret-123\r\n"));
+        assert!(put.contains("Content-Length: 45\r\n"));
+
+        let (_, _, first) = read_icon(&path).unwrap();
+        icon.sync(&master, "ab", "secret-123", &path, Some(first.clone()), now, &log);
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "the list has this file: nothing sent");
+
+        std::fs::write(&path, png(64, 64)).unwrap();
+        icon.sync(&master, "ab", "secret-123", &path, Some(first), now, &log);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).expect("a changed file is sent again").starts_with("PUT "));
+
+        std::fs::write(&path, b"GIF89a not really").unwrap();
+        let logged = std::sync::Mutex::new(Vec::new());
+        let log = |l: &str| logged.lock().unwrap().push(l.to_owned());
+        icon.sync(&master, "ab", "secret-123", &path, None, now, &log);
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "a bad file is never sent");
+        assert!(logged.lock().unwrap()[0].starts_with("Server list: icon not uploaded:"), "{:?}", logged.lock().unwrap());
+        icon.sync(&master, "ab", "secret-123", &path, None, now + Duration::from_secs(10), &log);
+        assert_eq!(logged.lock().unwrap().len(), 1, "waits before trying again, and logs once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn heartbeat_reply_drives_the_icon_upload() {
+        let dir = std::env::temp_dir().join(format!("g2mp_icon_hb_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("icon.png");
+        std::fs::write(&path, png(16, 16)).unwrap();
+        let (master, rx) = fake_master_with(|req| {
+            if req.starts_with("POST ") { ("200 OK", "{\"created\":true,\"icon_hash\":null}".into()) } else { ("200 OK", "{}".into()) }
+        });
+        let cfg = HeartbeatConfig {
+            master,
+            address: ListingAddress::Direct("203.0.113.7:27460".parse().unwrap()),
+            identity: Identity::random(),
+            listing: ListingDetails { icon: Some(path), ..ListingDetails::default() },
+        };
+        let hb = Heartbeat::spawn(cfg, || info(1), |_| {});
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().starts_with("POST /v1/heartbeat "));
+        let put = rx.recv_timeout(Duration::from_secs(5)).expect("icon PUT after the first heartbeat");
+        assert!(put.starts_with("PUT /v1/icon/"), "{put}");
+        hb.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

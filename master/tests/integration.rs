@@ -330,10 +330,10 @@ async fn validation_rejects_bad_inputs() {
             v["max_players"] = json!(16);
             v
         }),
-        ("max_players > 64", {
+        ("max_players > 200", {
             let mut v = base.clone();
             v["players"] = json!(1);
-            v["max_players"] = json!(65);
+            v["max_players"] = json!(201);
             v
         }),
         ("max_players == 0", {
@@ -404,9 +404,9 @@ async fn validation_rejects_bad_inputs() {
         );
     }
 
-    // Oversized body (> 4 KiB) is rejected with 413 Payload Too Large.
+    // Oversized body (> 16 KiB) is rejected with 413 Payload Too Large.
     let mut huge = base;
-    huge["region"] = json!("X".repeat(8192));
+    huge["region"] = json!("X".repeat(17_000));
     let (status, _, _) = send_req(
         &app,
         Method::POST,
@@ -693,4 +693,85 @@ async fn live_tcp_healthz_smoke_test() {
 
     let _ = tx.send(());
     server.await.unwrap();
+}
+
+/// 0.20.0 listing fields: same rules and shape as the Cloudflare list service (cloud/test).
+#[tokio::test]
+async fn listing_fields_detail_and_show_address() {
+    let (app, _, _) = make_app(Config::default());
+    let sha = "ab".repeat(32);
+    let mut rich = sample_heartbeat(&server_id(1), "supersecret-token-01");
+    rich["max_players"] = json!(200);
+    rich["players"] = json!(150);
+    rich["coop"] = json!(true);
+    rich["description"] = json!("  Real-life RP ");
+    rich["tags"] = json!(["Roleplay", "events", "roleplay"]);
+    rich["uptime_s"] = json!(3600);
+    rich["website"] = json!("https://Example.org/rules");
+    rich["password"] = json!(true);
+    rich["caps"] = json!(u32::MAX);
+    rich["direct_address"] = json!("198.51.100.4:27460");
+    rich["mods"] = json!([{ "name": "Menu", "version": "1.2.0", "url": "https://github.com/someone/menu", "sha256": sha.to_uppercase() }]);
+    let (status, _, body) = send_req(&app, Method::POST, "/v1/heartbeat", "203.0.113.10", &[], Some(rich.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let mut hidden = rich.clone();
+    hidden["server_id"] = json!(server_id(2));
+    hidden["show_address"] = json!(false);
+    send_req(&app, Method::POST, "/v1/heartbeat", "203.0.113.10", &[], Some(hidden)).await;
+    let (_, _, body) = send_req(&app, Method::POST, "/v1/heartbeat", "203.0.113.10", &[], Some(sample_heartbeat(&server_id(3), "supersecret-token-03"))).await;
+    assert!(!String::from_utf8_lossy(&body).is_empty());
+
+    let (_, _, body) = send_req(&app, Method::GET, "/v1/servers", "198.51.100.5", &[], None).await;
+    let list: Value = serde_json::from_slice(&body).unwrap();
+    let a = &list["servers"][0];
+    assert_eq!(a["description"], "Real-life RP");
+    assert_eq!(a["tags"], json!(["roleplay", "events"]));
+    assert_eq!((a["uptime_s"].clone(), a["mods_count"].clone(), a["caps"].clone()), (json!(3600), json!(1), json!(u32::MAX)));
+    assert_eq!((a["website"].clone(), a["password"].clone(), a["coop"].clone()), (json!("https://example.org/rules"), json!(true), json!(true)));
+    assert_eq!(a["direct_address"], "198.51.100.4:27460");
+    assert!(a.get("mods").is_none() && a.get("encrypted").is_none() && a.get("requires_account").is_none());
+    assert!(list["servers"][1].get("direct_address").is_none(), "show_address = false hides it");
+    let old: Vec<&str> = list["servers"][2].as_object().unwrap().keys().map(String::as_str).collect();
+    let mut want = ["server_id", "name", "host_name", "players", "max_players", "mp_version", "proto_version", "address", "uses_tunnel", "coop", "region", "last_seen"];
+    want.sort_unstable();
+    let mut got = old.clone();
+    got.sort_unstable();
+    assert_eq!(got, want, "a server without new fields lists as before");
+
+    let (status, _, body) = send_req(&app, Method::GET, &format!("/v1/servers/{}", server_id(1).to_uppercase()), "198.51.100.5", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    let one: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(one["server"]["mods"][0]["sha256"], sha);
+    assert_eq!(one["server"]["mods"][0]["url"], "https://github.com/someone/menu");
+    let (status, _, _) = send_req(&app, Method::GET, &format!("/v1/servers/{}", server_id(9)), "198.51.100.5", &[], None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let cases: Vec<(&str, Value, &str)> = vec![
+        ("description", json!("x".repeat(201)), "description must be at most 200 characters"),
+        ("description", json!("a\u{2067}b"), "description contains non-printable or control characters"),
+        ("tags", json!(["pvp", "nsfw"]), "tags must be from: roleplay, coop, pvp, freeroam, racing, drift, duel, chill, hardcore, events"),
+        ("tags", json!(["pvp", "coop", "duel", "chill", "drift", "racing"]), "tags: at most 5"),
+        ("website", json!("http://example.org"), "website must be a plain https:// address"),
+        ("website", json!("https://203.0.113.9/"), "website must use a domain name"),
+        ("mods", json!([{ "name": "M", "version": "1", "url": "https://github.com.evil.org/x", "sha256": sha }]), "mod url host must be github.com or git.gtahub.st"),
+        ("mods", json!([{ "name": "M", "version": "1", "url": "https://github.com/x", "sha256": "abc" }]), "mod sha256 must be 64 hex characters"),
+        ("uptime_s", json!(400_000_000u64), "uptime_s must be between 0 and 315360000"),
+    ];
+    for (key, val, msg) in cases {
+        let mut v = sample_heartbeat(&server_id(5), "supersecret-token-05");
+        v[key] = val;
+        let (status, _, body) = send_req(&app, Method::POST, "/v1/heartbeat", "203.0.113.11", &[], Some(v)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}");
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"], msg);
+    }
+    let mut direct = sample_heartbeat(&server_id(6), "supersecret-token-06");
+    direct["uses_tunnel"] = json!(false);
+    direct["address"] = json!("198.51.100.7:27460");
+    direct["show_address"] = json!(false);
+    let (status, _, body) = send_req(&app, Method::POST, "/v1/heartbeat", "203.0.113.11", &[], Some(direct)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["error"],
+        "show_address = false needs uses_tunnel = true (players have no other way in)"
+    );
 }

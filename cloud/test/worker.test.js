@@ -76,7 +76,7 @@ test("validation errors match the Rust messages", async () => {
   };
   await bad({ server_id: "xyz" }, "server_id must be exactly 32 hex characters (128-bit hex)");
   await bad({ players: 20 }, "players must be <= max_players");
-  await bad({ max_players: 65 }, "max_players must be between 1 and 64");
+  await bad({ max_players: 201 }, "max_players must be between 1 and 200");
   await bad({ name: "a‮b" }, "name contains non-printable or control characters");
   await bad({ uses_tunnel: true, address: "https://evil.com" }, "tunnel address host must be a subdomain of trycloudflare.com");
   await bad({ address: "0.0.0.0:27460", port: null }, "address IP must not be unspecified (0.0.0.0 or ::)");
@@ -182,4 +182,194 @@ test("sign-in refuses when not set up, and callback errors reach the poll", asyn
   assert.equal((await r.json()).error, "access was not granted");
   r = await handle(req("GET", `/v1/auth/go/${s.login_id}`), env, { now: 1 + LIMITS.loginTtlMs + 1 });
   assert.equal(r.status, 410);
+});
+
+// ---------- 0.20.0 listing fields and icons ----------
+
+const SHA = "ab".repeat(32);
+const rich = (over = {}) =>
+  hb({
+    max_players: 200, players: 150, description: "  Real-life RP, jobs and cars ", tags: ["Roleplay", "events", "roleplay"],
+    uptime_s: 3600, website: "https://Example.org/rules", requires_account: true, password: true, caps: 0xffffffff,
+    encrypted: false, mods: [{ name: "Menu", version: "1.2.0", url: "https://github.com/someone/menu/releases", sha256: SHA.toUpperCase() }],
+    ...over,
+  });
+
+const OLD_KEYS = ["server_id", "name", "host_name", "players", "max_players", "mp_version", "proto_version", "address", "uses_tunnel", "coop", "last_seen"];
+
+test("listing fields: stored, listed compactly, mods in the single-server reply, old servers unchanged", async () => {
+  const env = env0();
+  let r = await handle(req("POST", "/v1/heartbeat", rich()), env, { now: 1000 });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).icon_hash, null);
+  await handle(req("POST", "/v1/heartbeat", hb({ server_id: "b".repeat(32) })), env, { now: 1000 });
+
+  r = await handle(req("GET", "/v1/servers"), env, { now: 2000 });
+  const [a, old] = (await r.json()).servers;
+  assert.equal(a.description, "Real-life RP, jobs and cars");
+  assert.deepEqual(a.tags, ["roleplay", "events"]);
+  assert.deepEqual([a.uptime_s, a.mods_count, a.website, a.requires_account, a.password, a.caps], [3600, 1, "https://example.org/rules", true, true, 0xffffffff]);
+  assert.ok(!("mods" in a) && !("encrypted" in a) && !("secret" in a));
+  assert.deepEqual(Object.keys(old), OLD_KEYS, "a server that sends no new field looks exactly as before");
+
+  r = await handle(req("GET", "/v1/servers/" + "A".repeat(32)), env, { now: 2000 });
+  const one = (await r.json()).server;
+  assert.deepEqual(one.mods, [{ name: "Menu", version: "1.2.0", url: "https://github.com/someone/menu/releases", sha256: SHA }]);
+  r = await handle(req("GET", "/v1/servers/" + "c".repeat(32)), env, { now: 2000 });
+  assert.equal(r.status, 404);
+  r = await handle(req("GET", "/v1/servers/xyz"), env, { now: 2000 });
+  assert.equal(r.status, 400);
+
+  // A later heartbeat without the fields clears them.
+  await handle(req("POST", "/v1/heartbeat", hb()), env, { now: 12_000 });
+  r = await handle(req("GET", "/v1/servers/" + "a".repeat(32)), env, { now: 12_000 });
+  assert.deepEqual(Object.keys((await r.json()).server), [...OLD_KEYS, "mods"]);
+});
+
+test("listing fields are validated strictly", async () => {
+  const env = env0();
+  const bad = async (over, msg) => {
+    const r = await handle(req("POST", "/v1/heartbeat", hb(over)), env, { now: 5 });
+    assert.equal(r.status, 400, JSON.stringify(over));
+    assert.equal((await r.json()).error, msg);
+  };
+  const mod = (o) => ({ mods: [{ name: "M", version: "1", url: "https://git.gtahub.st/a/b", sha256: SHA, ...o }] });
+  await bad({ description: "x".repeat(201) }, "description must be at most 200 characters");
+  await bad({ description: "bad\u2067text" }, "description contains non-printable or control characters");
+  await bad({ description: "two\nlines" }, "description contains non-printable or control characters");
+  await bad({ tags: ["pvp", "nsfw"] }, "tags must be from: roleplay, coop, pvp, freeroam, racing, drift, duel, chill, hardcore, events");
+  await bad({ tags: ["pvp", "coop", "duel", "chill", "drift", "racing"] }, "tags: at most 5");
+  await bad({ tags: "pvp" }, "tags must be a list");
+  await bad({ website: "http://example.org" }, "website must be a plain https:// address");
+  await bad({ website: "https://me:pw@example.org" }, "website must not contain a user name or port");
+  await bad({ website: "https://203.0.113.9/" }, "website must use a domain name");
+  await bad({ website: "https://exa\u0430mple.org" }, "website must be a plain https:// address");
+  await bad(mod({ url: "https://github.com.evil.org/x" }), "mod url host must be github.com or git.gtahub.st");
+  await bad(mod({ url: "https://evil.org/github.com" }), "mod url host must be github.com or git.gtahub.st");
+  await bad(mod({ sha256: "abc" }), "mod sha256 must be 64 hex characters");
+  await bad(mod({ name: "x".repeat(41) }), "mod name must be 1 to 40 printable characters");
+  await bad(mod({ version: "1 beta" }), "mod version must be 1 to 16 printable ASCII characters");
+  await bad({ mods: Array(21).fill(mod({}).mods[0]) }, "mods: at most 20");
+  await bad({ uptime_s: -1 }, "uptime_s must be between 0 and 315360000");
+  await bad({ caps: 2 ** 32 }, "caps must be a 32-bit unsigned number");
+  await bad({ encrypted: "yes" }, "encrypted must be true or false");
+  await bad({ show_address: false }, "show_address = false needs uses_tunnel = true (players have no other way in)");
+  await bad({ direct_address: "198.51.100.4:27460" }, "direct_address is only for tunnel servers (address is the direct one)");
+  await bad({ max_players: 201 }, "max_players must be between 1 and 200");
+  const big = await handle(req("POST", "/v1/heartbeat", hb({ description: "x".repeat(17_000) })), env, { now: 5 });
+  assert.equal((await big.json()).error, "request body too large");
+});
+
+test("show_address: a tunnel server's direct ip:port is listed only when it chooses", async () => {
+  const env = env0();
+  const tun = { uses_tunnel: true, address: "https://a-b.trycloudflare.com", direct_address: "198.51.100.4:27460" };
+  await handle(req("POST", "/v1/heartbeat", hb({ ...tun, show_address: true })), env, { now: 1 });
+  await handle(req("POST", "/v1/heartbeat", hb({ ...tun, server_id: "b".repeat(32) })), env, { now: 1 });
+  await handle(req("POST", "/v1/heartbeat", hb({ ...tun, server_id: "c".repeat(32), show_address: false })), env, { now: 1 });
+  const list = (await (await handle(req("GET", "/v1/servers"), env, { now: 2 })).json()).servers;
+  const by = Object.fromEntries(list.map((s) => [s.server_id[0], s]));
+  assert.equal(by.a.direct_address, "198.51.100.4:27460");
+  assert.equal(by.b.direct_address, "198.51.100.4:27460", "show_address defaults to true");
+  assert.ok(!("direct_address" in by.c));
+  assert.ok(!JSON.stringify(by.c).includes("198.51.100.4"), "hidden means nowhere in the entry");
+  assert.ok(!JSON.stringify(list).includes("203.0.113.7"), "the owner IP is never listed");
+});
+
+const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const IEND = [0, 0, 0, 0, 73, 69, 78, 68, 0xae, 0x42, 0x60, 0x82];
+const png = (w, h, pad = 0) =>
+  new Uint8Array([
+    ...PNG_SIG, 0, 0, 0, 13, 73, 72, 68, 82, ...[w >>> 24, (w >> 16) & 255, (w >> 8) & 255, w & 255],
+    ...[h >>> 24, (h >> 16) & 255, (h >> 8) & 255, h & 255], 8, 6, 0, 0, 0, 0, 0, 0, 0, ...new Array(pad).fill(0), ...IEND,
+  ]);
+const gif = (w, h) => new Uint8Array([...Buffer.from("GIF89a"), w & 255, w >> 8, h & 255, h >> 8, 0, 0, 0, 0x3b]);
+const put = (id, body, headers = { "x-server-secret": "s3cret-token" }) =>
+  new Request(`${B}/v1/icon/${id}`, { method: "PUT", headers: { "cf-connecting-ip": "203.0.113.7", "content-type": "image/png", ...headers }, body });
+
+test("icons: upload with the server secret, header checks, served safely, rate limited, removed with the listing", async () => {
+  const env = env0();
+  const id = "a".repeat(32);
+  let t = 100_000;
+  let r = await handle(put(id, png(64, 64)), env, { now: t });
+  assert.equal(r.status, 404, "only a listed server");
+  await handle(req("POST", "/v1/heartbeat", hb()), env, { now: t });
+
+  r = await handle(put(id, png(64, 64), {}), env, { now: t });
+  assert.equal(r.status, 401);
+  r = await handle(put(id, png(64, 64), { "x-server-secret": "wrong-one" }), env, { now: t });
+  assert.equal(r.status, 403);
+  for (const [body, msg] of [
+    [new TextEncoder().encode("<svg onload=alert(1)>"), "icon must be a PNG or GIF file"],
+    [png(300, 10), "icon must be at most 256x256 pixels"],
+    [png(10, 10).slice(0, 40), "icon is not a complete PNG"],
+    [gif(0, 10), "icon must be at most 256x256 pixels"],
+  ]) {
+    r = await handle(put(id, body), env, { now: t });
+    assert.equal(r.status, 400);
+    assert.equal((await r.json()).error, msg);
+  }
+  r = await handle(put(id, png(10, 10, LIMITS.iconMaxBytes)), env, { now: t });
+  assert.equal(r.status, 413);
+
+  const icon = png(64, 32);
+  r = await handle(put(id, icon), env, { now: t });
+  assert.equal(r.status, 200);
+  const { icon_hash, changed } = await r.json();
+  assert.match(icon_hash, /^[0-9a-f]{64}$/);
+  assert.equal(changed, true);
+
+  r = await handle(req("GET", "/v1/servers"), env, { now: t });
+  assert.equal((await r.json()).servers[0].icon_hash, icon_hash);
+  r = await handle(req("POST", "/v1/heartbeat", hb()), env, { now: t + 11_000 });
+  assert.equal((await r.json()).icon_hash, icon_hash, "the heartbeat reply tells the server which icon is up");
+
+  r = await handle(req("GET", "/v1/icon/" + id), env, { now: t });
+  assert.equal(r.status, 200);
+  assert.deepEqual(new Uint8Array(await r.arrayBuffer()), icon);
+  assert.equal(r.headers.get("content-type"), "image/png");
+  assert.equal(r.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(r.headers.get("content-security-policy"), "default-src 'none'; sandbox");
+  assert.match(r.headers.get("cache-control"), /max-age=/);
+
+  r = await handle(put(id, icon), env, { now: t + 1000 });
+  assert.deepEqual(await r.json(), { icon_hash, changed: false });
+  r = await handle(put(id, gif(16, 16)), env, { now: t + 1000 });
+  assert.equal(r.status, 429);
+  assert.equal(r.headers.get("retry-after"), "59");
+  r = await handle(put(id, gif(16, 16)), env, { now: t + LIMITS.iconMinIntervalMs });
+  assert.equal(r.status, 200);
+  r = await handle(req("GET", "/v1/icon/" + id), env, { now: t + LIMITS.iconMinIntervalMs });
+  assert.equal(r.headers.get("content-type"), "image/gif");
+
+  // Removed with the listing (clean stop) ...
+  r = await handle(req("DELETE", "/v1/heartbeat/" + id, undefined, { "x-server-secret": "s3cret-token" }), env, { now: t + 61_000 });
+  assert.equal(r.status, 204);
+  assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM icons").get().n, 0);
+  r = await handle(req("GET", "/v1/icon/" + id), env, { now: t + 61_000 });
+  assert.equal(r.status, 404);
+
+  // ... and when the listing expires.
+  t = 500_000;
+  await handle(req("POST", "/v1/heartbeat", hb()), env, { now: t });
+  await handle(put(id, icon), env, { now: t });
+  r = await handle(req("GET", "/v1/icon/" + id), env, { now: t + LIMITS.ttlMs + 1 });
+  assert.equal(r.status, 404, "an expired server's icon is not served");
+  await handle(req("POST", "/v1/heartbeat", hb({ server_id: "b".repeat(32) })), env, { now: t + LIMITS.ttlMs + 1 });
+  assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM icons").get().n, 0);
+});
+
+test("migrate-0.20.0-listing.sql upgrades a 0.17 database in place", async () => {
+  const { readFileSync } = await import("node:fs");
+  const old = `CREATE TABLE servers (server_id TEXT PRIMARY KEY, secret TEXT NOT NULL, name TEXT NOT NULL, host_name TEXT NOT NULL,
+    players INTEGER NOT NULL, max_players INTEGER NOT NULL, mp_version TEXT NOT NULL, proto_version INTEGER NOT NULL,
+    address TEXT NOT NULL, uses_tunnel INTEGER NOT NULL, coop INTEGER NOT NULL DEFAULT 0, region TEXT, owner_ip TEXT NOT NULL,
+    last_seen_ms INTEGER NOT NULL);
+    INSERT INTO servers VALUES ('${"d".repeat(32)}','s3cret-token','Old one','Tide',1,8,'0.17.1',4,'203.0.113.8:27460',0,0,NULL,'203.0.113.8',1);`;
+  const env = { ...env0(), DB: makeDb(old + readFileSync(new URL("../migrate-0.20.0-listing.sql", import.meta.url), "utf8")) };
+  let r = await handle(req("GET", "/v1/servers"), env, { now: 2 });
+  assert.deepEqual(Object.keys((await r.json()).servers[0]), OLD_KEYS, "rows from before the migration list as before");
+  r = await handle(req("POST", "/v1/heartbeat", rich()), env, { now: 2 });
+  assert.equal(r.status, 200);
+  r = await handle(put("a".repeat(32), png(8, 8)), env, { now: 2 });
+  assert.equal(r.status, 200);
 });

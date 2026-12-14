@@ -16,14 +16,14 @@ use serde::Deserialize;
 use crate::clock::Clock;
 use crate::config::{Config, TrustedProxy, canonicalize_ip};
 use crate::model::{
-    ErrorResponse, HealthResponse, HeartbeatRequest, HeartbeatResponse, ServerListResponse,
-    validate_heartbeat, validate_server_id,
+    ErrorResponse, HealthResponse, HeartbeatRequest, HeartbeatResponse, ServerDetailResponse,
+    ServerListResponse, validate_heartbeat, validate_server_id,
 };
 use crate::rate_limit::IpRateLimiter;
 use crate::store::{RemoveError, ServerStore, StoreLimits, UpsertError};
 
-/// Maximum accepted JSON request body size (4 KiB).
-pub const MAX_BODY_BYTES: usize = 4 * 1024;
+/// Maximum accepted JSON request body size (16 KiB: 0.20.0 heartbeats may list 20 mods).
+pub const MAX_BODY_BYTES: usize = 16 * 1024;
 /// Header name carrying the server secret for `DELETE /v1/heartbeat/{server_id}`.
 pub const SERVER_SECRET_HEADER: &str = "x-server-secret";
 
@@ -85,6 +85,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/v1/heartbeat", post(post_heartbeat))
         .route("/v1/heartbeat/{server_id}", delete(delete_heartbeat))
         .route("/v1/servers", get(get_servers))
+        .route("/v1/servers/{server_id}", get(get_server))
         .route("/healthz", get(get_healthz))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state)
@@ -210,6 +211,29 @@ async fn get_servers(
     let mut resp = (StatusCode::OK, Json(body)).into_response();
     resp.headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+async fn get_server(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(raw_server_id): Path<String>,
+) -> Response {
+    let client_ip = resolve_client_ip(peer.ip(), &headers, &state.config.trusted_proxy);
+    if let Err(retry_after) = state.list_limiter.check(client_ip, state.clock.as_ref()) {
+        return rate_limited_response("too many server list requests from this IP", retry_after);
+    }
+    let server_id = match validate_server_id(&raw_server_id) {
+        Ok(id) => id,
+        Err(msg) => return error_response(StatusCode::BAD_REQUEST, msg),
+    };
+    let Some(server) = state.store.get(&server_id, state.clock.as_ref()) else {
+        return error_response(StatusCode::NOT_FOUND, "server not found");
+    };
+    let body = ServerDetailResponse { server, server_time: state.clock.now_unix_secs() };
+    let mut resp = (StatusCode::OK, Json(body)).into_response();
+    resp.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
 }
 

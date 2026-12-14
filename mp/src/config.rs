@@ -242,6 +242,9 @@ pub struct MpConfig {
     pub friends: Vec<crate::friends::Friend>,
     /// Password joiners must enter for the server we host (empty = open).
     pub server_password: String,
+    /// When hosting a public session (0.20.0): one line for the server list (up to 200
+    /// characters, empty = none).
+    pub server_description: String,
     /// Password sent when joining someone else's server (empty = none).
     pub join_password: String,
     /// Last address/link entered in "Join by Link or Address".
@@ -313,6 +316,7 @@ impl Default for MpConfig {
             duel_own_weapons: true,
             pvp: true,
             server_password: String::new(),
+            server_description: String::new(),
             join_password: String::new(),
             friend_key: 0,
             friends: Vec::new(),
@@ -544,6 +548,10 @@ impl MpConfig {
                     cfg.last_server = sanitize_server_address(val);
                 }
                 "password" | "server_password" => cfg.server_password = sanitize_password(val),
+                "server_description" => {
+                    cfg.server_description =
+                        crate::master::sanitize_display_text(val, vicelink_mp_proto::listing::MAX_DESCRIPTION_CHARS);
+                }
                 "join_password" => cfg.join_password = sanitize_password(val),
                 "friend_key" => cfg.friend_key = u64::from_str_radix(val.trim(), 16).unwrap_or(0),
                 "friends" => cfg.friends = crate::friends::parse_list(val),
@@ -700,6 +708,7 @@ impl MpConfig {
         out.push_str(&format!("coop = {} ; when hosting: co-op server (story world stays on, Jason and Lucia one player each)\r\n", self.coop));
         out.push_str(&format!("duel_weapons = {} ; own = each fights with what they carry, set = both get the server's duel weapons\r\n", if self.duel_own_weapons { "own" } else { "set" }));
         out.push_str(&format!("password = {} ; empty = anyone can join\r\n", self.server_password));
+        out.push_str(&format!("server_description = {} ; when public: one line for the server list, up to 200 characters\r\n", self.server_description));
         out.push_str("\r\n[sync]\r\n");
         out.push_str(&format!("pose_sync = {}\r\n", self.pose_sync));
         out.push_str(&format!("police = {} ; false = no wanted level and no police in a session\r\n", self.police));
@@ -1065,6 +1074,7 @@ mod tests {
             coop: false,
             free_tools: true,
             server_password: "hunter2".into(),
+            server_description: "Story missions with friends, be nice".into(),
             join_password: "abc".into(),
             friend_key: 0x1234_5678_9abc_def0,
             friends: crate::friends::parse_list("sam#4821=00000002dfdc0c45, Kim#0007"),

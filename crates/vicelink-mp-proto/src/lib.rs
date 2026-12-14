@@ -39,6 +39,7 @@
 
 pub mod conn;
 pub mod events;
+pub mod listing;
 pub mod math;
 pub mod outbox;
 pub mod player;

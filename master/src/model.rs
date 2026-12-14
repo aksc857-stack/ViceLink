@@ -36,6 +36,77 @@ pub struct HeartbeatRequest {
     pub uses_tunnel: bool,
     #[serde(default)]
     pub region: Option<String>,
+    /// Co-op server (0.17.0).
+    #[serde(default)]
+    pub coop: Option<bool>,
+    // 0.20.0 listing fields, all optional (rules in [`validate_listing`]).
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub uptime_s: Option<u64>,
+    #[serde(default)]
+    pub mods: Option<Vec<ModEntry>>,
+    #[serde(default)]
+    pub website: Option<String>,
+    #[serde(default)]
+    pub show_address: Option<bool>,
+    #[serde(default)]
+    pub direct_address: Option<String>,
+    #[serde(default)]
+    pub requires_account: Option<bool>,
+    #[serde(default)]
+    pub password: Option<bool>,
+    #[serde(default)]
+    pub caps: Option<u32>,
+    #[serde(default)]
+    pub encrypted: Option<bool>,
+}
+
+/// One mod a server asks players to have (0.20.0).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ModEntry {
+    pub name: String,
+    pub version: String,
+    pub url: String,
+    pub sha256: String,
+}
+
+/// 0.20.0 listing fields as listed: each one only when set, so old clients see the old shape.
+/// `mods` only in `GET /v1/servers/{id}`; the list carries `mods_count`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Listing {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uptime_s: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub mods_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mods: Option<Vec<ModEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_address: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub requires_account: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub password: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caps: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub encrypted: bool,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Validated, canonicalized heartbeat ready to store.
@@ -52,6 +123,9 @@ pub struct ValidatedHeartbeat {
     pub address: String,
     pub uses_tunnel: bool,
     pub region: Option<String>,
+    pub coop: bool,
+    /// `mods` is always `Some` here (the full list).
+    pub listing: Listing,
 }
 
 /// JSON response for `POST /v1/heartbeat`.
@@ -77,9 +151,20 @@ pub struct PublicServerEntry {
     pub proto_version: u32,
     pub address: String,
     pub uses_tunnel: bool,
+    #[serde(default)]
+    pub coop: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
     pub last_seen: u64,
+    #[serde(flatten)]
+    pub listing: Listing,
+}
+
+/// JSON response for `GET /v1/servers/{server_id}` (0.20.0).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServerDetailResponse {
+    pub server: PublicServerEntry,
+    pub server_time: u64,
 }
 
 /// JSON response for `GET /v1/servers`.
@@ -307,6 +392,7 @@ pub fn validate_heartbeat(
     };
 
     let region = validate_region(req.region.as_deref())?;
+    let listing = validate_listing(req)?;
 
     Ok(ValidatedHeartbeat {
         server_id,
@@ -320,6 +406,144 @@ pub fn validate_heartbeat(
         address,
         uses_tunnel: req.uses_tunnel,
         region,
+        coop: req.coop == Some(true),
+        listing,
+    })
+}
+
+// ---------- 0.20.0 listing fields (same rules and messages as cloud/src/index.js and
+// crates/vicelink-mp-proto/src/listing.rs; this crate builds alone, see deploy/Dockerfile) ----------
+
+/// The only tags a listing may carry.
+pub const TAGS: [&str; 10] = [
+    "roleplay", "coop", "pvp", "freeroam", "racing", "drift", "duel", "chill", "hardcore", "events",
+];
+/// Where a mod's public page must be.
+pub const MOD_HOSTS: [&str; 2] = ["github.com", "git.gtahub.st"];
+/// Largest `uptime_s` accepted (10 years).
+pub const MAX_UPTIME_S: u64 = 10 * 365 * 86_400;
+const MAX_LISTING_URL: usize = 200;
+
+/// A plain `https://host/path`: no user name, no port, no IP host, printable ASCII only.
+/// `hosts` empty = any host, else exactly one of them.
+pub fn validate_https_url(field: &str, raw: &str, hosts: &[&str]) -> Result<String, String> {
+    let t = raw.trim();
+    if t.is_empty() || t.len() > MAX_LISTING_URL {
+        return Err(format!("{field} must be 1 to {MAX_LISTING_URL} characters"));
+    }
+    let plain = |b: u8| b.is_ascii_graphic() && !b"\"<>\\^`{|}".contains(&b);
+    let Some(rest) = t.strip_prefix("https://").filter(|_| t.bytes().all(plain)) else {
+        return Err(format!("{field} must be a plain https:// address"));
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, path) = rest.split_at(end);
+    if host.contains(['@', ':']) {
+        return Err(format!("{field} must not contain a user name or port"));
+    }
+    let host = host.to_ascii_lowercase();
+    let labels: Vec<&str> = host.split('.').collect();
+    let label_ok = |l: &&str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    if host.len() > 253
+        || labels.len() < 2
+        || !labels.iter().all(label_ok)
+        || labels[labels.len() - 1].bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(format!("{field} must use a domain name"));
+    }
+    if !hosts.is_empty() && !hosts.contains(&host.as_str()) {
+        return Err(format!("{field} host must be {}", hosts.join(" or ")));
+    }
+    Ok(format!("https://{host}{path}"))
+}
+
+fn validate_mod(m: &ModEntry) -> Result<ModEntry, String> {
+    let name = m.name.trim();
+    if has_disallowed_char(&m.name) || name.is_empty() || name.chars().count() > 40 {
+        return Err("mod name must be 1 to 40 printable characters".into());
+    }
+    let version = m.version.trim();
+    if version.is_empty() || version.len() > 16 || !version.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("mod version must be 1 to 16 printable ASCII characters".into());
+    }
+    let url = validate_https_url("mod url", &m.url, &MOD_HOSTS)?;
+    let sha = m.sha256.trim();
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("mod sha256 must be 64 hex characters".into());
+    }
+    Ok(ModEntry { name: name.into(), version: version.into(), url, sha256: sha.to_ascii_lowercase() })
+}
+
+/// The 0.20.0 listing fields. `show_address = false` hides `direct_address`; a direct server
+/// (no tunnel) cannot hide its address, players would have no way in.
+pub fn validate_listing(req: &HeartbeatRequest) -> Result<Listing, String> {
+    let show = req.show_address != Some(false);
+    if !show && !req.uses_tunnel {
+        return Err("show_address = false needs uses_tunnel = true (players have no other way in)".into());
+    }
+    let mut direct_address = None;
+    if let Some(raw) = req.direct_address.as_deref() {
+        if !req.uses_tunnel {
+            return Err("direct_address is only for tunnel servers (address is the direct one)".into());
+        }
+        let sock: SocketAddr = raw
+            .trim()
+            .parse()
+            .ok()
+            .filter(|s: &SocketAddr| s.port() != 0 && !s.ip().is_unspecified())
+            .ok_or("direct_address must be a plain public ip:port")?;
+        direct_address = show.then(|| sock.to_string());
+    }
+    let description = match req.description.as_deref() {
+        None => None,
+        Some(d) if has_disallowed_char(d) => {
+            return Err("description contains non-printable or control characters".into());
+        }
+        Some(d) if d.trim().chars().count() > 200 => return Err("description must be at most 200 characters".into()),
+        Some(d) => Some(d.trim().to_owned()).filter(|d| !d.is_empty()),
+    };
+    let mut tags: Vec<String> = Vec::new();
+    for t in req.tags.iter().flatten() {
+        let t = t.trim().to_ascii_lowercase();
+        if !TAGS.contains(&t.as_str()) {
+            return Err(format!("tags must be from: {}", TAGS.join(", ")));
+        }
+        if !tags.contains(&t) {
+            tags.push(t);
+        }
+    }
+    if tags.len() > 5 {
+        return Err("tags: at most 5".into());
+    }
+    let mods = req.mods.clone().unwrap_or_default();
+    if mods.len() > 20 {
+        return Err("mods: at most 20".into());
+    }
+    let mods = mods.iter().map(validate_mod).collect::<Result<Vec<_>, _>>()?;
+    if req.uptime_s.is_some_and(|u| u > MAX_UPTIME_S) {
+        return Err(format!("uptime_s must be between 0 and {MAX_UPTIME_S}"));
+    }
+    let website = match req.website.as_deref() {
+        None | Some("") => None,
+        Some(w) => Some(validate_https_url("website", w, &[])?),
+    };
+    Ok(Listing {
+        description,
+        tags,
+        uptime_s: req.uptime_s,
+        mods_count: mods.len(),
+        mods: Some(mods),
+        website,
+        direct_address,
+        requires_account: req.requires_account == Some(true),
+        password: req.password == Some(true),
+        caps: req.caps,
+        encrypted: req.encrypted == Some(true),
     })
 }
 

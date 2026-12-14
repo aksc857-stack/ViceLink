@@ -3,7 +3,8 @@
 One Worker with a D1 database. It does two jobs:
 
 - **The server list.** It has the same API as `master/` (`POST /v1/heartbeat`,
-  `DELETE /v1/heartbeat/{id}`, `GET /v1/servers`, `GET /healthz`), so old mods and servers work with it.
+  `DELETE /v1/heartbeat/{id}`, `GET /v1/servers`, `GET /v1/servers/{id}`, `GET /healthz`), so old
+  mods and servers work with it. Server icons (`PUT|GET /v1/icon/{id}`) are only here, not in `master/`.
 - **Fluxer sign-in.**
   - The mod opens the browser and waits for the result.
   - The token stays on the player's PC.
@@ -42,6 +43,73 @@ You need Node 18+ and a free Cloudflare account.
      checks are then on by themselves. `accounts_url =` in `server.ini` overrides that.
 
 `https://<address>/healthz` shows `"accounts": true` once sign-in is set up.
+
+## Upgrading an existing database to 0.20.0
+
+Run this once, **before** deploying the 0.20.0 Worker (the new Worker reads the new columns):
+
+`npx wrangler d1 execute vicelink --remote --file=migrate-0.20.0-listing.sql`
+
+It adds the listing columns and the `icons` table. Rows already there keep working, and servers
+that send none of the new fields list exactly as before. A new database gets everything from
+`schema.sql`.
+
+## Server list API (0.20.0 additions)
+
+Old servers and old mods keep working: every new heartbeat field is optional, and every new
+list field is left out when it is not set. Validation is strict; a bad field rejects the whole
+heartbeat with `400` and a message (the Rust `master/` and the dedicated server use the same
+rules and messages, see `crates/vicelink-mp-proto/src/listing.rs`).
+
+`POST /v1/heartbeat` (body up to 16 KB) also takes:
+
+| Field | Rule |
+| --- | --- |
+| `max_players` | Now 1 to 200 (was 64). |
+| `description` | Text, at most 200 characters, no control, zero-width or bidi characters. Empty = none. |
+| `tags` | List of at most 5 from `roleplay, coop, pvp, freeroam, racing, drift, duel, chill, hardcore, events` (case does not matter, repeats are dropped). |
+| `uptime_s` | Whole seconds, 0 to 315360000. |
+| `mods` | List of at most 20 `{name, version, url, sha256}`: name 1 to 40 printable characters, version 1 to 16 printable ASCII, `url` a plain `https://` address on exactly `github.com` or `git.gtahub.st`, `sha256` 64 hex. |
+| `website` | Plain `https://` address with a domain name: no user name, no port, no IP, printable ASCII, at most 200 characters. |
+| `show_address` | `true` (default) or `false`. See below. |
+| `direct_address` | Tunnel servers only: their direct `ip:port`. |
+| `requires_account`, `password`, `encrypted` | `true` or `false` (default). `password` is only the flag. |
+| `caps` | The server's capability bits, a 32-bit unsigned number. |
+
+**`show_address`.** The list never shows a hidden address anywhere:
+
+- Direct server (`uses_tunnel: false`): `address` is the `ip:port` players join, so it is always
+  listed. `show_address: false` is refused (`400`): players would have no way in.
+- Tunnel server (`uses_tunnel: true`): `address` is the tunnel link. With `show_address: true` and a
+  `direct_address`, the list also shows `direct_address` so players can choose direct UDP. With
+  `show_address: false` the `direct_address` is dropped and never stored; players use the tunnel link.
+
+The reply has `icon_hash` too (the server's stored icon, or `null`), so a server can tell when to
+upload its icon again (after its listing expired, for example).
+
+`GET /v1/servers` entries may now also have: `description`, `tags`, `uptime_s` (at `last_seen`),
+`mods_count`, `website`, `direct_address`, `requires_account`, `password`, `caps`, `encrypted`,
+`icon_hash`. The flags appear only when `true`. The mods themselves are not in the list, to keep it
+small for older mods (they read at most 256 KB):
+
+`GET /v1/servers/{server_id}` returns `{server, server_time}`: one listed server with every field,
+`mods` included. `404` when it is not listed.
+
+**Icons.**
+
+- `PUT /v1/icon/{server_id}` with the server's `X-Server-Secret` (or `Authorization: Bearer`), the
+  raw file as the body. Only a listed server (`404` otherwise). Accepted: PNG (signature, `IHDR`
+  first, `IEND` last) or GIF (`GIF87a`/`GIF89a`, ends with `;`), at most 64 KB (`413`) and 256x256
+  pixels. Only these headers are read; the image is never decoded. The same file again is a no-op
+  (`changed: false`); a different one is allowed once a minute per server (`429` with
+  `Retry-After`). Reply: `{icon_hash, changed}` (`icon_hash` = SHA-256 of the file, hex).
+- `GET /v1/icon/{server_id}` serves it while the server is listed, with `Content-Type` `image/png`
+  or `image/gif`, `Cache-Control: public, max-age=300`, `ETag`, `X-Content-Type-Options: nosniff`
+  and `Content-Security-Policy: default-src 'none'; sandbox`. A client should compare the file's
+  SHA-256 with `icon_hash` from the list.
+- The icon is deleted with the listing: on `DELETE /v1/heartbeat/{id}`, when the listing expires
+  (next heartbeat from anyone, or the cron), and an expired server's icon is never served.
+- Storage: at most 2,000 servers x 64 KB = 128 MB in D1, inside the free plan's 500 MB.
 
 ## Test locally
 

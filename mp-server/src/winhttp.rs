@@ -5,6 +5,7 @@
 //! same [`request`] runs the system `curl` instead.
 
 /// One request. `headers` are `(name, value)` pairs.
+#[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub secure: bool,
     pub host: &'a str,
@@ -277,6 +278,12 @@ pub fn curl_stdin(req: &Request<'_>) -> Result<String, String> {
     Ok(cfg)
 }
 
+/// curl config line sending a file as the body unchanged (0.20.0: icon uploads off Windows; a
+/// binary body cannot go through `data-raw`).
+pub fn curl_binary_body(path: &std::path::Path) -> String {
+    format!("data-binary = {}\n", curl_quote(&format!("@{}", path.display())))
+}
+
 /// Splits curl's stdout (`body` + `\n` + status code, from `-w`) into `(status, body)`.
 pub fn parse_curl_output(out: &[u8]) -> Result<(u32, Vec<u8>), String> {
     let at = out.iter().rposition(|&b| b == b'\n').ok_or("curl sent no status")?;
@@ -291,9 +298,31 @@ pub fn parse_curl_output(out: &[u8]) -> Result<(u32, Vec<u8>), String> {
 /// Off Windows: runs the system `curl` (no TLS library is linked into the server).
 #[cfg(not(windows))]
 pub fn request(req: &Request<'_>) -> Result<(u32, Vec<u8>), String> {
+    // A non-UTF-8 body (an icon) goes through a temporary file; it is public data.
+    let mut temp = None;
+    let stdin = match req.body.filter(|b| std::str::from_utf8(b).is_err()) {
+        Some(bin) => {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            let path = std::env::temp_dir().join(format!("vicelink-upload-{}-{nanos}.bin", std::process::id()));
+            std::fs::write(&path, bin).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            let mut cfg = curl_stdin(&Request { body: None, ..*req })?;
+            cfg.push_str(&curl_binary_body(&path));
+            temp = Some(path);
+            cfg
+        }
+        None => curl_stdin(req)?,
+    };
+    let result = run_curl(req, &stdin);
+    if let Some(p) = temp {
+        let _ = std::fs::remove_file(p);
+    }
+    result
+}
+
+#[cfg(not(windows))]
+fn run_curl(req: &Request<'_>, stdin: &str) -> Result<(u32, Vec<u8>), String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let stdin = curl_stdin(req)?;
     let mut child = Command::new("curl")
         .args(curl_args(req))
         .stdin(Stdio::piped())
@@ -356,6 +385,10 @@ mod tests {
             "header = \"X-Server-Secret: s3cr3t\"\ndata-raw = \"{\\\"secret\\\":\\\"s3cr3t\\\",\\\"name\\\":\\\"a\\\\\\\"b\\\"}\"\n"
         );
         assert!(curl_stdin(&req(&[("X", "a\r\nY: b")], None)).is_err());
+        assert_eq!(
+            curl_binary_body(std::path::Path::new("/tmp/vicelink-upload-1.bin")),
+            "data-binary = \"@/tmp/vicelink-upload-1.bin\"\n"
+        );
         let v6 = Request { host: "::1", secure: false, port: 8080, ..req(&[], None) };
         assert_eq!(curl_args(&v6).last().unwrap(), "http://[::1]:8080/v1/heartbeat/ab");
     }
