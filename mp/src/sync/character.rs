@@ -404,6 +404,7 @@ impl CharacterModule {
     }
 
     fn take_control(ctx: &TickCtx<'_>, gt: &GameThread, h: ScriptHandle) -> bool {
+        let _s = crate::diag::step_n("character.change_player_to_ped", h.0[0]);
         // Never PLAYER_ID here: it allocates from the script thread's pool ([TLS+0x1470]), which is null on
         // our main-tick call, and the game crashed (read 0xC8) on every switch. The local player is index 0
         // in free roam, as IS_PLAYER_FREE_AIMING(0) already uses in game.
@@ -705,11 +706,16 @@ impl CharacterModule {
             }
             self.coop_show = show;
         }
-        let played: Vec<u64> = if coop {
+        let mut played: Vec<u64> = if coop {
             copies.iter().map(|&e| read_ped_model_hash64(ped_ctx, e)).collect()
         } else {
             Vec::new()
         };
+        // Our own Jason/Lucia body (co-op switch): the story's own one of that model stays hidden.
+        let worn = status().body_model;
+        if coop && profile::is_story_lead(worn) {
+            played.push(worn);
+        }
         if coop {
             let mut kept = Vec::new();
             for (ent, h) in std::mem::take(&mut self.companions) {
@@ -877,6 +883,7 @@ impl CharacterModule {
                     initial_outfit_hash: outfit,
                 };
                 let spawn_at = [pos[0], pos[1], pos[2] + 0.5];
+                let _s = crate::diag::step_n("character.body_spawn", model);
                 match spawn_player_copy(gt, ped_ctx, &mut self.models, model, spawn_at, heading.to_degrees(), opts, now_ms) {
                     Ok(body) => {
                         let Some(h) = body.script_handle.or_else(|| get_script_handle(gt, ctx.title_base, ctx.rvas, body.entity)) else {

@@ -110,6 +110,7 @@ impl HomeView {
             tile("browser", ui::MAP, "Server Browser", "browser", "The same list, Co-op servers are marked"),
             tile("join", ui::LOCATION, "Join by Link", "join", "Link or address"),
             action_tile("host_coop_game", ui::FLAG, "Host a Co-op Game", "Your story, friends join you"),
+            tile("saves", ui::SHIELD, "Story Saves", "saves", "Your saves by mission, with backups"),
         ]
     }
 
@@ -118,6 +119,8 @@ impl HomeView {
             tile("profile", ui::PERSON, "Character", "profile", "Who you play as online"),
             chip(tile("friends", ui::STAR, "Friends", "friends", "Codes and who is playing"), (self.friends_on > 0).then(|| (format!("{} on", self.friends_on), 0))),
             chip(tile("account", ui::SHIELD, "Account", "account", "Sign in with Fluxer"), self.signed_in.then(|| ("Signed in".to_owned(), 0))),
+            tile("saves", ui::FLAG, "Story Saves", "saves", "Your saves by mission, with backups"),
+            tile("sessions", ui::MAP, "Sessions", "sessions", "Where you played, how long, who you met"),
         ]
     }
 

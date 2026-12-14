@@ -244,6 +244,40 @@ fn screens() -> Vec<(&'static str, MpMenuController)> {
         c.handle_event(InputEvent::Char(ch));
     }
     v.push(("v16-console-terminal", c));
+
+    // Story Saves and Sessions (made-up saves and sessions; the real ones are read on the PC).
+    let now = 1_797_280_000;
+    let save = |container: &str, name: &str, mission: &str, autosave: bool, at: u64| crate::story_saves::Save {
+        container: container.into(),
+        name: name.into(),
+        mission: mission.into(),
+        autosave,
+        saved_at: at,
+        version: 3,
+        dir: Default::default(),
+    };
+    let list = [
+        save("SARC0015~a", "SARC0015", "Dubious Provenance", true, now - 40 * 60),
+        save("SARC0000~b", "SARC0000", "Moses", false, now - 13 * 86_400),
+        save("SARC0002~c", "SARC0002", "Slam Dunk", false, now - 13 * 86_400),
+        save("SARC0008~d", "SARC0008", "Welcome to Vice City", false, now - 12 * 86_400),
+        save("SARC0013~e", "SARC0013", "Mami Knows Best", false, now - 5 * 86_400),
+    ];
+    let backups = [("20261214-213012-SARC0013".to_owned(), list[4].clone())];
+    let mut c = controller();
+    open(&mut c, &["root", "me", "saves"]);
+    c.ui.with_menu_mut(|m| super::tools::replace_items(m, "saves", super::saves::saves_items(Some(&list), &backups, now)));
+    select(&mut c, "save_bk_SARC0013~e");
+    v.push(("v17-story-saves", c));
+    let sessions = [
+        crate::history::Entry { start: now - 3 * 3600, secs: 80 * 60, met: 3, server: "Kai's Story".into() },
+        crate::history::Entry { start: now - 86_400 - 600, secs: 45 * 60, met: 11, server: "Sunset Drive Free Roam".into() },
+        crate::history::Entry { start: now - 4 * 86_400, secs: 20, met: 0, server: "Harbor Duels 1v1".into() },
+    ];
+    let mut c = controller();
+    open(&mut c, &["root", "me", "sessions"]);
+    c.ui.with_menu_mut(|m| super::tools::replace_items(m, "sessions", super::saves::sessions_items(&sessions, now)));
+    v.push(("v18-sessions", c));
     v
 }
 

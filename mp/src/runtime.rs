@@ -314,6 +314,8 @@ fn init_main() {
         logger.warn(note);
     }
     crate::stats::init(&paths.data_dir, Some(logger.clone()));
+    crate::history::init(&paths.data_dir);
+    crate::story_saves::init(&paths.data_dir, paths.larp_root.as_deref());
     crate::sound::set_invite_choice(config.invite_sound);
     if let Some(name) = crate::account::status().name {
         logger.info(format!("[account] signed in as {name}"));

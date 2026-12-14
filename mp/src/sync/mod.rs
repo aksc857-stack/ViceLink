@@ -219,7 +219,7 @@ impl SyncRegistry {
     pub fn on_session_start(&mut self, info: &SessionStartInfo) {
         self.session_active = true;
         self.wind_down_until = None;
-        crate::diag::session_start();
+        crate::diag::session_start(&info.server_name, &info.local_player_name);
         let _s = crate::diag::step("sync.session_start");
         for m in &mut self.modules {
             m.on_session_start(info);

@@ -178,7 +178,7 @@ fn store(mut p: Profile) -> std::io::Result<()> {
 /// The online copy is newer (0.13.0): wear it and keep its time, so the next upload sends it
 /// back unchanged. Not while the player is trying a character in the picker.
 pub fn adopt_online(p: Profile) -> std::io::Result<()> {
-    if !is_previewing() {
+    if !is_previewing() && !wearing_story_body() {
         set_desired(p.character.as_ref());
     }
     write(p)
@@ -223,6 +223,30 @@ pub fn play_own() -> bool {
     match p.character.clone().or_else(|| p.saved.first().cloned()).filter(|c| c.is_valid() && !is_story_lead(c.model)) {
         Some(c) => choose(c).is_ok(),
         None => false,
+    }
+}
+
+/// Co-op (0.20.0): wears a body of the other story character (`model` is Jason's or Lucia's)
+/// for this session. Never saved: the profile file refuses story characters, and the session's
+/// end ([`end_story_body`]) puts the saved character back as the wish.
+pub fn wear_story_body(model: u64) -> bool {
+    if !is_story_lead(model) {
+        return false;
+    }
+    PREVIEWING.store(false, Ordering::Release);
+    set_desired(Some(&Character { model, outfit: 0, name: String::new() }));
+    true
+}
+
+/// Whether the wish is a story character's body ([`wear_story_body`]).
+pub fn wearing_story_body() -> bool {
+    is_story_lead(DESIRED_MODEL.load(Ordering::Acquire))
+}
+
+/// Ends a story character's body (session start/end): the saved character is wished again.
+pub fn end_story_body() {
+    if wearing_story_body() {
+        set_desired(current().character.as_ref());
     }
 }
 
@@ -303,6 +327,17 @@ mod tests {
         p.remember(Character { model: 5, outfit: 0, name: "m5".into() });
         assert_eq!(p.saved[0].model, 5);
         assert_eq!(p.saved.iter().filter(|c| c.model == 5).count(), 1);
+    }
+
+    #[test]
+    fn a_story_body_is_never_saved_and_ends_with_the_session() {
+        assert!(!wear_story_body(0x1234), "only Jason or Lucia");
+        assert!(wear_story_body(LUCIA_MODEL));
+        assert_eq!(desired().0, LUCIA_MODEL);
+        assert!(current().character.is_none() && !current().to_ini().contains("6b13b6b4"), "not in the profile");
+        end_story_body();
+        assert_eq!(desired().0, 0, "back to the saved wish (none here)");
+        assert!(!wearing_story_body());
     }
 
     #[test]

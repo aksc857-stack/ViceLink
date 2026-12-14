@@ -45,7 +45,8 @@ When you pick in the menu:
 
 - **Your own character:** Vice Link puts you in the character saved in **Profile** (save one first), the same way as before.
 - **Jason or Lucia, from your own character:** you go back to your story character, as with **Play My Story Character**.
-- **Jason ↔ Lucia:** Vice Link cannot switch the story character itself. It tells you to use the game's **character wheel**, and only when your story has the other one (in chapter 1 Lucia shows **Not in your story yet**).
+- **Jason ↔ Lucia:** Vice Link puts you in a body of the other one (the same way as your own character: the story character you leave stays hidden under you for the way back), only when your story has the other one (in chapter 1 Lucia shows **Not in your story yet**). Your story still counts your save's character: missions, money and outfits stay that one's; the body wears a default outfit. On a story mission, or when the change fails, you are told to use the game's **character wheel** instead. The body ends with the session.
+- Not in a vehicle: get out first (the change waits until you are on foot).
 - A change that has not happened after 60 s is reported with the reason (for example "in a vehicle (get out to change character)").
 
 ## Does a mission count for everyone?
@@ -82,7 +83,9 @@ Helpers who are **not** on the mission (their own character, or a story characte
 | Sky camera at join and leave | The camera rises into the sky when you join or leave a Co-op server, and on a far teleport, so the place is loaded when you land | ⚗️ New in 0.19.0 |
 | Tools page | Waypoint teleport, weapons and cars from the menu, when the host allows **Free Tools** | ⚗️ New in 0.19.0 |
 | Who plays whom | Everyone sees who plays Jason, Lucia or their own character, updated within a second of any change; two or more may play the same one | ⚗️ New in 0.20.0, not yet played |
-| Pick a character from the menu | Own character ↔ story character by Vice Link; Jason ↔ Lucia with the game's character wheel (you are told to); a change not done in 60 s is reported with the reason | ⚗️ New in 0.20.0, not yet played |
+| Pick a character from the menu | Own character ↔ story character, and Jason ↔ Lucia as a body, by Vice Link; on a mission Jason ↔ Lucia with the game's character wheel (you are told to); a change not done in 60 s is reported with the reason | ⚗️ New in 0.20.0, not yet played |
+| Story saves | **Me → Story Saves** (also on the Co-op Story page): your saves by mission, slot and age; Enter backs one up to `mods\ViceLink\save-backups\`. To put one back, close the game, then copy the backup's folders into `Larp\data\7952987A\saves\0009000000000001\` (the game writes its saves while it runs, so Vice Link never puts one back itself). LarpCity only for now | ⚗️ New in 0.20.0, not yet played |
+| Sessions | **Me → Sessions**: your last 30 sessions (server, when, how long, players met), in `mods\ViceLink\sessions.txt` on your PC only, no addresses | ⚗️ New in 0.20.0, not yet played |
 | Same mission, told when a copy ends | Players on the same mission are told when they start it together and when one copy ends; each must finish their own copy for it to count. Pass or fail is not known | ⚗️ New in 0.20.0, not yet played |
 | Co-op log | `mods\ViceLink\ViceLink-coop-<date>_<time>.log` for every session (chat text is never written) | ✅ Works |
 
