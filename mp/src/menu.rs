@@ -44,6 +44,8 @@ pub struct BrowserRow {
     pub is_full: bool,
     pub version_mismatch: bool,
     pub label: String,
+    /// The server's key as the list shows it (0.20.0); joining this row expects exactly this key.
+    pub server_key: Option<[u8; 32]>,
 }
 
 /// Sanitizes untrusted server metadata from the master and formats one Server Browser row.
@@ -90,6 +92,7 @@ pub fn format_browser_row(entry: &MasterServerEntry) -> BrowserRow {
         is_full,
         version_mismatch,
         label,
+        server_key: entry.server_key.as_deref().and_then(vicelink_mp_proto::secure::from_hex32),
     }
 }
 
@@ -148,7 +151,8 @@ pub enum MenuSessionAction {
     StartHosting,
     StopHosting,
     CopyHostLink(String),
-    Join(String),
+    /// Address, and the key the server list shows for it (`None`: typed address, trust on first use).
+    Join(String, Option<[u8; 32]>),
     Leave,
     KickPlayer {
         player_id: u16,
@@ -1166,7 +1170,7 @@ impl MpMenuController {
                     let raw = self
                         .read_text_field("join", "join_address")
                         .unwrap_or_default();
-                    let _ = self.request_join_address(&raw, fx);
+                    let _ = self.request_join_address(&raw, None, fx);
                 }
                 "host_next_weather" => crate::sync::world_env::request_next_weather(),
                 "host_start" => {
@@ -1256,7 +1260,7 @@ impl MpMenuController {
                         && let Some(row) = self.browser_rows.get(idx).cloned()
                         && !row.is_full
                     {
-                        self.join_browser_address(&row.address, fx);
+                        self.join_browser_address(&row.address, row.server_key, fx);
                     }
                 }
             },
@@ -1526,14 +1530,20 @@ impl MpMenuController {
             }
             UiAction::ServerSelected(entry) => {
                 if !entry.is_full {
-                    self.join_browser_address(&entry.address, fx);
+                    // The row this entry was drawn from (several entries may name one address).
+                    let key = self
+                        .browser_rows
+                        .iter()
+                        .find(|r| r.address == entry.address && r.name == entry.name)
+                        .and_then(|r| r.server_key);
+                    self.join_browser_address(&entry.address, key, fx);
                 }
             }
         }
     }
 
-    fn join_browser_address(&mut self, address: &str, fx: &mut MenuSideEffects) {
-        match self.request_join_address(address, fx) {
+    fn join_browser_address(&mut self, address: &str, key: Option<[u8; 32]>, fx: &mut MenuSideEffects) {
+        match self.request_join_address(address, key, fx) {
             Ok(()) => {
                 self.ui.with_menu_mut(Menu::close_menu);
                 fx.menu_closed = true;
@@ -1548,6 +1558,7 @@ impl MpMenuController {
     fn request_join_address(
         &mut self,
         raw: &str,
+        listed_key: Option<[u8; 32]>,
         fx: &mut MenuSideEffects,
     ) -> Result<(), String> {
         let clean = sanitize_server_address(raw);
@@ -1563,7 +1574,7 @@ impl MpMenuController {
                     "join_status",
                     &format!("Connecting to {}...", target.display()),
                 );
-                fx.session_action = Some(MenuSessionAction::Join(clean));
+                fx.session_action = Some(MenuSessionAction::Join(clean, listed_key));
                 Ok(())
             }
             Err(err) => {
@@ -3212,7 +3223,8 @@ mod tests {
         assert_eq!(
             fx_conn.session_action,
             Some(MenuSessionAction::Join(
-                "https://vice-demo.trycloudflare.com".into()
+                "https://vice-demo.trycloudflare.com".into(),
+                None
             ))
         );
 
@@ -3691,10 +3703,11 @@ mod tests {
                 coop: false,
                 region: None,
                 last_seen: 1_700_000_000,
+                server_key: None,
             }
         };
 
-        let servers = vec![
+        let mut servers = vec![
             make_entry(
                 "01",
                 "Full Lobby",
@@ -3723,6 +3736,7 @@ mod tests {
                 "203.0.113.5:27460",
             ),
         ];
+        servers[1].server_key = Some("ab".repeat(32));
         ctrl.apply_browser_result(Ok(servers));
 
         let page = ctrl.ui.menu.page("browser").unwrap();
@@ -3744,7 +3758,8 @@ mod tests {
         assert_eq!(
             fx_join.session_action,
             Some(MenuSessionAction::Join(
-                "https://tide-room.trycloudflare.com".into()
+                "https://tide-room.trycloudflare.com".into(),
+                Some([0xab; 32])
             ))
         );
         assert!(fx_join.save_config);
@@ -3761,7 +3776,8 @@ mod tests {
         let fx_direct = ctrl.handle_event(InputEvent::Select);
         assert_eq!(
             fx_direct.session_action,
-            Some(MenuSessionAction::Join("203.0.113.5:27460".into()))
+            Some(MenuSessionAction::Join("203.0.113.5:27460".into(), None)),
+            "an older server without a listed key: trust on first use"
         );
         assert!(fx_direct.menu_closed);
         assert!(!ctrl.ui.menu.is_open());
@@ -3948,6 +3964,7 @@ mod tests {
                 coop: false,
                 region: Some("NA".into()),
                 last_seen: 1_700_000_000,
+                server_key: None,
             },
             MasterServerEntry {
                 server_id: "02".into(),
@@ -3962,6 +3979,7 @@ mod tests {
                 coop: true,
                 region: Some("EU".into()),
                 last_seen: 1_700_000_000,
+                server_key: None,
             },
         ]));
 

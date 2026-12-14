@@ -269,13 +269,17 @@ export function validateHeartbeat(r, clientIp) {
   if (r.uptime_s != null && (!Number.isInteger(r.uptime_s) || r.uptime_s < 0 || r.uptime_s > MAX_UPTIME_S))
     throw new Error(`uptime_s must be between 0 and ${MAX_UPTIME_S}`);
   if (r.caps != null && (!Number.isInteger(r.caps) || r.caps < 0 || r.caps > 0xffffffff)) throw new Error("caps must be a 32-bit unsigned number");
+  // The server's public encryption key: players check the server they reach against it. It is part
+  // of this heartbeat, so only the holder of this entry's secret can set it.
+  if (r.server_key != null && (typeof r.server_key !== "string" || !/^[0-9a-fA-F]{64}$/.test(r.server_key)))
+    throw new Error("server_key must be 64 hex characters");
   return {
     server_id: id.toLowerCase(), secret, name, host_name, players: r.players, max_players: r.max_players,
     mp_version: v, proto_version: r.proto_version, address, uses_tunnel: r.uses_tunnel, coop: r.coop === true, region,
     description: validDescription(r.description), tags: validTags(r.tags), uptime_s: r.uptime_s ?? null, mods: validMods(r.mods),
     website: r.website == null || r.website === "" ? null : validHttpsUrl("website", r.website), direct_address,
     requires_account: optBool(r, "requires_account"), password: optBool(r, "password"), caps: r.caps ?? null,
-    encrypted: optBool(r, "encrypted"),
+    encrypted: optBool(r, "encrypted"), server_key: r.server_key == null ? null : r.server_key.toLowerCase(),
   };
 }
 
@@ -321,20 +325,22 @@ async function postHeartbeat(req, env, now) {
   await env.DB.prepare(
     `INSERT INTO servers (server_id, secret, name, host_name, players, max_players, mp_version, proto_version,
        address, uses_tunnel, coop, region, owner_ip, last_seen_ms, description, tags, uptime_s, mods, website,
-       direct_address, requires_account, has_password, caps, encrypted)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       direct_address, requires_account, has_password, caps, encrypted, server_key)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(server_id) DO UPDATE SET name=excluded.name, host_name=excluded.host_name, players=excluded.players,
        max_players=excluded.max_players, mp_version=excluded.mp_version, proto_version=excluded.proto_version,
        address=excluded.address, uses_tunnel=excluded.uses_tunnel, coop=excluded.coop, region=excluded.region,
        owner_ip=excluded.owner_ip, last_seen_ms=excluded.last_seen_ms, description=excluded.description,
        tags=excluded.tags, uptime_s=excluded.uptime_s, mods=excluded.mods, website=excluded.website,
        direct_address=excluded.direct_address, requires_account=excluded.requires_account,
-       has_password=excluded.has_password, caps=excluded.caps, encrypted=excluded.encrypted`,
+       has_password=excluded.has_password, caps=excluded.caps, encrypted=excluded.encrypted,
+       server_key=excluded.server_key`,
   )
     .bind(hb.server_id, hb.secret, hb.name, hb.host_name, hb.players, hb.max_players, hb.mp_version, hb.proto_version,
       hb.address, hb.uses_tunnel ? 1 : 0, hb.coop ? 1 : 0, hb.region, ip, now, hb.description,
       hb.tags.length ? JSON.stringify(hb.tags) : null, hb.uptime_s, hb.mods.length ? JSON.stringify(hb.mods) : null,
-      hb.website, hb.direct_address, hb.requires_account ? 1 : 0, hb.password ? 1 : 0, hb.caps, hb.encrypted ? 1 : 0)
+      hb.website, hb.direct_address, hb.requires_account ? 1 : 0, hb.password ? 1 : 0, hb.caps, hb.encrypted ? 1 : 0,
+      hb.server_key)
     .run();
   const icon = await env.DB.prepare("SELECT hash FROM icons WHERE server_id = ?").bind(hb.server_id).first();
   return json(200, {
@@ -376,7 +382,7 @@ async function deleteHeartbeat(req, env, now, rawId) {
 
 const LIST_COLUMNS = `s.server_id, s.name, s.host_name, s.players, s.max_players, s.mp_version, s.proto_version, s.address,
   s.uses_tunnel, s.coop, s.region, s.last_seen_ms, s.description, s.tags, s.uptime_s, s.mods, s.website, s.direct_address,
-  s.requires_account, s.has_password, s.caps, s.encrypted, i.hash AS icon_hash`;
+  s.requires_account, s.has_password, s.caps, s.encrypted, s.server_key, i.hash AS icon_hash`;
 
 // One public entry. New fields only appear when set, so old clients see the same shape as before.
 // `mods` only in the single-server reply; the list has `mods_count` (keeps the list small).
@@ -400,6 +406,7 @@ function publicEntry(r, withMods) {
   if (r.has_password) e.password = true;
   if (r.caps != null) e.caps = r.caps;
   if (r.encrypted) e.encrypted = true;
+  if (r.server_key) e.server_key = r.server_key;
   if (r.icon_hash) e.icon_hash = r.icon_hash;
   return e;
 }

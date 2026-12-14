@@ -126,6 +126,7 @@ fn listing_details(cfg: &Config, data_dir: &Path, public_addr: Option<SocketAddr
         caps: cfg.advertised_caps(),
         requires_account: false,
         icon,
+        server_key: None, // known once the server has started
     }
 }
 
@@ -368,7 +369,8 @@ fn main() {
     if info.uses_tunnel {
         println!("  Tunnel:      {}", handle.tunnel_status().describe());
     }
-    let heartbeat = listing.map(|cfg| {
+    let heartbeat = listing.map(|mut cfg| {
+        cfg.listing.server_key = Some(handle.public_key());
         let hb_log = log.clone();
         Heartbeat::spawn(cfg, handle.info_reader(), move |line| hb_log.info(line))
     });

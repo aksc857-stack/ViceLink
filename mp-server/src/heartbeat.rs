@@ -168,6 +168,10 @@ pub struct ListingDetails {
     pub requires_account: bool,
     /// PNG or GIF uploaded with `PUT /v1/icon/{id}` whenever the list does not have this file.
     pub icon: Option<PathBuf>,
+    /// Public half of `server.key` ([`crate::ServerHandle::public_key`]), listed as `server_key` so a
+    /// player's first visit is checked too. It rides inside the heartbeat that `server.id`'s secret
+    /// authenticates, so only this entry's owner can set it.
+    pub server_key: Option<[u8; 32]>,
 }
 
 /// Settings for [`Heartbeat::spawn`].
@@ -272,6 +276,9 @@ pub fn heartbeat_body(
     );
     if let Some(d) = direct {
         body.push_str(&format!(",\"direct_address\":{}", json_string(&d.to_string())));
+    }
+    if let Some(k) = &listing.server_key {
+        body.push_str(&format!(",\"server_key\":\"{}\"", vicelink_mp_proto::secure::to_hex(k)));
     }
     if !listing.description.is_empty() {
         body.push_str(&format!(",\"description\":{}", json_string(&listing.description)));
@@ -877,6 +884,7 @@ mod tests {
             caps: 0x7_ffff,
             requires_account: false,
             icon: None,
+            server_key: Some([7; 32]),
         }
     }
 
@@ -891,6 +899,9 @@ mod tests {
             "\"tags\":[\"roleplay\",\"events\"]",
             "\"website\":\"https://example.org/rules\"",
             &format!("\"mods\":[{{\"name\":\"Menu\",\"version\":\"1.2\",\"url\":\"https://github.com/a/menu\",\"sha256\":\"{}\"}}]", "ab".repeat(32)),
+            // The key travels in the same body as the secret, so only this entry's owner sets it.
+            &format!("\"server_key\":\"{}\"", "07".repeat(32)),
+            "\"secret\":\"s\"",
         ] {
             assert!(body.contains(part), "{part} not in {body}");
         }
@@ -906,6 +917,7 @@ mod tests {
         assert!(body.contains("\"show_address\":false") && !body.contains("198.51.100.4"), "{body}");
         let plain = heartbeat_body("ab", "s", &info(1), &direct, &ListingDetails::default(), 0).unwrap();
         assert!(plain.ends_with("\"show_address\":true}") && !plain.contains("tags"), "{plain}");
+        assert!(!plain.contains("server_key"), "no key known: the field is left out, as an older server does");
     }
 
     #[test]

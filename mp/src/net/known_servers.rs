@@ -2,6 +2,10 @@
 //! Server keys remembered on the first visit (trust on first use, 0.20.0): `known_servers.txt`
 //! in the data folder, one `address key` line per server. A server whose key changed is refused,
 //! because that is what a fake server in the middle looks like.
+//!
+//! Joining from the server list ([`check_listed`]) also checks the key the list shows, so the first
+//! visit is covered too. A key remembered here still wins over the list: the list is not signed by
+//! the server, so it never replaces a key this PC saw itself.
 
 use std::io::Write;
 use std::net::IpAddr;
@@ -60,6 +64,34 @@ pub fn check(file: Option<&Path>, target: &JoinTarget, key: &[u8; 32]) -> Result
     }
 }
 
+/// [`check`] for a join from the server list: `listed` is the key the list shows for this server
+/// (`None`: a direct join or an older server, plain trust on first use). A server whose key differs
+/// from the list is refused before anything is remembered.
+pub fn check_listed(
+    file: Option<&Path>,
+    target: &JoinTarget,
+    listed: Option<&[u8; 32]>,
+    key: &[u8; 32],
+) -> Result<Option<String>, String> {
+    if let Some(listed) = listed
+        && listed != key
+    {
+        return Err(format!(
+            "Not connected: the server's key does not match the server list: possible fake server \
+             (list {}, server {}). Someone between you and the server may be pretending to be it.",
+            fingerprint(listed),
+            fingerprint(key)
+        ));
+    }
+    check(file, target, key).map_err(|reason| match listed {
+        Some(_) if reason.contains("changed") => format!(
+            "{reason} The server list shows the new key too, so the host most likely made a new key, \
+             but the list alone never replaces a key you saw yourself."
+        ),
+        _ => reason,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +118,40 @@ mod tests {
         assert_eq!(check(Some(&file), &local, &a), Ok(None));
         assert_eq!(check(Some(&file), &local, &b), Ok(None));
         assert_eq!(check(None, &target, &b), Ok(None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listed_key_is_checked_on_the_first_visit_and_never_replaces_a_remembered_key() {
+        let dir = std::env::temp_dir().join(format!("vl-listed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(FILE_NAME);
+        let _ = std::fs::remove_file(&file);
+        let target = parse_join_target("203.0.113.5:27460").unwrap();
+        let (real, fake) = ([1u8; 32], [2u8; 32]);
+
+        // Mismatch on the first visit: refused, and nothing is remembered.
+        let err = check_listed(Some(&file), &target, Some(&real), &fake).unwrap_err();
+        assert!(err.contains("does not match the server list: possible fake server"), "{err}");
+        assert!(err.contains(&fingerprint(&real)) && err.contains(&fingerprint(&fake)), "{err}");
+        assert!(!std::fs::read_to_string(&file).unwrap_or_default().contains("203.0.113.5"));
+        // A local server is checked against the list too.
+        let local = parse_join_target("127.0.0.1:27460").unwrap();
+        assert!(check_listed(Some(&file), &local, Some(&real), &fake).is_err());
+
+        // Match: remembered like a first visit, then passes.
+        assert!(check_listed(Some(&file), &target, Some(&real), &real).unwrap().unwrap().contains("First visit"));
+        assert_eq!(check_listed(Some(&file), &target, Some(&real), &real), Ok(None));
+
+        // The list now shows another key and the server has it: the remembered key still wins.
+        let err = check_listed(Some(&file), &target, Some(&fake), &fake).unwrap_err();
+        assert!(err.contains("changed since your last visit") && err.contains("list alone never replaces"), "{err}");
+
+        // An older server without a listed key, or a direct join: plain trust on first use.
+        assert_eq!(check_listed(Some(&file), &target, None, &real), Ok(None));
+        assert!(check_listed(Some(&file), &target, None, &fake).unwrap_err().contains("changed"));
+        let other = parse_join_target("198.51.100.7:27460").unwrap();
+        assert!(check_listed(Some(&file), &other, None, &fake).unwrap().unwrap().contains("First visit"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -49,6 +49,10 @@ pub struct HeartbeatRequest {
     pub password: bool,
     #[serde(default)]
     pub requires_account: bool,
+    /// The in-process server's public encryption key, 64 hex (0.20.0): players joining from the
+    /// list check the server they reach against it. Only this session's secret can set it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub server_key: Option<String>,
 }
 
 /// JSON response for `POST /v1/heartbeat` (mirrors `master/src/model.rs`).
@@ -80,6 +84,10 @@ pub struct ServerEntry {
     pub region: Option<String>,
     #[serde(default)]
     pub last_seen: u64,
+    /// The server's public encryption key, 64 hex (0.20.0; absent for older servers and lists).
+    /// Joining from the list passes it to the transport as the expected key.
+    #[serde(default)]
+    pub server_key: Option<String>,
 }
 
 /// A list entry with its 0.20.0 listing fields ([`fetch_listed_servers`], [`fetch_server`]).
@@ -350,6 +358,8 @@ pub struct HeartbeatParams<'a> {
     pub uptime_s: u64,
     pub caps: u32,
     pub password: bool,
+    /// Public half of the in-process server's key; `None` leaves `server_key` out.
+    pub server_key: Option<[u8; 32]>,
 }
 
 /// Builds a validated [`HeartbeatRequest`] ready to serialize as JSON.
@@ -396,6 +406,7 @@ pub fn build_heartbeat_request(params: HeartbeatParams<'_>) -> Result<HeartbeatR
         caps: Some(params.caps),
         password: params.password,
         requires_account: false,
+        server_key: params.server_key.map(|k| vicelink_mp_proto::secure::to_hex(&k)),
     })
 }
 
@@ -793,7 +804,7 @@ mod tests {
             server_id: id.clone(), secret: secret.clone(), name: "Cross test".into(), host_name: "Tide".into(),
             players: 1, max_players: 8, mp_version: "1.0.2".into(), proto_version: u32::from(PROTO_VERSION),
             address: None, port: Some(27460), uses_tunnel: false, region: None, coop: true,
-            description: Some("Cross test server".into()), uptime_s: Some(5), caps: Some(1), password: false, requires_account: false,
+            description: Some("Cross test server".into()), uptime_s: Some(5), caps: Some(1), password: false, requires_account: false, server_key: None,
         };
         let hb = send_heartbeat(&base, &req).expect("heartbeat");
         assert_eq!(hb.address, "127.0.0.1:27460");
@@ -846,6 +857,7 @@ mod tests {
             uptime_s: 0,
             caps: 0,
             password: false,
+            server_key: None,
         }
     }
 
@@ -867,6 +879,7 @@ mod tests {
             uptime_s: 90,
             caps: vicelink_mp_proto::caps::ALL_V3,
             password: true,
+            server_key: Some([0xab; 32]),
         })
         .unwrap();
         let v: serde_json::Value = serde_json::from_slice(&serialize_heartbeat_request(&req).unwrap()).unwrap();
@@ -875,7 +888,9 @@ mod tests {
         assert_eq!((v["uptime_s"].clone(), v["caps"].clone()), (serde_json::json!(90), serde_json::json!(vicelink_mp_proto::caps::ALL_V3)));
         assert_eq!((v["password"].clone(), v["requires_account"].clone()), (serde_json::json!(true), serde_json::json!(false)));
         let none = build_heartbeat_request(HeartbeatParams { description: " \n ", ..params_extra() }).unwrap();
+        assert_eq!(v["server_key"], "ab".repeat(32));
         assert!(serde_json::to_value(&none).unwrap().get("description").is_none());
+        assert!(serde_json::to_value(&none).unwrap().get("server_key").is_none());
     }
 
     #[test]
@@ -884,7 +899,8 @@ mod tests {
             "players":150,"max_players":200,"mp_version":"0.20.0","proto_version":4,"address":"https://a.trycloudflare.com",
             "uses_tunnel":true,"coop":false,"last_seen":1,"description":"Jobs and cars","tags":["roleplay","events"],
             "uptime_s":3600,"mods_count":2,"website":"https://example.org","direct_address":"198.51.100.4:27460",
-            "requires_account":true,"password":true,"caps":524287,"encrypted":true,"icon_hash":"ab","future_field":{"x":1}},
+            "requires_account":true,"password":true,"caps":524287,"encrypted":true,"icon_hash":"ab","future_field":{"x":1},
+            "server_key":"0101010101010101010101010101010101010101010101010101010101010101"},
             {"server_id":"fedcba9876543210fedcba9876543210","name":"Old","host_name":"Kim","players":1,"max_players":8,
             "mp_version":"0.17.1","proto_version":4,"address":"203.0.113.9:27460","uses_tunnel":false}]}"#;
         let list = parse_listed_servers(200, body).unwrap();
@@ -896,6 +912,8 @@ mod tests {
         let old = &list[1].listing;
         assert_eq!(list[1].entry.name, "Old");
         assert_eq!((old.description.clone(), old.caps, old.icon_hash.clone(), old.password), (None, None, None, false));
+        assert_eq!(list[0].entry.server_key.as_deref(), Some("01".repeat(32).as_str()));
+        assert_eq!(list[1].entry.server_key, None, "an older server without a key still parses");
 
         let one: ServerDetailResponse = serde_json::from_slice(
             br#"{"server":{"server_id":"0123456789abcdef0123456789abcdef","name":"RP","host_name":"Tide","players":1,

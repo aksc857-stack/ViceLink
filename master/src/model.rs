@@ -62,6 +62,10 @@ pub struct HeartbeatRequest {
     pub caps: Option<u32>,
     #[serde(default)]
     pub encrypted: Option<bool>,
+    /// The server's public X25519 key, 64 hex (0.20.0). Players check the server they reach
+    /// against it. Only this entry's secret holder can set it (it is part of the heartbeat).
+    #[serde(default)]
+    pub server_key: Option<String>,
 }
 
 /// One mod a server asks players to have (0.20.0).
@@ -99,6 +103,9 @@ pub struct Listing {
     pub caps: Option<u32>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub encrypted: bool,
+    /// Lowercase 64 hex; absent for servers that do not send one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_key: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -532,6 +539,11 @@ pub fn validate_listing(req: &HeartbeatRequest) -> Result<Listing, String> {
         None | Some("") => None,
         Some(w) => Some(validate_https_url("website", w, &[])?),
     };
+    let server_key = match req.server_key.as_deref() {
+        None => None,
+        Some(k) if k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit()) => Some(k.to_ascii_lowercase()),
+        Some(_) => return Err("server_key must be 64 hex characters".into()),
+    };
     Ok(Listing {
         description,
         tags,
@@ -544,6 +556,7 @@ pub fn validate_listing(req: &HeartbeatRequest) -> Result<Listing, String> {
         password: req.password == Some(true),
         caps: req.caps,
         encrypted: req.encrypted == Some(true),
+        server_key,
     })
 }
 
