@@ -463,108 +463,176 @@ mod tests {
         v
     }
 
-    /// The 0.20.0 menu proposal (Online / Co-op Story / Me), drawn with today's widgets only.
+    /// Made-up 16:9 news picture (raw RGBA, the size the news feed would send): a dusk sky,
+    /// a sun and road stripes.
+    fn news_picture() -> Vec<u8> {
+        use crate::icons::{NEWS_IMAGE_H as H, NEWS_IMAGE_W as W};
+        let mut px = Vec::with_capacity((W * H * 4) as usize);
+        for y in 0..H {
+            for x in 0..W {
+                let t = y as f32 / H as f32;
+                let mut c = [lerp(40.0, 255.0, t * t), lerp(20.0, 90.0, t), lerp(90.0, 140.0, t)];
+                let d = ((x as f32 - 330.0).powi(2) + (y as f32 - 170.0).powi(2)).sqrt();
+                if d < 70.0 && y < 190 && !((y / 9) % 2 == 1 && y > 140) {
+                    c = [255.0, lerp(220.0, 120.0, (y as f32 - 100.0).max(0.0) / 90.0), 120.0];
+                }
+                if y >= 190 {
+                    c = [30.0, 14.0, 48.0];
+                    let lane = (x as f32 - 256.0) / (y as f32 - 170.0);
+                    if (lane.abs() * 20.0).fract() < 0.08 {
+                        c = [255.0, 111.0, 163.0];
+                    }
+                }
+                px.extend([c[0] as u8, c[1] as u8, c[2] as u8, 255]);
+            }
+        }
+        px
+    }
+
+    fn news() -> NewsFeed {
+        let item = |date: &str, title: &str, lines: &[&str], image: Option<u32>| NewsItem { date: date.into(), title: title.into(), lines: lines.iter().map(|l| (*l).to_owned()).collect(), image };
+        NewsFeed {
+            installed: "0.20.0".into(),
+            latest: "0.20.0".into(),
+            items: vec![
+                item("Dec 14", "One menu for everything", &["Online, Co-op Story and Me right on the home page", "One Server Browser for every server, Co-op ones marked"], Some(crate::icons::NEWS_IMAGE_KEY)),
+                item("Nov 28", "Server restarts you can see coming", &["A countdown for everyone, then you rejoin on your own"], None),
+                item("Nov 10", "Car radio and shared weather", &["Everyone hears the same station in your car"], None),
+            ],
+            error: String::new(),
+        }
+    }
+
+    /// The 0.20.0 menus, round two: hero cards and the two-pane Server Browser.
     fn proposal_screens() -> Vec<(&'static str, UiState)> {
         let tile = |id: &str, icon: u8, label: &str, target: &str, detail: &str| MenuItem::submenu(id, format!("{}{label}", ic(icon)), target).with_detail(detail);
-        let sec = |id: &str, icon: u8, title: &str| MenuItem::label(id, format!("{}{title}", ic(icon)), "");
-        let go = |id: &str, icon: u8, label: &str, target: &str, detail: &str| MenuItem::submenu(id, format!("{}{label}", ic(icon)), target).with_detail(detail);
         let home = MenuPage::new(
             "root",
             "Main Menu",
             vec![
-                tile("online", ui::MAP, "Online", "online", "Free roam with everyone"),
-                tile("coop", ui::GANGS, "Co-op Story", "coop", "Jason and Lucia together"),
-                tile("me", ui::PERSON, "Me", "me", "Character, friends"),
+                tile("online", ui::MAP, "Online", "online", "Free roam with everyone on a server").with_chip("6 servers", 4),
+                tile("coop", ui::GANGS, "Co-op Story", "coop", "Play the story together, as Jason, Lucia or you").with_chip("Chapter 1", 3),
+                tile("me", ui::PERSON, "Me", "me", "Your character, friends and account").with_chip("3 friends on", 0),
                 tile("settings", ui::SETTINGS, "Settings", "settings", "Keys, sound, voice"),
                 tile("about", ui::HELP, "About", "about", "Version and credits"),
             ],
         )
-        .with_tiles();
+        .with_hero();
         let online = MenuPage::new(
             "online",
             "Online",
             vec![
-                sec("sec_play", ui::MAP, "Play"),
-                go("browser", ui::MAP, "Server Browser", "browser", "Every server, Co-op ones marked"),
-                go("join", ui::LOCATION, "Join by Link", "join", "Link or address"),
-                sec("sec_host", ui::FLAG, "Host"),
-                go("host", ui::FLAG, "Host a Free Roam Game", "host", "Friends join you"),
-                go("host_rules", ui::RACING, "Host Rules", "host_rules", "PvP, duels, world"),
+                tile("browser", ui::MAP, "Server Browser", "browser", "Every server in one list, sorted your way").with_chip("6 online", 4),
+                tile("join", ui::LOCATION, "Join by Link", "join", "Paste a friend's link or an address"),
+                tile("host", ui::FLAG, "Host a Game", "host", "Friends join you, your IP stays hidden"),
+                tile("host_rules", ui::RACING, "Host Rules", "host_rules", "PvP, duels, world"),
             ],
         )
-        .with_wide(true);
+        .with_hero();
         let coop = MenuPage::new(
             "coop",
             "Co-op Story",
             vec![
-                sec("sec_who", ui::PERSON, "Play as"),
-                go("story_char", ui::PERSON, "Story Character", "story_char", "Jason \u{00B7} Kai plays Lucia"),
-                sec("sec_play", ui::GANGS, "Play"),
-                go("browser", ui::MAP, "Server Browser", "browser", "Same list, Co-op servers marked"),
-                go("join", ui::LOCATION, "Join by Link", "join", "Link or address"),
-                go("host_coop", ui::FLAG, "Host a Co-op Game", "host_coop", "Up to 6 players"),
-                MenuItem::label("coop_note", format!("{}Your story", ic(ui::BRIEF)), "Chapter 1: only Jason so far"),
+                tile("story_char", ui::PERSON, "Who do you play?", "story_char", "Jason, Lucia or your own character").with_chip("Jason", 3),
+                tile("browser", ui::MAP, "Server Browser", "browser", "The same list, Co-op servers are marked"),
+                tile("host_coop", ui::FLAG, "Host Co-op", "host_coop", "Your story, friends join you").with_chip("Up to 6", 4),
+                tile("join", ui::LOCATION, "Join by Link", "join", "Link or address"),
+                tile("coop_help", ui::HELP, "How Co-op Works", "coop_help", "Who saves, who leads"),
             ],
         )
-        .with_wide(true);
+        .with_hero();
         let story = MenuPage::new(
             "story_char",
             "Who do you play?",
             vec![
-                tile("as_jason", ui::PERSON, "Jason", "story_char", "Free, pick to play him"),
-                tile("as_lucia", ui::PERSON, "Lucia", "story_char", "Kai plays her"),
-                tile("as_mine", ui::STAR, "My Character", "story_char", "Help with your own look"),
+                tile("as_jason", ui::PERSON, "Jason", "story_char", "Nobody plays him yet. Pick him and the story follows you.").with_chip("Free", 0),
+                tile("as_lucia", ui::PERSON, "Lucia", "story_char", "Kai plays her in this story.").with_chip("Taken by Kai", 1).with_enabled(false),
+                tile("as_mine", ui::STAR, "My Character", "story_char", "Your own look, helping Jason and Lucia.").with_chip("Always free", 0),
             ],
         )
-        .with_tiles();
+        .with_hero();
+        let story = MenuPage { enter_hint: Some("Play as".into()), ..story };
         let me = MenuPage::new(
             "me",
             "Me",
             vec![
-                sec("sec_char", ui::PERSON, "Character"),
-                go("profile", ui::PERSON, "Online Character", "profile", "Street Vendor \u{00B7} change look"),
-                sec("sec_friends", ui::STAR, "Friends"),
-                go("friends", ui::STAR, "Friends", "friends", "3 online"),
-                sec("sec_account", ui::SHIELD, "Account"),
-                go("account", ui::SHIELD, "Account", "account", "Signed in as Nova"),
+                tile("profile", ui::PERSON, "Character", "profile", "Street Vendor. Change your look").with_chip("Online", 4),
+                tile("friends", ui::STAR, "Friends", "friends", "Codes, requests, who is playing").with_chip("3 on", 0),
+                tile("account", ui::SHIELD, "Account", "account", "Signed in as Nova").with_chip("Signed in", 0),
             ],
         )
-        .with_wide(true);
+        .with_hero();
         let in_online = MenuPage::new(
             "root",
             "Sunset Drive Free Roam",
             vec![
-                tile("tools", ui::RACING, "Tools", "tools", "Weapons, cars, waypoint"),
-                tile("players", ui::GANGS, "Players", "players", "12 here"),
-                tile("me", ui::PERSON, "Me", "me", "Character, friends"),
+                tile("tools", ui::RACING, "Tools", "tools", "Weapons, cars, waypoint, teleport"),
+                tile("players", ui::GANGS, "Players", "players", "Who is here, whisper, duel").with_chip("12 here", 4),
+                tile("me", ui::PERSON, "Me", "me", "Your character, friends and account"),
                 tile("switch", ui::ARROW, "Switch to Co-op", "coop", "Leave and pick a story game"),
                 tile("settings", ui::SETTINGS, "Settings", "settings", "Keys, sound, voice"),
-                tile("leave", ui::QUIT, "Leave", "root", "Back to your game"),
+                tile("leave", ui::QUIT, "Leave", "root", "Back to your own game"),
             ],
         )
-        .with_tiles();
+        .with_hero();
         let in_coop = MenuPage::new(
             "root",
             "Kai's Story",
             vec![
-                tile("story_char", ui::PERSON, "Story Character", "story_char", "You are Jason"),
-                tile("players", ui::GANGS, "Players", "players", "3 here"),
-                tile("switch", ui::ARROW, "Switch to Online", "online", "Leave and pick a server"),
+                tile("story_char", ui::PERSON, "Story Character", "story_char", "Switch between Jason, Lucia and yours").with_chip("You: Jason", 3),
+                tile("players", ui::GANGS, "Players", "players", "Who plays whom in this story").with_chip("3 here", 4),
+                tile("switch", ui::ARROW, "Switch to Online", "online", "Leave and pick a free roam server"),
                 tile("settings", ui::SETTINGS, "Settings", "settings", "Keys, sound, voice"),
-                tile("leave", ui::QUIT, "Leave", "root", "Back to your game"),
+                tile("leave", ui::QUIT, "Leave", "root", "Back to your own game"),
             ],
         )
-        .with_tiles();
-        let browser = MenuPage::new("browser", "Server Browser", vec![MenuItem::action("browser_refresh", "Refresh")]).with_max_visible_rows(12).with_wide(true);
-        let state = |pages: Vec<MenuPage>, open: &str, sel: usize| {
+        .with_hero();
+        let browser = MenuPage::new("browser", "Server Browser", vec![]).with_max_visible_rows(8).with_split();
+
+        let det = |coop: bool, desc: &str, tags: &[&str], reason: &str, uptime: &str| ServerDetails {
+            coop,
+            description: desc.into(),
+            tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+            reason: reason.into(),
+            uptime: uptime.into(),
+            ..ServerDetails::default()
+        };
+        let servers = vec![
+            ServerEntry::new("Sunset Drive Free Roam", "https://sunset-drive.trycloudflare.com", 12, 32, 38).with_host_name("Nova").with_uses_tunnel(true).with_mp_version("0.20.0").with_region("EU-West").with_badge("Compatible", 0)
+                .with_details(ServerDetails { website: "sunset-drive.example.org".into(), ..det(false, "Relaxed free roam on the coast. Races at the pier every evening, no griefing, friendly staff.", &["freeroam", "chill", "racing"], "Compatible", "2 d 5 h") }),
+            ServerEntry::new("Kai's Story", "https://kai-story.trycloudflare.com", 3, 6, 54).with_host_name("Kai").with_uses_tunnel(true).with_mp_version("0.20.0").with_badge("Compatible", 0)
+                .with_details(det(true, "Chapter 1 with friends. Jason is still free, Lucia is taken. We play most evenings.", &["coop", "chill"], "Compatible", "5 h 12 min")),
+            ServerEntry::new("Ocean Beach Racing", "203.0.113.5:27460", 6, 8, 92).with_host_name("Remy").with_mp_version("0.20.0").with_region("US-East").with_badge("Password", 2)
+                .with_details(ServerDetails { password: true, mods_count: 2, website: "oceanbeach.example.net".into(), ..det(false, "Street races and drift nights. Ask for the password on our page.", &["racing", "drift"], "Needs the server's password", "1 d 2 h") }),
+            ServerEntry::new("Night Market Roleplay", "198.51.100.2:27460", 16, 16, 140).with_host_name("Lumi").with_mp_version("0.20.0").with_is_full(true).with_badge("Full", 2)
+                .with_details(ServerDetails { requires_account: true, cannot_join: true, ..det(false, "Serious roleplay downtown. Apply for an account first.", &["roleplay"], "Server is full (16/16)", "6 d 1 h") }),
+            ServerEntry::new("Harbor Duels 1v1", "https://harbor-duels.trycloudflare.com", 3, 10, 0).with_host_name("Ivo").with_uses_tunnel(true).with_mp_version("0.19.0").with_badge("Older server", 1)
+                .with_details(ServerDetails { ping_note: "measuring...".into(), ..det(false, "", &["duel", "pvp"], "Server is older (v0.19.0): weapon attachments do not work", "3 h 40 min") }),
+            ServerEntry::new("Palm Grove Cruise", "192.0.2.44:27460", 1, 8, 230).with_host_name("Teo").with_mp_version("0.20.0").with_region("ASIA").with_badge("Compatible", 0)
+                .with_details(det(false, "Slow cruising and car meets.", &["chill"], "Compatible", "40 min")),
+        ];
+        const SORTS: [&str; 4] = ["Best ping", "Worst ping", "Most players", "Fewest players"];
+        let state = |pages: Vec<MenuPage>, open: &str, sel: usize, sort: usize, filters: &str| {
             let mut st = UiState::new();
             let mut m = Menu::new(pages);
-            m.set_servers(vec![
-                ServerEntry::new("Sunset Drive Free Roam", "https://sunset.trycloudflare.com", 12, 32, 38).with_host_name("Nova").with_uses_tunnel(true).with_mp_version("0.20.0").with_badge("Can join", 0),
-                ServerEntry::new("Kai's Story", "https://kai.trycloudflare.com", 3, 6, 54).with_host_name("Kai").with_uses_tunnel(true).with_mp_version("0.20.0").with_badge("Co-op \u{00B7} Can join", 0),
-                ServerEntry::new("Ocean Beach Racing", "203.0.113.5:27460", 6, 8, 92).with_host_name("Remy").with_mp_version("0.20.0").with_badge("Password", 2),
-                ServerEntry::new("Night Market Roleplay", "198.51.100.2:27460", 16, 16, 140).with_host_name("Lumi").with_is_full(true).with_mp_version("0.20.0").with_badge("Full", 2),
-            ]);
+            let mut list = servers.clone();
+            match sort {
+                0 => list.sort_by_key(|s| if s.ping_ms == 0 { u32::MAX } else { s.ping_ms }),
+                2 => list.sort_by_key(|s| std::cmp::Reverse(s.players)),
+                _ => {}
+            }
+            let n = list.len();
+            m.set_servers(list);
+            if let Some(p) = m.page_mut("browser") {
+                let tools = vec![
+                    MenuItem::choice("browser_sort", format!("{}Sort", ic(ui::ARROW)), SORTS.iter().map(|s| (*s).to_owned()).collect(), sort),
+                    MenuItem::submenu("browser_filters", format!("{}Filters", ic(ui::SETTINGS)), "browser_filters").with_detail(filters),
+                    MenuItem::label("browser_status", format!("{n} servers"), ""),
+                ];
+                p.items[0].label = format!("{}Refresh", ic(ui::PROGRESS));
+                p.items.splice(1..1, tools);
+            }
+            m.news = news();
             m.open_menu();
             st.menu = m;
             if open != "root" {
@@ -578,21 +646,43 @@ mod tests {
             st
         };
         let all = || vec![home.clone(), online.clone(), coop.clone(), story.clone(), me.clone(), browser.clone()];
+        // Browser items: 0 Refresh, 1 Sort, 2 Filters, 3 status, 4.. servers.
         let mut v = vec![
-            ("p1-home", state(all(), "root", 0)),
-            ("p2-online", state(all(), "online", 1)),
-            ("p3-coop", state(all(), "coop", 1)),
-            ("p4-who-do-you-play", state(all(), "story_char", 0)),
-            ("p5-me", state(all(), "me", 1)),
-            ("p6-one-server-browser", state(all(), "browser", 2)),
+            ("v01-home", state(all(), "root", 0, 0, "")),
+            ("v02-online", state(all(), "online", 0, 0, "")),
+            ("v03-coop", state(all(), "coop", 0, 0, "")),
+            ("v04-who-do-you-play", state(all(), "story_char", 0, 0, "")),
+            ("v05-me", state(all(), "me", 1, 0, "")),
+            ("v06-browser-news", state(all(), "browser", 0, 0, "")),
         ];
-        let mut live = state(vec![in_online, online.clone(), coop.clone(), me.clone()], "root", 0);
-        live.set_hud(hud_base());
-        v.push(("p7-in-online-game", live));
-        let mut live = state(vec![in_coop, online, coop, story, me], "root", 0);
+        let mut fallback = state(all(), "browser", 0, 0, "");
+        fallback.menu.news = NewsFeed {
+            installed: "0.20.0".into(),
+            latest: String::new(),
+            items: vec![NewsItem { date: "This version".into(), title: "Vice Link 0.20.0".into(), lines: ["One menu for Online, Co-op Story and Me", "One Server Browser for every server, Co-op ones marked", "Sort by ping or players, filters on top", "Everything about a server on the right before you join", "Locked servers ask for the password when you join", "Pick Jason, Lucia or your own character in Co-op"].iter().map(|l| (*l).to_owned()).collect(), image: None }],
+            error: "No answer from the news server. Showing what came with this version.".into(),
+        };
+        v.push(("v07-browser-news-fallback", fallback));
+        // Best ping first: Sunset 38, Kai 54, Ocean 92, Night 140, Palm 230, Harbor (measuring).
+        v.push(("v08-browser-coop-selected", state(all(), "browser", 5, 0, "")));
+        v.push(("v09-browser-locked-selected", state(all(), "browser", 6, 0, "Hide empty")));
+        v.push(("v10-browser-sorted-by-players", state(all(), "browser", 4, 2, "")));
+        let mut live = state(vec![in_online, online.clone(), coop.clone(), me.clone()], "root", 0, 0, "");
+        live.set_hud(Hud::new("", "Vice Link 0.20.0").with_ping(Some(38)).with_status(live_pill()));
+        v.push(("v11-in-online-game", live));
+        let mut live = state(vec![in_coop, online, coop, story, me], "root", 0, 0, "");
         live.set_hud(Hud::new("", "Vice Link 0.20.0").with_ping(Some(54)).with_status(StatusPill { state: PillState::Live, title: "Kai's Story".into(), players: Some((3, 6)), hosting: Some(false), elapsed_s: Some(912), event: None }));
-        v.push(("p8-in-coop-game", live));
+        v.push(("v12-in-coop-game", live));
         v
+    }
+
+    #[test]
+    fn menu_proposal_fits_the_quad_budget() {
+        let atlas = FontAtlas::builtin();
+        for (name, state) in proposal_screens() {
+            let out = crate::layout::build_layout(&state, &atlas, 1920, 1080);
+            assert!(out.quads.len() < crate::quad::MAX_QUADS, "{name}: {} quads", out.quads.len());
+        }
     }
 
     #[test]
@@ -601,12 +691,13 @@ mod tests {
         let dir = std::path::PathBuf::from(std::env::var("VICELINK_PREVIEW_DIR").unwrap_or_else(|_| "target/ui-previews".into()));
         std::fs::create_dir_all(&dir).expect("preview dir");
         let icons = std::env::var("VICELINK_PREVIEW_ICONS").ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| IconAtlas::parse(&b));
-        crate::icons::set_icon_atlas(IconAtlas::with_banner(icons));
+        crate::icons::set_icon_atlas(IconAtlas::with_banner(icons).with_news_image(&news_picture()).expect("news picture size"));
         let icon_atlas = crate::icons::icon_atlas();
         let atlas = FontAtlas::default_for_platform();
         for (name, state) in proposal_screens() {
             let out = crate::layout::build_layout(&state, &atlas, 1920, 1080);
-            assert!(out.quads.len() <= crate::quad::MAX_QUADS, "{name}");
+            assert!(out.quads.len() < crate::quad::MAX_QUADS, "{name}");
+            println!("{name}: {} quads", out.quads.len());
             let mut c = Canvas::scene(1920, 1080);
             c.draw(&out.quads, &atlas, icon_atlas.as_deref());
             std::fs::write(dir.join(format!("{name}.png")), c.png()).expect("write png");

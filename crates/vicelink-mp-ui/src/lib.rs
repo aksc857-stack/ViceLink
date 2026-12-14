@@ -31,7 +31,7 @@ pub use input::{InputEvent, InputState, PressTimer, handle_menu_input, handle_ui
 pub use layout::{LayoutOutput, Rect, build_layout, resolution_scale};
 pub use model::{
     ConfirmDialog, DeathCard, NoticePhase, NoticeView, ServerNotice, format_countdown, NOTICE_RECONNECTING_MS, NOTICE_RESTARTING_MS, DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone, Hud, ScoreRow, Scoreboard, Toast, ToastTone, StatusPill, PillState, format_elapsed, MAX_OFFSET_PCT, MIN_OFFSET_PCT, Menu, MenuAnchor, MenuItem,
-    MenuItemKind, MenuPage, MenuPlacement, ServerEntry, TextInputField, UiAction, UiState, PlayerBanner, VoiceRow,
+    MenuItemKind, MenuPage, MenuPlacement, NewsFeed, NewsItem, ServerDetails, ServerEntry, TextInputField, UiAction, UiState, PlayerBanner, VoiceRow,
 };
 pub use nameplates::{
     COLOR_NAMEPLATE, MAX_NAMEPLATE_LABEL_CHARS, MAX_NAMEPLATE_QUADS, MAX_NAMEPLATES,
