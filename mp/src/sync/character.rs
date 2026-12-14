@@ -50,6 +50,9 @@ const SWITCH_TIMEOUT: Duration = Duration::from_millis(1500);
 /// A model that won't stream in this long is given up on (then retried after [`BACKOFF`]).
 const LOAD_TIMEOUT: Duration = Duration::from_secs(12);
 const BACKOFF: Duration = Duration::from_secs(20);
+/// 0.20.0: after this many failed rounds in a row (each followed by [`BACKOFF`]) the wish is
+/// given up with its reason; picking a character again (a new wish) tries once more.
+const MAX_FAILED_ROUNDS: u32 = 3;
 const MODEL_CHECKS_PER_TICK: usize = 12;
 const FOLLOW_EVERY: Duration = Duration::from_secs(1);
 /// The hidden story ped stays this far under the body.
@@ -231,6 +234,10 @@ pub struct CharacterModule {
     pools: WorldPools,
     settled_since: Option<Instant>,
     backoff_until: Option<Instant>,
+    /// Failed rounds in a row for the current wish (0.20.0).
+    failed_rounds: u32,
+    /// The wish (`profile::desired` generation) given up on: not tried again.
+    failed_wish: Option<u32>,
     last_follow: Option<Instant>,
     last_wait_note: String,
     /// A foreign body (another mod's) was noticed; logged once.
@@ -272,6 +279,8 @@ impl CharacterModule {
             pools: WorldPools::new(),
             settled_since: None,
             backoff_until: None,
+            failed_rounds: 0,
+            failed_wish: None,
             last_follow: None,
             last_wait_note: String::new(),
             foreign_noted: 0,
@@ -288,6 +297,20 @@ impl CharacterModule {
         if let Some(l) = ctx.logger.or(self.logger.as_ref()) {
             l.info(msg);
         }
+    }
+
+    /// One failed round for `wish`: back off, or give the wish up after [`MAX_FAILED_ROUNDS`].
+    fn round_failed(&mut self, ctx: &TickCtx<'_>, wish: u32, why: &str) {
+        if !count_failed_round(&mut self.failed_rounds) {
+            self.log(ctx, format!("[character] {why}; trying again in {BACKOFF:?}"));
+            self.backoff_until = Some(ctx.now + BACKOFF);
+            return;
+        }
+        self.failed_wish = Some(wish);
+        set_between_bodies(None);
+        self.log(ctx, format!("[character] gave up on this character after {MAX_FAILED_ROUNDS} tries: {why}; pick it again to retry"));
+        set_status(|s| s.state = "Could not be made: pick it again to retry".into());
+        crate::toasts::push(crate::toasts::ToastKind::Warn, "Your character could not be made; pick it again to retry", ctx.now);
     }
 
     fn wait_note(&mut self, ctx: &TickCtx<'_>, note: &str) {
@@ -742,7 +765,7 @@ impl CharacterModule {
                     set_status(|s| s.state = if self.in_session { "No character chosen".into() } else { "Not in a session".into() });
                     return;
                 }
-                if self.backoff_until.is_some_and(|t| ctx.now < t) {
+                if self.backoff_until.is_some_and(|t| ctx.now < t) || self.failed_wish == Some(want_gen) {
                     return;
                 }
                 if !profile::is_story_lead(local_model) {
@@ -781,9 +804,8 @@ impl CharacterModule {
                     return;
                 }
                 if ctx.now.saturating_duration_since(since) > LOAD_TIMEOUT {
-                    self.log(ctx, format!("[character] model {model:#018x} did not stream in {LOAD_TIMEOUT:?}; trying again in {BACKOFF:?}"));
                     set_status(|s| s.state = "Model did not load".into());
-                    self.backoff_until = Some(ctx.now + BACKOFF);
+                    self.round_failed(ctx, wish, &format!("model {model:#018x} did not stream in {LOAD_TIMEOUT:?}"));
                     return;
                 }
                 let Some((pos, heading)) = Self::coords(ctx, gt, story_h) else {
@@ -804,7 +826,7 @@ impl CharacterModule {
                         let Some(h) = body.script_handle.or_else(|| get_script_handle(gt, ctx.title_base, ctx.rvas, body.entity)) else {
                             let mut body = body;
                             self.delete_body(ctx, gt, ped_ctx, &mut body, "no script handle");
-                            self.backoff_until = Some(ctx.now + BACKOFF);
+                            self.round_failed(ctx, wish, "the new body had no script handle");
                             return;
                         };
                         let carry = Self::capture(ctx, gt, story_h);
@@ -825,9 +847,8 @@ impl CharacterModule {
                         self.phase = Phase::Loading { model, outfit, wish, since };
                     }
                     Err(e) => {
-                        self.log(ctx, format!("[character] can't make {model:#018x}: {e:?}; trying again in {BACKOFF:?}"));
                         set_status(|s| s.state = "This model can't be made".into());
-                        self.backoff_until = Some(ctx.now + BACKOFF);
+                        self.round_failed(ctx, wish, &format!("can't make {model:#018x}: {e:?}"));
                     }
                 }
             }
@@ -858,13 +879,14 @@ impl CharacterModule {
                     });
                     world_exclude(Some(body.entity), self.story.map(|s| s.0));
                     set_between_bodies(None);
+                    self.failed_rounds = 0;
                     self.last_follow = None;
                     self.phase = Phase::Active { body, handle, outfit, wish, dead_since: None };
                 } else if ctx.now.saturating_duration_since(since) > SWITCH_TIMEOUT {
-                    self.log(ctx, format!("[character] control did not move into body {:#x} in {SWITCH_TIMEOUT:?}; giving up for {BACKOFF:?}", body.entity));
+                    let why = format!("control did not move into body {:#x} in {SWITCH_TIMEOUT:?}", body.entity);
                     self.delete_body(ctx, gt, ped_ctx, &mut body, "control never moved");
                     set_status(|s| s.state = "The game refused the switch".into());
-                    self.backoff_until = Some(ctx.now + BACKOFF);
+                    self.round_failed(ctx, wish, &why);
                 } else {
                     self.phase = Phase::Switching { body, handle, outfit, wish, since, carry, from };
                 }
@@ -1105,6 +1127,8 @@ impl SyncModule for CharacterModule {
     fn on_session_start(&mut self, _info: &SessionStartInfo) {
         self.in_session = true;
         self.backoff_until = None;
+        self.failed_rounds = 0;
+        self.failed_wish = None;
         self.settled_since = None;
         self.last_wait_note.clear();
         self.foreign_noted = 0;
@@ -1135,16 +1159,37 @@ impl SyncModule for CharacterModule {
         self.tick_game(ctx, gt);
         let (want, _, _) = if self.in_session { profile::desired() } else { (0, 0, 0) };
         let on = matches!(&self.phase, Phase::Active { body, .. } if body.model_hash == want);
-        let given_up = self.backoff_until.is_some_and(|t| ctx.now < t) || self.foreign_noted != 0;
+        let given_up = self.backoff_until.is_some_and(|t| ctx.now < t)
+            || self.foreign_noted != 0
+            || self.failed_wish.is_some_and(|w| w == profile::desired().2);
         // After the session: busy until the player is back in the story character (Leave sky).
         let returning = !self.in_session && !matches!(self.phase, Phase::Idle);
         CHARACTER_PENDING.store((want != 0 && !on && !given_up) || returning, std::sync::atomic::Ordering::Release);
     }
 }
 
+/// Counts a failed round; `true` (and the count starts over) when it is the last allowed.
+fn count_failed_round(rounds: &mut u32) -> bool {
+    *rounds += 1;
+    if *rounds < MAX_FAILED_ROUNDS {
+        return false;
+    }
+    *rounds = 0;
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_character_that_keeps_failing_is_given_up_after_three_rounds() {
+        let mut r = 0;
+        assert!(!count_failed_round(&mut r));
+        assert!(!count_failed_round(&mut r));
+        assert!(count_failed_round(&mut r), "third failed round gives up");
+        assert_eq!(r, 0, "a new wish starts from zero");
+    }
 
     #[test]
     fn state_is_held_between_bodies_but_never_longer_than_the_cap() {

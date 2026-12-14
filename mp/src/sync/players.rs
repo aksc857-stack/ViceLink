@@ -63,6 +63,8 @@ use vicelink_mp_proto::{
     PlayerState, caps, pflag,
 };
 
+use vicelink_game::attempts::Attempts;
+
 use crate::config::live_pose_sync;
 use crate::logger::{LogHandle, format_local_hms};
 use crate::net::InboundMsg;
@@ -96,6 +98,16 @@ pub const PLAYER_ZONE_M: f32 = 600.0;
 pub const MODEL_FALLBACK_AFTER: Duration = Duration::from_secs(5);
 /// Backoff after a hard spawn failure (`CreateFailed` / `ModelInvalid`) before retrying.
 pub const SPAWN_FAILURE_BACKOFF: Duration = Duration::from_millis(500);
+/// 0.20.0: a copy that could not be made for this long (every try failed: model refused or never
+/// streamed, create failed) is cancelled; the player stays a map marker with the reason logged.
+pub const PLAYER_SPAWN_GIVE_UP: Duration = Duration::from_secs(30);
+/// 0.20.0: a copy lost this many times (vanished or died here) within [`RESPAWN_LOOP_WINDOW`]
+/// is not made again in a loop.
+pub const RESPAWN_LOOP_MAX: u32 = 6;
+pub const RESPAWN_LOOP_WINDOW: Duration = Duration::from_secs(60);
+/// After a give-up the copy is tried once more after this long, or at once when the player's
+/// model changes (their game sends a new model).
+pub const PLAYER_GIVE_UP_COOLDOWN: Duration = Duration::from_secs(120);
 /// Interval between 5-second `sync_players` counter flushes to `profile.log`.
 pub const DIAG_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 /// Minimum interval between jump-edge diagnostic log lines per remote player.
@@ -173,8 +185,14 @@ enum CopySlot {
         last_failure_at: Option<Instant>,
         last_failure_logged: Option<SpawnError>,
         reason: &'static str,
+        /// Failed tries since the first one in the zone (0.20.0 give-up bound).
+        attempts: Attempts,
     },
     Live(CopyHandle),
+    /// 0.20.0: the copy could not be made (see [`PLAYER_SPAWN_GIVE_UP`] / [`RESPAWN_LOOP_MAX`]);
+    /// the player stays a map marker. Tried again after [`PLAYER_GIVE_UP_COOLDOWN`] or when
+    /// `model` changes.
+    GaveUp { at: Instant, model: u64 },
 }
 
 struct RemotePoseState {
@@ -314,6 +332,10 @@ struct RemotePlayer {
     last_seat_decision: Option<std::mem::Discriminant<SeatDecision>>,
     /// Last respawn because the copy died on our side (rate-limits a respawn loop).
     died_respawn_at: Option<Instant>,
+    /// Copies lost (vanished / died here) in the current [`RESPAWN_LOOP_WINDOW`] (0.20.0).
+    respawns: Attempts,
+    /// The give-up notice was shown for this player (one per player).
+    give_up_noticed: bool,
     /// Last logged `(state_id, flags, weapon, vehicle, seat)` received from this player.
     last_logged_state: Option<String>,
     /// Vehicle `net_id` this copy was last warped into (`None` when on foot).
@@ -337,6 +359,44 @@ struct RemotePlayer {
     pose: RemotePoseState,
 }
 
+/// Counts one lost copy; `true` when that makes [`RESPAWN_LOOP_MAX`] within the window.
+fn note_copy_lost(a: &mut Attempts, now: Instant) -> bool {
+    if a.elapsed(now) >= RESPAWN_LOOP_WINDOW {
+        a.reset();
+    }
+    a.fail(now);
+    a.tries() >= RESPAWN_LOOP_MAX
+}
+
+/// A failed spawn try: `Some(reason)` when the copy must be given up now.
+fn spawn_give_up_reason(a: &mut Attempts, err: SpawnError, now: Instant) -> Option<String> {
+    a.fail(now);
+    let why = match err {
+        SpawnError::ModelGaveUp(_, reason) => reason.to_string(),
+        _ if a.exhausted(now, u32::MAX, PLAYER_SPAWN_GIVE_UP) => format!("still failing: {err:?}"),
+        _ => return None,
+    };
+    Some(format!("{}: {why}", a.summary(now)))
+}
+
+/// Logs a give-up (every time) and shows one notice per player.
+fn copy_given_up(log: Option<&LogHandle>, remote: &mut RemotePlayer, player_id: u16, why: &str, now: Instant) {
+    if let Some(log) = log {
+        log.info(format!(
+            "[players] gave up on the copy of player #{player_id} after {why}; on the map only, tried again in {} s or on a new model",
+            PLAYER_GIVE_UP_COOLDOWN.as_secs()
+        ));
+    }
+    if !std::mem::replace(&mut remote.give_up_noticed, true) {
+        crate::toasts::push(crate::toasts::ToastKind::Warn, format!("{} can't be shown here (map marker only)", remote.name), now);
+    }
+}
+
+/// Whether a given-up copy may be tried again (cooldown over, or the player has a new model).
+fn give_up_retry_due(at: Instant, model: u64, now_model: u64, now: Instant) -> bool {
+    now.saturating_duration_since(at) >= PLAYER_GIVE_UP_COOLDOWN || (now_model != 0 && now_model != model)
+}
+
 impl RemotePlayer {
     fn new(name: String, now: Instant) -> Self {
         Self {
@@ -346,6 +406,7 @@ impl RemotePlayer {
             prev_target: None,
             copy: CopySlot::PendingSpawn {
                 first_requested_at: now,
+                attempts: Attempts::new(),
                 last_failure_at: None,
                 last_failure_logged: None,
                 reason: "first state",
@@ -361,6 +422,8 @@ impl RemotePlayer {
             coop_at: None,
             last_seat_decision: None,
             died_respawn_at: None,
+            respawns: Attempts::new(),
+            give_up_noticed: false,
             last_logged_state: None,
             seated_net_id: None,
             exclusive_driver_veh: 0,
@@ -619,6 +682,15 @@ impl PlayerSyncModule {
             * 1000.0
     }
 
+    /// One failed spawn try of `player_id`'s copy; cancels it when the bound is reached.
+    fn note_spawn_failure(&mut self, ctx: &TickCtx<'_>, player_id: u16, model: u64, err: SpawnError) {
+        let Some(remote) = self.remotes.get_mut(&player_id) else { return };
+        let CopySlot::PendingSpawn { ref mut attempts, .. } = remote.copy else { return };
+        let Some(why) = spawn_give_up_reason(attempts, err, ctx.now) else { return };
+        remote.copy = CopySlot::GaveUp { at: ctx.now, model };
+        copy_given_up(ctx.logger.or(self.logger.as_ref()), remote, player_id, &why, ctx.now);
+    }
+
     fn log_info(&self, ctx_logger: Option<&LogHandle>, msg: impl Into<String>) {
         if let Some(log) = ctx_logger.or(self.logger.as_ref()) {
             log.info(msg);
@@ -661,7 +733,7 @@ impl PlayerSyncModule {
         }
         let copy = match remote.copy {
             CopySlot::Live(h) => Some(h),
-            CopySlot::PendingSpawn { .. } => None,
+            CopySlot::PendingSpawn { .. } | CopySlot::GaveUp { .. } => None,
         };
         self.diag.despawns = self.diag.despawns.saturating_add(1);
         self.log_info(
@@ -1763,15 +1835,21 @@ impl SyncModule for PlayerSyncModule {
                             None
                         }
                     }
-                    CopySlot::PendingSpawn { .. } => None,
+                    CopySlot::PendingSpawn { .. } | CopySlot::GaveUp { .. } => None,
                 }
             };
 
             if let Some(reason) = respawn_reason {
+                let mut loop_summary: Option<String> = None;
                 let (old_entity, name, old_copy, old_excl_veh) = {
                     let remote = self.remotes.get_mut(&player_id).unwrap();
                     if reason == "copy died locally" {
                         remote.died_respawn_at = Some(ctx.now);
+                    }
+                    // A revive is the player's own doing; only losses here count as a loop.
+                    if reason != "remote player revived" && note_copy_lost(&mut remote.respawns, ctx.now) {
+                        loop_summary = Some(remote.respawns.summary(ctx.now));
+                        remote.respawns.reset();
                     }
                     let old_entity = remote.live_entity();
                     // Unregister pose hook slot (waits for `in_flight == 0`) BEFORE despawn.
@@ -1784,15 +1862,18 @@ impl SyncModule for PlayerSyncModule {
                         false,
                     );
                     let old_excl_veh = std::mem::take(&mut remote.exclusive_driver_veh);
-                    let old_slot = std::mem::replace(
-                        &mut remote.copy,
+                    let next_slot = if loop_summary.is_some() {
+                        CopySlot::GaveUp { at: ctx.now, model: sampled.state.model_hash }
+                    } else {
                         CopySlot::PendingSpawn {
                             first_requested_at: ctx.now,
+                            attempts: Attempts::new(),
                             last_failure_at: None,
                             last_failure_logged: None,
                             reason,
-                        },
-                    );
+                        }
+                    };
+                    let old_slot = std::mem::replace(&mut remote.copy, next_slot);
                     remote.prev_target = None;
                     remote.hidden_for_vehicle = false;
                     remote.last_seat_try = None;
@@ -1804,7 +1885,7 @@ impl SyncModule for PlayerSyncModule {
                     remote.looks.on_copy_replaced();
                     let old_copy = match old_slot {
                         CopySlot::Live(h) => Some(h),
-                        CopySlot::PendingSpawn { .. } => None,
+                        CopySlot::PendingSpawn { .. } | CopySlot::GaveUp { .. } => None,
                     };
                     (old_entity, remote.name.clone(), old_copy, old_excl_veh)
                 };
@@ -1833,6 +1914,12 @@ impl SyncModule for PlayerSyncModule {
                         "[players] despawned copy {old_entity:#x} for '{name}' (#{player_id}) ({reason}); scheduling respawn"
                     ),
                 );
+                if let Some(summary) = loop_summary
+                    && let Some(remote) = self.remotes.get_mut(&player_id)
+                {
+                    let why = format!("{summary}: the copy keeps vanishing or dying here ({reason})");
+                    copy_given_up(ctx.logger.or(self.logger.as_ref()), remote, player_id, &why, ctx.now);
+                }
             } else {
                 // 6a-swap. Seamless mid-session model change: pre-stream the new model while
                 // keeping the existing copy visible, then swap in a single frame at the exact
@@ -1907,6 +1994,7 @@ impl SyncModule for PlayerSyncModule {
                                     &mut remote.copy,
                                     CopySlot::PendingSpawn {
                                         first_requested_at: ctx.now,
+                                        attempts: Attempts::new(),
                                         last_failure_at: None,
                                         last_failure_logged: None,
                                         reason: "model change",
@@ -1922,7 +2010,7 @@ impl SyncModule for PlayerSyncModule {
                                 remote.looks.on_copy_replaced();
                                 let old_copy = match old_slot {
                                     CopySlot::Live(h) => Some(h),
-                                    CopySlot::PendingSpawn { .. } => None,
+                                    CopySlot::PendingSpawn { .. } | CopySlot::GaveUp { .. } => None,
                                 };
                                 (
                                     old_entity,
@@ -2035,6 +2123,20 @@ impl SyncModule for PlayerSyncModule {
                 }
             }
 
+            // 0.20.0: a given-up copy is tried once more after the cooldown or a new model.
+            if let Some(remote) = self.remotes.get_mut(&player_id)
+                && let CopySlot::GaveUp { at, model } = remote.copy
+                && give_up_retry_due(at, model, sampled.state.model_hash, ctx.now)
+            {
+                remote.copy = CopySlot::PendingSpawn {
+                    first_requested_at: ctx.now,
+                    attempts: Attempts::new(),
+                    last_failure_at: None,
+                    last_failure_logged: None,
+                    reason: "trying again after giving up",
+                };
+            }
+
             // 6b. Async across-frames spawn (at most 1 spawn per frame per S5 budget).
             let needs_spawn = matches!(
                 self.remotes.get(&player_id).map(|r| &r.copy),
@@ -2135,8 +2237,10 @@ impl SyncModule for PlayerSyncModule {
                             ),
                         );
                     }
-                    Err(SpawnError::ModelLoading(_) | SpawnError::ModelQueueFull(_)) => {
-                        // Async model streaming in progress; retry next frame without stalling.
+                    Err(err @ (SpawnError::ModelLoading(_) | SpawnError::ModelQueueFull(_))) => {
+                        // Async model streaming in progress; retry next frame without stalling,
+                        // up to the give-up bound (0.20.0).
+                        self.note_spawn_failure(ctx, player_id, sampled.state.model_hash, err);
                         continue;
                     }
                     Err(err) => {
@@ -2156,6 +2260,7 @@ impl SyncModule for PlayerSyncModule {
                                 false
                             }
                         };
+                        self.note_spawn_failure(ctx, player_id, sampled.state.model_hash, err);
                         if should_log {
                             self.log_info(
                                 ctx.logger,
@@ -4475,6 +4580,41 @@ fn configure_friendly_copy_ped(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_copy_spawn_is_given_up_after_the_bound_and_tried_again_later() {
+        let t0 = Instant::now();
+        let mut a = Attempts::new();
+        let loading = SpawnError::ModelLoading(0x1);
+        assert_eq!(spawn_give_up_reason(&mut a, loading, t0), None);
+        assert_eq!(spawn_give_up_reason(&mut a, loading, t0 + PLAYER_SPAWN_GIVE_UP / 2), None);
+        let why = spawn_give_up_reason(&mut a, loading, t0 + PLAYER_SPAWN_GIVE_UP).expect("bound reached");
+        assert!(why.starts_with("3 tries / 30.0 s"), "{why}");
+        // A model the book gave up on (fallback too) cancels at once.
+        let mut b = Attempts::new();
+        let why = spawn_give_up_reason(&mut b, SpawnError::ModelGaveUp(0x1, "the game kept refusing the model request"), t0).unwrap();
+        assert!(why.contains("refusing"));
+        // Retry only after the cooldown or with a new model.
+        assert!(!give_up_retry_due(t0, 0xA, 0xA, t0 + PLAYER_GIVE_UP_COOLDOWN / 2));
+        assert!(!give_up_retry_due(t0, 0xA, 0, t0 + Duration::from_secs(1)), "no model sent is not a new model");
+        assert!(give_up_retry_due(t0, 0xA, 0xB, t0 + Duration::from_secs(1)));
+        assert!(give_up_retry_due(t0, 0xA, 0xA, t0 + PLAYER_GIVE_UP_COOLDOWN));
+    }
+
+    #[test]
+    fn a_copy_lost_again_and_again_is_not_remade_in_a_loop() {
+        let t0 = Instant::now();
+        let mut a = Attempts::new();
+        for i in 0..RESPAWN_LOOP_MAX - 1 {
+            assert!(!note_copy_lost(&mut a, t0 + Duration::from_secs(u64::from(i))));
+        }
+        assert!(note_copy_lost(&mut a, t0 + Duration::from_secs(10)));
+        // Losses spread over more than the window never add up.
+        let mut b = Attempts::new();
+        for i in 0..20u64 {
+            assert!(!note_copy_lost(&mut b, t0 + RESPAWN_LOOP_WINDOW * (i as u32) / 2), "loss {i}");
+        }
+    }
     use crate::driver::SessionDriver;
     use crate::net::{NetClient, NetConfig, NetQueues};
     use crate::session::{SessionSnapshot, SessionState, parse_join_target};

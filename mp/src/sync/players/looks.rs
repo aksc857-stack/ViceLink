@@ -320,6 +320,11 @@ impl ModelSwapTracker {
                     reason: "invalid model hash",
                 }
             }
+            Some(ModelPoll::GaveUp(reason)) => {
+                self.pending = None;
+                self.failed_model = Some(desired_model);
+                ModelSwapAction::Failed { target_model: desired_model, reason }
+            }
             Some(ModelPoll::Loading { .. } | ModelPoll::QueueFull) => {
                 if now.saturating_duration_since(requested_at) >= MODEL_SWAP_TIMEOUT {
                     self.pending = None;

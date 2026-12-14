@@ -35,6 +35,8 @@ use std::sync::atomic::Ordering;
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+use vicelink_game::attempts::Attempts;
+
 use vicelink_game::entity::{
     GameThread, ScriptHandle, get_script_handle, read_position_in_slab, read_position_veh,
 };
@@ -84,6 +86,28 @@ pub const TAKEOVER_OWNER_SILENCE: Duration = Duration::from_millis(350);
 
 /// Short retry delay after an unexpected spawn failure so player vehicles never stay invisible.
 pub const RESPAWN_RETRY_DELAY: Duration = Duration::from_secs(1);
+/// 0.20.0: a copy whose spawn failed this many times in a row (or for [`VEHICLE_SPAWN_GIVE_UP`])
+/// is cancelled for [`VEHICLE_GIVE_UP_COOLDOWN`]; then one fresh round.
+pub const VEHICLE_SPAWN_MAX_FAILS: u32 = 5;
+pub const VEHICLE_SPAWN_GIVE_UP: Duration = Duration::from_secs(30);
+/// 0.20.0: a copy that vanished this many times without staying [`COPY_STABLE_DURATION`] is
+/// cancelled the same way (before: 1, 2, 4, 8, 8, 8... s forever).
+pub const VEHICLE_VANISH_MAX: u32 = 6;
+pub const VEHICLE_GIVE_UP_COOLDOWN: Duration = Duration::from_secs(60);
+
+const VEHICLE_GIVE_UP_NOTICE: &str = "A player's vehicle can't be shown here right now";
+
+/// One failed spawn: `Some("N tries / T s")` when the copy must be given up now (the counter
+/// starts over for the round after the cooldown).
+fn vehicle_spawn_give_up(a: &mut Attempts, now: Instant) -> Option<String> {
+    a.fail(now);
+    if !a.exhausted(now, VEHICLE_SPAWN_MAX_FAILS, VEHICLE_SPAWN_GIVE_UP) {
+        return None;
+    }
+    let summary = a.summary(now);
+    a.reset();
+    Some(summary)
+}
 
 /// Maximum number of recent ordered states kept per remote `net_id`.
 pub const STATE_BUFFER_CAP: usize = 8;
@@ -1618,6 +1642,10 @@ struct RemoteVehicle {
     latest_radio: Option<VehicleRadio>,
     radio_apply: RadioApply,
     vanish_streak: u32,
+    /// Spawn failures since the last spawn (0.20.0 give-up bound).
+    spawn_fails: Attempts,
+    /// The give-up notice was shown for this car.
+    give_up_noticed: bool,
     last_destroy_check: Option<Instant>,
     /// Copy entity our damage proofs were put on (`0` = none yet).
     proofed_entity: u64,
@@ -1656,6 +1684,8 @@ impl RemoteVehicle {
             latest_radio: None,
             radio_apply: RadioApply::default(),
             vanish_streak: 0,
+            spawn_fails: Attempts::new(),
+            give_up_noticed: false,
             last_destroy_check: None,
             proofed_entity: 0,
             wrecked_entity: 0,
@@ -2991,6 +3021,7 @@ impl VehiclesModule {
         rv.looks.reset_for_spawn();
         rv.radio_apply.reset();
         rv.last_destroy_check = None;
+        rv.spawn_fails.reset();
         self.counters.spawns += 1;
         if path == SpawnPath::CheatFallback {
             self.counters.fallback_spawns += 1;
@@ -3054,11 +3085,19 @@ impl VehiclesModule {
             Duration::from_secs(secs)
         };
         rv.vanish_streak = rv.vanish_streak.saturating_add(1);
+        let vanish_give_up = !destroyed_locally && rv.vanish_streak >= VEHICLE_VANISH_MAX;
+        let delay = if vanish_give_up {
+            rv.vanish_streak = 0;
+            VEHICLE_GIVE_UP_COOLDOWN
+        } else {
+            delay
+        };
         rv.lifecycle = if delay.is_zero() {
             CopyLifecycle::NeedsSpawn
         } else {
             CopyLifecycle::RespawnWait { until: now + delay }
         };
+        let notice = vanish_give_up && !std::mem::replace(&mut rv.give_up_noticed, true);
         self.counters.respawns += 1;
 
         let owner_id = rv.owner_id;
@@ -3086,6 +3125,40 @@ impl VehiclesModule {
                 delay.as_millis()
             ),
         );
+        if vanish_give_up {
+            self.log_warn(
+                logger,
+                format!(
+                    "[sync_vehicles] gave up on copy net_id={net_id:#x} after {VEHICLE_VANISH_MAX} vanishes: it never stays in the world; tried again in {} s",
+                    VEHICLE_GIVE_UP_COOLDOWN.as_secs()
+                ),
+            );
+            if notice {
+                crate::toasts::push(crate::toasts::ToastKind::Warn, VEHICLE_GIVE_UP_NOTICE, now);
+            }
+        }
+    }
+
+    /// 0.20.0: one failed spawn of `net_id`'s copy: retry soon, or cancel it for
+    /// [`VEHICLE_GIVE_UP_COOLDOWN`] when [`vehicle_spawn_give_up`] says so.
+    fn on_copy_spawn_failed(&mut self, net_id: u32, reason: &str, now: Instant, logger: Option<&LogHandle>) {
+        let Some(rv) = self.remotes.get_mut(&net_id) else { return };
+        let Some(summary) = vehicle_spawn_give_up(&mut rv.spawn_fails, now) else {
+            rv.lifecycle = CopyLifecycle::RespawnWait { until: now + RESPAWN_RETRY_DELAY };
+            return;
+        };
+        rv.lifecycle = CopyLifecycle::RespawnWait { until: now + VEHICLE_GIVE_UP_COOLDOWN };
+        let notice = !std::mem::replace(&mut rv.give_up_noticed, true);
+        self.log_warn(
+            logger,
+            format!(
+                "[sync_vehicles] gave up on copy net_id={net_id:#x} after {summary}: {reason}; tried again in {} s",
+                VEHICLE_GIVE_UP_COOLDOWN.as_secs()
+            ),
+        );
+        if notice {
+            crate::toasts::push(crate::toasts::ToastKind::Warn, VEHICLE_GIVE_UP_NOTICE, now);
+        }
     }
 
     /// Records a spawn refusal and logs the S4 Part A diagnostics line.
@@ -3419,12 +3492,8 @@ impl VehiclesModule {
                 } => {
                     let net_id = tag as u32;
                     self.record_spawn_refusal(net_id, model, reason, None, logger);
-                    if let Some(rv) = self.remotes.get_mut(&net_id)
-                        && matches!(rv.lifecycle, CopyLifecycle::Spawning)
-                    {
-                        rv.lifecycle = CopyLifecycle::RespawnWait {
-                            until: now + RESPAWN_RETRY_DELAY,
-                        };
+                    if self.remotes.get(&net_id).is_some_and(|rv| matches!(rv.lifecycle, CopyLifecycle::Spawning)) {
+                        self.on_copy_spawn_failed(net_id, reason, now, logger);
                     }
                 }
             }
@@ -3850,11 +3919,7 @@ impl VehiclesModule {
                             diagnostics.as_ref(),
                             ctx.logger,
                         );
-                        if let Some(rv) = self.remotes.get_mut(&net_id) {
-                            rv.lifecycle = CopyLifecycle::RespawnWait {
-                                until: now + RESPAWN_RETRY_DELAY,
-                            };
-                        }
+                        self.on_copy_spawn_failed(net_id, reason, now, ctx.logger);
                     }
                 }
             }
@@ -4797,6 +4862,22 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU16, Ordering};
+
+    #[test]
+    fn vehicle_copy_spawn_failures_are_capped_then_counted_afresh() {
+        let t0 = Instant::now();
+        let mut a = Attempts::new();
+        for i in 1..VEHICLE_SPAWN_MAX_FAILS {
+            assert_eq!(vehicle_spawn_give_up(&mut a, t0 + RESPAWN_RETRY_DELAY * i), None, "fail {i}");
+        }
+        let s = vehicle_spawn_give_up(&mut a, t0 + RESPAWN_RETRY_DELAY * VEHICLE_SPAWN_MAX_FAILS).expect("cap");
+        assert!(s.starts_with(&format!("{VEHICLE_SPAWN_MAX_FAILS} tries")), "{s}");
+        assert_eq!(a.tries(), 0, "the round after the cooldown starts from zero");
+        // Slow failures are bounded by time too.
+        let mut b = Attempts::new();
+        assert_eq!(vehicle_spawn_give_up(&mut b, t0), None);
+        assert!(vehicle_spawn_give_up(&mut b, t0 + VEHICLE_SPAWN_GIVE_UP).is_some());
+    }
 
     use vicelink_game::budget::FrameBudget;
     use vicelink_game::entity::EntityTransform;

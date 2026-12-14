@@ -56,6 +56,9 @@ pub const ASYNC_VEH_TIMEOUT: Duration = Duration::from_secs(10);
 pub const CHEAT_STREAM_MAX_TICKS: u16 = 240;
 /// Maximum frames to wait for `cheat_vehicle_handle` to materialize after calling `spawn_cheat_vehicle`.
 pub const CHEAT_DROP_MAX_TICKS: u16 = 120;
+/// Player cars waiting for the one cheat-fallback slot; more fail with [`CHEAT_QUEUE_FULL`].
+pub const CHEAT_QUEUE_MAX: usize = 16;
+const CHEAT_QUEUE_FULL: &str = "cheat fallback queue full";
 
 /// Pool kind value for vehicles in entity IDs (bits `17..=21`).
 const ENTITY_ID_KIND_VEH: u32 = 2;
@@ -1543,8 +1546,11 @@ impl VehicleSpawner {
         out: &mut Vec<SpawnCompletion>,
     ) {
         if self.cheat_fallback.is_some() {
-            if self.cheat_queue.len() < 16 {
+            // 0.20.0: a full queue used to drop the job silently (the copy stayed "spawning").
+            if self.cheat_queue.len() < CHEAT_QUEUE_MAX {
                 self.cheat_queue.push((tag, model, pos, rot, purpose));
+            } else {
+                out.push(SpawnCompletion::Failed { tag, model, purpose, reason: CHEAT_QUEUE_FULL });
             }
             return;
         }
@@ -1615,6 +1621,15 @@ impl VehicleSpawner {
             return CheatStartOutcome::Pending;
         }
 
+        // 0.20.0: the shared per-frame model request budget is spent: wait at the front of the
+        // queue for a later frame (not a failure).
+        if !crate::streaming::take_request_budget() {
+            if self.cheat_queue.len() >= CHEAT_QUEUE_MAX {
+                return CheatStartOutcome::Failed(CHEAT_QUEUE_FULL);
+            }
+            self.cheat_queue.insert(0, (tag, model, pos, rot, purpose));
+            return CheatStartOutcome::Pending;
+        }
         // 0.20.0: the game's `request_model_by_id` stops the game (error 0x21) when it refuses;
         // this one returns None and the copy is tried again later.
         let Some(mut token) = crate::streaming::request_model(base, rvas, model_id) else {
@@ -1760,9 +1775,10 @@ pub fn spawn_vehicle_copy(
         }
         SpawnDecision::FallbackToCheat { .. } => {
             if spawner.cheat_fallback.is_some() {
-                if spawner.cheat_queue.len() < 16 {
-                    spawner.cheat_queue.push((tag, model, pos, rot, purpose));
+                if spawner.cheat_queue.len() >= CHEAT_QUEUE_MAX {
+                    return SpawnResult::Failed { reason: CHEAT_QUEUE_FULL, diagnostics, record_cooldown: false };
                 }
+                spawner.cheat_queue.push((tag, model, pos, rot, purpose));
                 return SpawnResult::PendingCheatFallback { diagnostics };
             }
             match spawner.start_cheat_fallback(

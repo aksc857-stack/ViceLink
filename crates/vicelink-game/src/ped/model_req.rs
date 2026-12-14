@@ -18,6 +18,17 @@ use crate::ped::rvas::INVALID_MODEL_ID;
 pub const DEFAULT_MAX_INFLIGHT_MODELS: usize = 64;
 /// Default timeout (ms) before an unfinished model request token is released.
 pub const DEFAULT_MODEL_TIMEOUT_MS: f64 = 5_000.0;
+/// A model that failed (refused by the game, or its request expired) for this long, at least
+/// [`MODEL_GIVE_UP_MIN_FAILS`] times and never became ready, is given up on (0.20.0).
+pub const MODEL_GIVE_UP_AFTER_MS: f64 = 15_000.0;
+pub const MODEL_GIVE_UP_MIN_FAILS: u32 = 3;
+/// After giving up the book answers [`ModelPoll::GaveUp`] for this long without asking the
+/// game; then one fresh round is allowed (a later spawn trigger may try once more).
+pub const MODEL_GIVE_UP_COOLDOWN_MS: f64 = 60_000.0;
+/// A failure record with no new failure for this long is forgotten (nobody asks any more).
+const MODEL_FAIL_FORGET_MS: f64 = 30_000.0;
+/// Failure records kept (oldest dropped first).
+const MAX_FAIL_RECORDS: usize = 64;
 
 /// Abstraction over the 4 game-thread streaming natives so the bookkeeping logic
 /// can be exhaustively unit-tested without game memory.
@@ -30,6 +41,11 @@ pub trait ModelStreamingOps {
     fn request_model(&mut self, fw_model_id: u32) -> u32;
     /// Releases an active `strRequest` token and zeros it.
     fn release_request(&mut self, token: &mut u32);
+    /// `false` when the shared per-frame request budget is used up: ask again next frame
+    /// ([`crate::streaming::take_request_budget`]; not a refusal).
+    fn may_request(&mut self) -> bool {
+        true
+    }
 }
 
 /// Outcome of polling or requesting a ped model via [`ModelRequestBook::poll_or_request`].
@@ -41,8 +57,32 @@ pub enum ModelPoll {
     Loading { model_id: u32, newly_requested: bool },
     /// Model hash does not resolve to any valid `fwModelId`.
     InvalidModel,
-    /// In-flight queue is at capacity; caller may fall back or retry after expiry.
+    /// In-flight queue is at capacity (or this frame's request budget is used, or the game
+    /// refused); caller may fall back or retry on a later frame.
     QueueFull,
+    /// The model kept failing (see [`MODEL_GIVE_UP_AFTER_MS`]): stop asking and cancel with the
+    /// reason. Answered for [`MODEL_GIVE_UP_COOLDOWN_MS`] without touching the game.
+    GaveUp(&'static str),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FailRecord {
+    hash64: u64,
+    fails: u32,
+    first_ms: f64,
+    last_ms: f64,
+    refused: bool,
+    gave_up_at_ms: Option<f64>,
+}
+
+impl FailRecord {
+    fn reason(&self) -> &'static str {
+        if self.refused {
+            "the game kept refusing the model request"
+        } else {
+            "the model never finished streaming in"
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -63,6 +103,8 @@ pub struct ModelBookStats {
     pub total_released: u64,
     pub total_ready: u64,
     pub total_expired: u64,
+    /// Models given up on (each counts once per give-up).
+    pub total_gave_up: u64,
 }
 
 /// Leak-proof table of in-flight `strRequest` ped model streaming handles.
@@ -72,6 +114,7 @@ pub struct ModelRequestBook {
     max_inflight: usize,
     timeout_ms: f64,
     stats: ModelBookStats,
+    fails: Vec<FailRecord>,
 }
 
 impl Default for ModelRequestBook {
@@ -94,7 +137,56 @@ impl ModelRequestBook {
             max_inflight: cap,
             timeout_ms: timeout,
             stats: ModelBookStats::default(),
+            fails: Vec::new(),
         }
+    }
+
+    /// Counts one failure of `hash64` at `now_ms` (`refused`: the game said no; else expired).
+    fn note_fail(&mut self, hash64: u64, now_ms: f64, refused: bool) {
+        if let Some(r) = self.fails.iter_mut().find(|r| r.hash64 == hash64) {
+            r.fails = r.fails.saturating_add(1);
+            r.last_ms = now_ms;
+            r.refused = refused;
+            return;
+        }
+        if self.fails.len() >= MAX_FAIL_RECORDS {
+            self.fails.remove(0);
+        }
+        self.fails.push(FailRecord { hash64, fails: 1, first_ms: now_ms, last_ms: now_ms, refused, gave_up_at_ms: None });
+    }
+
+    /// `Some(reason)` while `hash64` is given up on; also decides the give-up itself.
+    fn gave_up(&mut self, hash64: u64, now_ms: f64) -> Option<&'static str> {
+        let pos = self.fails.iter().position(|r| r.hash64 == hash64)?;
+        let r = &mut self.fails[pos];
+        match r.gave_up_at_ms {
+            Some(at) if now_ms - at < MODEL_GIVE_UP_COOLDOWN_MS => return Some(r.reason()),
+            Some(_) => {
+                // Cooldown over: one fresh round.
+                self.fails.swap_remove(pos);
+                return None;
+            }
+            None => {}
+        }
+        if now_ms - r.last_ms >= MODEL_FAIL_FORGET_MS {
+            self.fails.swap_remove(pos);
+            return None;
+        }
+        if r.fails >= MODEL_GIVE_UP_MIN_FAILS && now_ms - r.first_ms >= MODEL_GIVE_UP_AFTER_MS {
+            r.gave_up_at_ms = Some(now_ms);
+            self.stats.total_gave_up += 1;
+            return Some(r.reason());
+        }
+        None
+    }
+
+    fn clear_fails(&mut self, hash64: u64) {
+        self.fails.retain(|r| r.hash64 != hash64);
+    }
+
+    /// Failures counted for `hash64` so far (for the give-up log line).
+    pub fn failures(&self, hash64: u64) -> u32 {
+        self.fails.iter().find(|r| r.hash64 == hash64).map_or(0, |r| r.fails)
     }
 
     #[inline]
@@ -129,8 +221,10 @@ impl ModelRequestBook {
                 self.stats.total_released += 1;
                 if loaded {
                     self.stats.total_ready += 1;
+                    self.clear_fails(entry.hash64);
                 } else {
                     self.stats.total_expired += 1;
+                    self.note_fail(entry.hash64, now_ms, false);
                 }
                 released += 1;
             } else {
@@ -172,7 +266,13 @@ impl ModelRequestBook {
                     i += 1;
                 }
             }
+            self.clear_fails(hash64);
             return ModelPoll::Ready(mid);
+        }
+
+        // A model that is resident is Ready above even after a give-up; else stop asking.
+        if let Some(reason) = self.gave_up(hash64, now_ms) {
+            return ModelPoll::GaveUp(reason);
         }
 
         if let Some(existing) = self.inflight.iter().find(|e| e.model_id == mid) {
@@ -182,15 +282,19 @@ impl ModelRequestBook {
             };
         }
 
-        if self.inflight.len() >= self.max_inflight {
+        if self.inflight.len() >= self.max_inflight || !ops.may_request() {
             return ModelPoll::QueueFull;
         }
 
         let mut token = ops.request_model(mid);
         if token & 0x3FFF == 0 {
             // Refused (no request slot or no model info): retry on a later frame (0.20.0;
-            // the game's own request stopped the game here).
+            // the game's own request stopped the game here), up to the give-up bound.
             self.stats.total_refused += 1;
+            self.note_fail(hash64, now_ms, true);
+            if let Some(reason) = self.gave_up(hash64, now_ms) {
+                return ModelPoll::GaveUp(reason);
+            }
             return ModelPoll::QueueFull;
         }
         self.stats.total_requested += 1;
@@ -200,6 +304,7 @@ impl ModelRequestBook {
             ops.release_request(&mut token);
             self.stats.total_released += 1;
             self.stats.total_ready += 1;
+            self.clear_fails(hash64);
             return ModelPoll::Ready(mid);
         }
 
@@ -230,6 +335,7 @@ impl ModelRequestBook {
     /// Releases every outstanding streaming token (call on session teardown / leave).
     pub fn release_all(&mut self, ops: &mut impl ModelStreamingOps) -> usize {
         let n = self.inflight.len();
+        self.fails.clear();
         for mut entry in self.inflight.drain(..) {
             ops.release_request(&mut entry.token);
             self.stats.total_released += 1;
