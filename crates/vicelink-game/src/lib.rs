@@ -30,6 +30,7 @@ pub mod missions;
 pub mod ped;
 pub mod pools;
 pub mod population;
+pub mod alive;
 pub mod rva;
 pub mod streaming;
 pub mod traffic_gate;

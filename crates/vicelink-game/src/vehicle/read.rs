@@ -1208,12 +1208,17 @@ pub fn read_vehicle(
     let rot = quat_from_basis(transform.right, transform.forward, transform.up);
     let model = read_model_hash64(veh, veh_slab, rvas)?;
     let entity_id = read_entity_id(veh, veh_slab, rvas).unwrap_or(0);
+    // 0.20.0: a car the game is removing is still in its slot (host crash 2026-12-14 in
+    // GET_ENTITY_SPEED_VECTOR). Not strict: the local car is not proven to always have a record.
+    if crate::alive::check(base, rvas, entity_id, false).is_err() {
+        return None;
+    }
     let class = classify(veh, veh_slab, rvas);
 
-    let handle = opts
-        .cached_handle
-        .filter(|h| h.is_valid())
-        .or_else(|| get_script_handle(gt, base, rvas, veh));
+    // 0.20.0: always the handle of THIS car. A cached handle can name a car freed since (its
+    // slot reused at the same address), and resolving it read a freed object (host crash).
+    let _ = opts.cached_handle;
+    let handle = get_script_handle(gt, base, rvas, veh);
 
     // Engine linear velocity (GET_ENTITY_SPEED_VECTOR — no finite differences!).
     let (lin_vel, lin_vel_valid) = handle

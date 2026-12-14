@@ -606,6 +606,11 @@ fn read_ped_core(
 
     // 2. Entity ID & 64-bit appearance model hash.
     let ent_id = read_entity_field::<u32>(ctx.ped_slab, ped, ctx.rvas.ped_entity_id).unwrap_or(0);
+    // 0.20.0: a person the game is taking apart is still in its slot; natives on it crash the
+    // game (host crash 2026-12-14). Not read until it is settled; the caller sees "gone".
+    if !local && crate::alive::check(ctx.base, ctx.rvas, ent_id, true).is_err() {
+        return None;
+    }
     let model_hash = read_entity_model_hash64(ctx, ctx.ped_slab, ped);
 
     // 3. Cached or fresh ScriptHandle for velocity & handle-based predicates.
