@@ -627,6 +627,7 @@ mod pause_tests {
 
 /// Who plays Jason (0), Lucia (1) and their own character (2) in this co-op session, for the
 /// story character menu.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoryPick {
     pub who: u8,
     pub players: Vec<String>,
