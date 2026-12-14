@@ -17,6 +17,17 @@ path = "src/main.rs"
 [dependencies]
 vicelink-mp-proto = { path = "../crates/vicelink-mp-proto" }
 log = "0.4"
+# Server scripts (docs/SCRIPTING.md): a pure-Rust Wasm interpreter with fuel metering, no JIT.
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"], optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[features]
+default = ["scripts"]
+# Owner scripts in a Wasm sandbox. In-process hosts (the mod) can turn it off with default-features = false.
+scripts = ["dep:wasmi", "dep:sha2"]
+
+[dev-dependencies]
+wat = "1.264"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }

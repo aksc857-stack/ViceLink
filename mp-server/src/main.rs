@@ -62,6 +62,7 @@ Console (every command runs as admin, no /login):
   player <number>   (who has that player number here)
   money <player> | inv <player> | give/take <player> cash|bank <amount> | give/take <player> weapon <name>
   save | backup
+  scripts | scripts reload | scripts off <name>   (owner scripts, docs/SCRIPTING.md)
   update-notice <seconds> <reason>   (countdown for every player, then a clean stop)
   update-cancel | stop";
 
@@ -192,6 +193,8 @@ fn main() {
     let saved_files: Vec<PathBuf> = [Some(ini.clone()), cfg.bans_file.clone(), cfg.economy_file.clone(), cfg.players_file.clone(), Some(data_dir.join(IDENTITY_FILE_NAME))]
         .into_iter()
         .flatten()
+        // Owner scripts' own stores (scripts/<name>.kv).
+        .chain(cfg.scripts_dir.iter().flat_map(|d| cfg.scripts.iter().map(move |n| d.join(format!("{n}.kv")))))
         .collect();
     let listing = match (cfg.public, master_url.as_deref()) {
         (true, Some(url)) => {
@@ -380,6 +383,7 @@ fn route(line: &str) -> Route {
         "invite" => Route::Invite,
         "backup" => Route::Backup,
         "stop" | "quit" | "exit" => Route::Stop,
+        "scripts" => Route::Server,
         c if CONSOLE_SERVER_COMMANDS.contains(&c) => Route::Server,
         _ => Route::Unknown,
     }
@@ -584,7 +588,7 @@ mod tests {
         assert_eq!(route("invite"), Route::Invite);
         assert_eq!(route("backup"), Route::Backup);
         assert_eq!(route("stop"), Route::Stop);
-        for cmd in ["ban Bob", "unban bob", "bans", "say hi", "announce hi", "give Bob cash 5", "take Bob bank 5", "inv Bob", "money Bob", "kick Bob", "save", "update-notice 60 New version", "update-cancel"] {
+        for cmd in ["ban Bob", "unban bob", "bans", "say hi", "announce hi", "give Bob cash 5", "take Bob bank 5", "inv Bob", "money Bob", "kick Bob", "save", "update-notice 60 New version", "update-cancel", "scripts", "scripts reload", "scripts off welcome"] {
             assert_eq!(route(cmd), Route::Server, "{cmd}");
         }
         assert_eq!(route("w Bob hi"), Route::Unknown);

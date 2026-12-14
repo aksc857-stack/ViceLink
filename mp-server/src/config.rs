@@ -284,6 +284,10 @@ pub struct Config {
     pub economy_file: Option<PathBuf>,
     /// `players.txt`: player numbers (0.20.0).
     pub players_file: Option<PathBuf>,
+    /// Owner scripts to run, by name (`scripts/<name>.wasm`); empty = none (docs/SCRIPTING.md).
+    pub scripts: Vec<String>,
+    /// The `scripts` folder next to `server.ini`; `None` = no scripts (in-process hosts).
+    pub scripts_dir: Option<PathBuf>,
     /// When `true`, `HELLO::mp_version` must exactly match [`vicelink_mp_proto::MP_VERSION`].
     /// When `false` (default), non-empty versions only need to match the major version number.
     pub strict_mp_version: bool,
@@ -358,6 +362,8 @@ impl Default for Config {
             bans_file: None,
             economy_file: None,
             players_file: None,
+            scripts: Vec::new(),
+            scripts_dir: None,
             strict_mp_version: false,
             password: String::new(),
             tunnel: false,
@@ -449,6 +455,12 @@ teleport = ask
 ; Players signed in with Fluxer show as verified. The dedicated server uses its https master URL;
 ; set this to use another list service, e.g. https://gottwoapples.example.workers.dev
 ; accounts_url =
+
+; Server scripts: game modes written by the owner, run only here in a closed box (WebAssembly)
+; with no access to files, the network or players' computers. Put <name>.wasm and <name>.toml in
+; the scripts folder next to this file and list the names, comma separated (off by default).
+; See docs/SCRIPTING.md. Console: scripts, scripts reload, scripts off <name>.
+; scripts = welcome
 
 ; Dedicated server: keep a log file per day in logs/ next to this file, for this many days
 ; (0 = no log files, only the console).
@@ -589,6 +601,9 @@ impl Config {
             "coop" => {
                 self.coop = parse_bool(v).ok_or_else(|| format!("coop: expected true/false, got {v}"))?;
             }
+            "scripts" => {
+                self.scripts = v.split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect();
+            }
             "free_tools" => {
                 self.free_tools = parse_bool(v).ok_or_else(|| format!("free_tools: expected true/false, got {v}"))?;
             }
@@ -708,6 +723,7 @@ impl Config {
     pub fn load_or_create(path: &Path) -> (Self, Vec<String>) {
         let mut cfg = Self { bans_file: Some(path.with_file_name("bans.txt")), economy_file: Some(path.with_file_name("economy.txt")),
             players_file: Some(path.with_file_name("players.txt")),
+            scripts_dir: Some(path.with_file_name("scripts")),
             ..Self::default()
         };
         if let Ok(text) = std::fs::read_to_string(path) {

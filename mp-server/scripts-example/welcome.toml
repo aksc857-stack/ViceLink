@@ -1,0 +1,5 @@
+# What the server shows the owner, and what this script may do.
+name = "Welcome and dice"
+version = "1.0.0"
+author = "Vice Link"
+permissions = ["chat"]
