@@ -582,6 +582,8 @@ pub fn teleport_entity(
     basis_override: Option<([f32; 3], [f32; 3])>,
     reset_vel: bool,
 ) -> bool {
+    // Quiet: per-tick corrections must not flood the breadcrumbs; a hang here still names it.
+    let _s = vicelink_diag::GAME.quiet_n("entity.teleport", ent);
     let ent_u = ent as usize;
     if ent_u < USER_MIN_ADDR || !pos.iter().all(|v| v.is_finite() && v.abs() < 100_000.0) {
         return false;

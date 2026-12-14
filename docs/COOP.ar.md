@@ -104,7 +104,9 @@
 عند أي مشكلة، اكتب الوقت (مثلاً 22:41) وما حدث. ثم أرسل من **كل** اللاعبين:
 
 - `mods\ViceLink\ViceLink.log`
-- `mods\ViceLink\ViceLink-coop-<تاريخ>_<وقت>.log` لتلك الجلسة
+- `mods\ViceLink\ViceLink.1.log` أيضاً إذا انهارت اللعبة ثم شغّلتها من جديد (سجل التشغيل الذي انهار)
+- `mods\ViceLink\ViceLink-coop-<تاريخ>_<وقت>.log` لتلك الجلسة (يُحفظ آخر 10)
+- أي رمز مثل `VL-HANG-001` رأيته ([LOG_CODES.md](LOG_CODES.md))
 
 انظر أيضاً [TESTING.ar.md](../TESTING.ar.md).
 

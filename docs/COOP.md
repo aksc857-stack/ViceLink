@@ -102,6 +102,8 @@ Later in the story, when Lucia is unlocked, a second player can be Lucia: if you
 When something goes wrong, write down the time (for example 22:41) and what happened. Then send, from **every** player:
 
 - `mods\ViceLink\ViceLink.log`
-- `mods\ViceLink\ViceLink-coop-<date>_<time>.log` for that session
+- `mods\ViceLink\ViceLink.1.log` too if the game crashed and you started it again (the crashed run's log)
+- `mods\ViceLink\ViceLink-coop-<date>_<time>.log` for that session (the newest 10 are kept)
+- any code like `VL-HANG-001` you saw ([LOG_CODES.md](LOG_CODES.md))
 
 See also [TESTING.md](../TESTING.md).

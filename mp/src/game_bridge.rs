@@ -110,6 +110,7 @@ impl GameTickContext {
     /// 2. Reads local player position at ~1 Hz for the About page using zero-syscall VEH reads.
     /// 3. Records `mp_total`, `local`, `net_xfer`, and `sync_<name>` timings into [`MpProfiler`].
     pub fn on_main_tick(&self) {
+        let _step = crate::diag::tick();
         let mut budget = FrameBudget::start_frame();
         let now = Instant::now();
 
@@ -204,6 +205,7 @@ impl GameTickContext {
     /// Every frame, also while paused: the paused state for the others, and the end of a co-op
     /// cutscene hold (`MISC::SET_GAME_PAUSED(false)`, handler `0x3E906E0`).
     pub fn on_pause_safe_tick(&self) {
+        let _step = crate::diag::pause_tick();
         if crate::coop::on_pause_safe_tick() {
             // SAFETY: the pause-safe callsite runs on the game's main thread (it calls the main tick).
             let game = unsafe { GameThread::assert_current_thread() };

@@ -7,6 +7,7 @@ license = "GPL-3.0-or-later"
 description = "Shared fast, syscall-free game memory access, pool slabs, incremental scanner, RVA table, entity/native helpers, and frame budgeting for GotTwoApples MP."
 
 [dependencies]
+vicelink-diag = { path = "../vicelink-diag" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

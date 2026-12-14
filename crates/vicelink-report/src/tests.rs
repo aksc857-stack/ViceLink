@@ -100,7 +100,7 @@ fn mask_ips_hides_addresses_only() {
     assert_eq!(mask_ips("joined from 203.0.113.9:27460 ok"), "joined from <ip>:27460 ok");
     assert_eq!(mask_ips("from [2001:db8::1]:27460"), "from [<ip>]:27460");
     assert_eq!(mask_ips("127.0.0.1:27460 build 1.0.2.1 v0.19.1"), "127.0.0.1:27460 build 1.0.2.1 v0.19.1");
-    assert_eq!(mask_ips("LAN 192.168.1.20, x1.2.3.4 999.1.1.1 ع 10.0.0.5"), "LAN <ip>, x1.2.3.4 999.1.1.1 ع <ip>");
+    assert_eq!(mask_ips("LAN 192.168.1.20, x1.2.3.4 999.1.1.1 ع 10.0.0.5"), "LAN <lan-ip>, x1.2.3.4 999.1.1.1 ع <lan-ip>");
     assert_eq!(mask_ips("1.2.3.4.5 and [abc]"), "1.2.3.4.5 and [abc]");
 }
 

@@ -403,6 +403,12 @@ mod imp {
         }
         let _ = s.write_str("\r\n");
         append(&s.b[..s.n]);
+
+        // diag: where the game thread was (open steps) and its last breadcrumbs; lock-free reads.
+        let mut d = Buf::new();
+        let _ = d.write_str("[crash] ");
+        let _ = crate::diag::write_breadcrumbs(&mut d);
+        append(&d.b[..d.n]);
     }
 }
 

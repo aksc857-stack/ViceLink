@@ -495,7 +495,7 @@ impl Server {
         let msg = truncate_utf8(&version_mismatch_message(expected, found), MAX_REASON_BYTES);
         self.cfg
             .logger
-            .warn(format!("Rejected {src} due to protocol version mismatch (found v{found}, expected v{expected})."));
+            .warn(format!("[{}] Rejected {src} due to protocol version mismatch (found v{found}, expected v{expected}).", vicelink_diag::codes::NET_VERSION)); // diag: code
         let pkt = Packet::new(
             0,
             0,
@@ -516,6 +516,10 @@ impl Server {
         message: String,
         now: Instant,
     ) -> Vec<Datagram> {
+        // diag: the code goes to the player's notice and into the run summary.
+        let code = vicelink_diag::codes::for_refusal(reason as u8);
+        self.cfg.logger.tally(|t| t.bump(&format!("refused: {code} {reason:?}")));
+        let message = format!("{} [{code}]", if message.is_empty() { reason.default_message() } else { &message });
         let pkt = Packet::new(
             0,
             0,
@@ -580,7 +584,7 @@ impl Server {
                 "MP version mismatch: client is {}, server requires {}.",
                 hello.mp_version, MP_VERSION
             );
-            self.cfg.logger.warn(format!("Refused {src}: {msg}"));
+            self.cfg.logger.warn(format!("[{}] Refused {src}: {msg}", vicelink_diag::codes::NET_VERSION)); // diag: code
             return self.refuse_simple(src, RefuseReason::VersionMismatch, msg, now);
         }
 
@@ -589,7 +593,7 @@ impl Server {
                 "Capability mismatch: client 0x{:08x} lacks required 0x{:08x}.",
                 hello.caps, self.cfg.required_caps
             );
-            self.cfg.logger.warn(format!("Refused {src}: {msg}"));
+            self.cfg.logger.warn(format!("[{}] Refused {src}: {msg}", vicelink_diag::codes::NET_VERSION)); // diag: code
             return self.refuse_simple(src, RefuseReason::VersionMismatch, msg, now);
         }
 
@@ -597,6 +601,7 @@ impl Server {
             let keys = guard::try_keys(src.ip(), &sanitize_player_name(&hello.player_name));
             if let Some(wait) = self.join_tries.locked(&keys, now) {
                 let msg = format!("Too many wrong passwords: try again in {}", guard::wait_text(wait));
+                self.cfg.logger.warn(format!("[{}] Refused {src} ('{}'): locked out after wrong passwords", vicelink_diag::codes::NET_PASSWORD, hello.player_name)); // diag: code
                 return self.refuse_simple(src, RefuseReason::PasswordInvalid, msg, now);
             }
             // `private` with no password set can't start; refuse everyone if it happens anyway.
@@ -606,7 +611,7 @@ impl Server {
                 } else {
                     RefuseReason::PasswordInvalid.default_message().to_owned()
                 };
-                self.cfg.logger.warn(format!("Refused {src} ('{}'): wrong or missing password", hello.player_name));
+                self.cfg.logger.warn(format!("[{}] Refused {src} ('{}'): wrong or missing password", vicelink_diag::codes::NET_PASSWORD, hello.player_name)); // diag: code
                 // A missing password is a forgotten one, not a guess.
                 if !hello.password.is_empty() && self.join_tries.fail(&keys, now) {
                     self.cfg.logger.warn(format!(
@@ -623,7 +628,7 @@ impl Server {
 
         let name_key = format!("name:{}", sanitize_player_name(&hello.player_name).to_lowercase());
         if let Some(ban) = self.bans.find(&[&name_key], Some(src.ip()), crate::logging::unix_now()) {
-            self.cfg.logger.warn(format!("Refused {src} ('{}'): ban #{} {}", hello.player_name, ban.id, ban.how_long()));
+            self.cfg.logger.warn(format!("[{}] Refused {src} ('{}'): ban #{} {}", vicelink_diag::codes::NET_BANNED, hello.player_name, ban.id, ban.how_long())); // diag: code
             return self.refuse_simple(src, RefuseReason::Banned, ban.refusal(), now);
         }
 
@@ -650,7 +655,7 @@ impl Server {
         if self.clients.len() >= usize::from(self.cfg.max_players) {
             self.cfg
                 .logger
-                .info(format!("Refused {src} ({}): server full.", hello.player_name));
+                .info(format!("[{}] Refused {src} ({}): server full.", vicelink_diag::codes::NET_FULL, hello.player_name)); // diag: code
             out.extend(self.refuse_simple(src, RefuseReason::ServerFull, String::new(), now));
             return out;
         }
@@ -733,6 +738,8 @@ impl Server {
             hello.mp_version,
             negotiated_caps & caps::PVP != 0
         ));
+        let players_now = self.clients.len(); // diag: run summary
+        self.cfg.logger.tally(|t| { t.player(&name); t.players_now(players_now); t.bump("joined"); }); // diag
 
         if let Some(d) = self.encode_welcome_for(new_idx, now) {
             out.push(d);
@@ -1680,12 +1687,17 @@ impl Server {
         let now_ms = self.server_time_ms_u64(now);
 
         self.cfg.logger.info(format!(
-            "Player '{}' (id={}) left ({reason:?}). {}/{} players.",
+            "Player '{}' (id={}) left ({reason:?}{}) after {} s, ping {} ms, {} packets. {}/{} players.", // diag: more facts
             leaving.name,
             leaving.id,
+            if reason == ByeReason::Timeout { format!(", {}", vicelink_diag::codes::NET_TIMEOUT) } else { String::new() }, // diag
+            now.saturating_duration_since(leaving.joined).as_secs(), // diag
+            leaving.ping_ms, // diag
+            leaving.packets_rx, // diag
             self.clients.len(),
             self.cfg.max_players
         ));
+        self.cfg.logger.tally(|t| t.bump(&format!("left: {reason:?}"))); // diag
 
         let mut out = Vec::new();
         let leave_ev = encode_player_left(leaving.id, &leaving.name, reason);
@@ -1745,6 +1757,7 @@ impl Server {
         let now_ms = self.server_time_ms_u64(now);
         let addr = self.clients[idx].addr;
         let msg = truncate_utf8(reason.unwrap_or(""), MAX_REASON_BYTES);
+        self.cfg.logger.warn(format!("[{}] Kicking '{}' (id={player_id}): {}", vicelink_diag::codes::NET_KICKED, self.clients[idx].name, if msg.is_empty() { "(no reason)" } else { &msg })); // diag
 
         let mut out = Vec::new();
         let refuse_hdr = self.clients[idx]
@@ -1801,12 +1814,14 @@ impl Server {
     ///
     /// Note: `PlayerState` and `VehicleState` are NEVER queued or held for `tick()`.
     pub fn tick(&mut self, now: Instant) -> Vec<Datagram> {
-        let mut out = self.finish_account_checks(now);
-        out.extend(self.econ_tick(now));
-        out.extend(self.duel_tick(now));
-        out.extend(self.npc_tick(now));
-        out.extend(self.restart_tick(now));
-        out.extend(self.scripts_tick(now));
+        // diag: each part of the tick is a step, so a slow tick or a hang names its part.
+        use vicelink_diag::SERVER as D;
+        let mut out = { let _s = D.step("srv.accounts"); self.finish_account_checks(now) };
+        out.extend({ let _s = D.step("srv.economy"); self.econ_tick(now) });
+        out.extend({ let _s = D.step("srv.duel"); self.duel_tick(now) });
+        out.extend({ let _s = D.step("srv.npc"); self.npc_tick(now) });
+        out.extend({ let _s = D.step("srv.restart"); self.restart_tick(now) });
+        out.extend({ let _s = D.step("srv.scripts"); self.scripts_tick(now) });
         let now_ms = self.server_time_ms_u64(now);
 
         // 1. Check client timeouts.
@@ -2573,10 +2588,7 @@ mod tests {
     }
 
     fn refusal(out: &[Datagram], n: u8) -> Option<String> {
-        decode_for(out, addr(n)).into_iter().find_map(|p| match p.payload {
-            Payload::Refuse(Refuse { message, .. }) => Some(message),
-            _ => None,
-        })
+        refusal_at(out, addr(n))
     }
 
     #[test]
@@ -2758,6 +2770,8 @@ mod tests {
             assert_eq!(tries(&mut srv, &format!("nope{i}"), t0).as_deref(), Some(RefuseReason::PasswordInvalid.default_message()), "try {i}");
         }
         assert_eq!(tries(&mut srv, "old-pw", t0).as_deref(), Some("Too many wrong passwords: try again in 15 min"));
+        let raw = decode_for(&srv.on_datagram(guesser, &hello_pw(1, "Guess", "old-pw"), t0), guesser);
+        assert!(raw.iter().any(|p| matches!(&p.payload, Payload::Refuse(r) if r.message.ends_with(" [VL-NET-003]"))), "lockout refusal carries its code");
         // Same address, another name: still locked. Not a ban: nothing in bans.
         let other = refusal_at(&srv.on_datagram(guesser, &hello_pw(2, "Other", "old-pw"), t0), guesser);
         assert!(other.unwrap().starts_with("Too many wrong passwords"));
@@ -2816,9 +2830,14 @@ mod tests {
         assert!(!srv.clients.iter().any(|c| c.is_admin));
     }
 
+    /// The refusal text without the log code a door refusal ends with (`... [VL-NET-002]`);
+    /// kicks carry only their reason.
     fn refusal_at(out: &[Datagram], to: SocketAddr) -> Option<String> {
         decode_for(out, to).into_iter().find_map(|p| match p.payload {
-            Payload::Refuse(Refuse { message, .. }) => Some(message),
+            Payload::Refuse(Refuse { reason, message }) => {
+                let tail = format!(" [{}]", vicelink_diag::codes::for_refusal(reason as u8));
+                Some(message.strip_suffix(&tail).unwrap_or(&message).to_owned())
+            }
             _ => None,
         })
     }

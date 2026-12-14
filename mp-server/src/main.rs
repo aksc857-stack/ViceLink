@@ -264,6 +264,7 @@ fn main() {
     } else {
         None
     };
+    let file_log_poll = file_log.clone();
     cfg.logger = Logger::with_callback(move |level, msg| {
         if level != LogLevel::Debug {
             println!("[{}] {msg}", level.as_str());
@@ -380,6 +381,9 @@ fn main() {
     let mut next_file_check = Instant::now();
     let mut exit_code = 0;
     'run: loop {
+        if let Some(f) = &file_log_poll {
+            f.flush_repeats(false);
+        }
         if shutdown::requested() {
             log.info("Stop signal received");
             break;
@@ -434,6 +438,9 @@ fn main() {
         hb.stop();
     }
     log.info(format!("Shut down cleanly (exit code {exit_code})"));
+    if let Some(f) = &file_log_poll {
+        f.flush_repeats(true);
+    }
     std::process::exit(exit_code);
 }
 

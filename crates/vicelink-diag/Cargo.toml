@@ -1,0 +1,17 @@
+[package]
+name = "vicelink-diag"
+version = "0.17.1"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+description = "Log diagnostics shared by the Vice Link DLL, the game crate and the server: step breadcrumbs, the hang watcher, error codes, IP masking, repeat collapse and system facts."
+build = "build.rs"
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+] }

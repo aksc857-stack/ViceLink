@@ -22,6 +22,7 @@ pub mod registry;
 pub mod release;
 pub mod scripts;
 pub mod report;
+pub mod run_log;
 pub mod server;
 pub mod session_events;
 pub mod tunnel;
@@ -444,6 +445,10 @@ fn serve(
         cfg.name,
         cfg.max_players
     ));
+    logger.info(run_log::start_header(&cfg, port));
+    let _ = logger.take_tally(Some(&vicelink_diag::SERVER));
+    let mut timer = run_log::PassTimer::default();
+    let mut stop_reason = "stopped by the owner or the host";
 
     let mapper = if !cfg.tunnel && cfg.upnp && socks.v4.is_some() {
         let log_upnp = logger.clone();
@@ -578,8 +583,11 @@ fn serve(
     sync_snapshots(&server);
 
     let mut next_tick = Instant::now() + MAINTENANCE_TICK;
+    // Started last: every early return above leaves no watcher behind.
+    let watcher = run_log::start_watcher(&logger, stop.clone());
 
     while !stop.load(Ordering::Relaxed) {
+        vicelink_diag::SERVER.frame();
         let wait = next_tick
             .saturating_duration_since(Instant::now())
             .min(MAINTENANCE_TICK);
@@ -589,7 +597,8 @@ fn serve(
                 let started = Instant::now();
                 perf.pkts_in += 1;
                 perf.bytes_in += bytes.len() as u64;
-                let out = server.on_datagram(src, &bytes, started);
+                let kind = u64::from(bytes.get(5).copied().unwrap_or(0));
+                let out = timer.time(&logger, "srv.packet", kind, || server.on_datagram(src, &bytes, started));
                 sync_snapshots(&server);
                 emit(&mut perf, out);
                 // Drain burst immediately with zero sleep (capped per batch to keep control responsive).
@@ -599,7 +608,8 @@ fn serve(
                             let now = Instant::now();
                             perf.pkts_in += 1;
                             perf.bytes_in += bytes.len() as u64;
-                            let out = server.on_datagram(src, &bytes, now);
+                            let kind = u64::from(bytes.get(5).copied().unwrap_or(0));
+                            let out = timer.time(&logger, "srv.packet", kind, || server.on_datagram(src, &bytes, now));
                             sync_snapshots(&server);
                             emit(&mut perf, out);
                         }
@@ -609,7 +619,10 @@ fn serve(
                 perf.busy += started.elapsed();
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Disconnected) => {
+                stop_reason = "the packet readers ended";
+                break;
+            }
         }
 
         // Process control commands from ServerHandle.
@@ -627,7 +640,7 @@ fn serve(
                     emit(&mut perf, out);
                 }
                 Control::Console { line, reply } => {
-                    let out = server.console_command(&line, now);
+                    let out = timer.time(&logger, "srv.console", 0, || server.console_command(&line, now));
                     let _ = reply.send(server.take_console_out());
                     sync_snapshots(&server);
                     emit(&mut perf, out);
@@ -650,9 +663,10 @@ fn serve(
                 next_tick = now + MAINTENANCE_TICK;
             }
             server.set_transport_meta(port, ws_port_val, tunnel.url());
-            let out = server.tick(now);
+            let out = timer.time(&logger, "srv.tick", 0, || server.tick(now));
             if server.take_shutdown_request() {
                 exit_requested.store(true, Ordering::Relaxed);
+                stop_reason = "the server asked to stop (update notice)";
             }
             sync_snapshots(&server);
             emit(&mut perf, out);
@@ -678,7 +692,11 @@ fn serve(
     for r in readers {
         let _ = r.join();
     }
+    if let Some(w) = watcher {
+        let _ = w.join();
+    }
 
+    logger.info(run_log::summary(&logger, stop_reason));
     logger.info("Vice Link server stopped.");
     Ok(())
 }

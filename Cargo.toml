@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/vicelink-diag",
     "crates/vicelink-game",
     "crates/vicelink-hookhub",
     "crates/vicelink-icons",
@@ -11,6 +12,7 @@ members = [
     "mp-server",
 ]
 default-members = [
+    "crates/vicelink-diag",
     "crates/vicelink-mp-proto",
     "mp",
     "mp-server",

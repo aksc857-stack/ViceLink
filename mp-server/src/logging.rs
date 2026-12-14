@@ -11,7 +11,13 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use vicelink_diag::tally::RunTally;
+use vicelink_diag::text::{RepeatCollapse, SizeCap, scrub};
+
+/// Size cap of the log one server run writes into a daily file ([`SizeCap`]).
+pub const MAX_RUN_LOG_BYTES: u64 = 50 * 1024 * 1024;
 
 /// Severity level passed to an optional [`LogCallback`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -37,29 +43,48 @@ impl LogLevel {
 pub type LogCallback = Arc<dyn Fn(LogLevel, &str) + Send + Sync>;
 
 /// Lightweight cloneable logger that writes to [`log`] and an optional callback.
+/// Every line has its IP addresses and user names masked first ([`scrub`]).
 #[derive(Clone, Default)]
 pub struct Logger {
     callback: Option<LogCallback>,
+    /// Counts for the run summary, shared by every clone ([`Self::tally`]).
+    tally: Arc<Mutex<RunTally>>,
 }
 
 impl Logger {
     /// Creates a logger that forwards solely to the [`log`] facade.
     pub fn new() -> Self {
-        Self { callback: None }
+        Self::default()
     }
 
     /// Creates a logger that forwards to both the [`log`] facade and `cb`.
     pub fn with_callback(cb: impl Fn(LogLevel, &str) + Send + Sync + 'static) -> Self {
-        Self { callback: Some(Arc::new(cb)) }
+        Self { callback: Some(Arc::new(cb)), ..Self::default() }
     }
 
     /// Creates a logger from a pre-wrapped [`LogCallback`].
     pub fn from_arc(cb: LogCallback) -> Self {
-        Self { callback: Some(cb) }
+        Self { callback: Some(cb), ..Self::default() }
+    }
+
+    /// Updates the run's counts (joins, refusals, kicks) for the summary written at stop.
+    pub fn tally(&self, f: impl FnOnce(&mut RunTally)) {
+        if let Ok(mut t) = self.tally.lock() {
+            f(&mut t);
+        }
+    }
+
+    /// Starts a new run's counts; returns the old ones.
+    pub fn take_tally(&self, track: Option<&vicelink_diag::Track>) -> RunTally {
+        self.tally
+            .lock()
+            .map(|mut t| std::mem::replace(&mut *t, RunTally::new(Instant::now(), track)))
+            .unwrap_or_default()
     }
 
     /// Emits a log line at `level`.
     pub fn emit(&self, level: LogLevel, msg: &str) {
+        let msg = &*scrub(msg);
         match level {
             LogLevel::Error => log::error!(target: "vicelink_mp_server", "{msg}"),
             LogLevel::Warn => log::warn!(target: "vicelink_mp_server", "{msg}"),
@@ -131,20 +156,57 @@ pub fn logs_to_prune(names: impl IntoIterator<Item = String>, now_secs: u64, kee
 }
 
 /// One log file per UTC day in `dir`, older ones deleted after `keep_days`. Lines carry a UTC time.
+/// Repeats are folded and one run writes at most [`MAX_RUN_LOG_BYTES`] (then warnings only).
 pub struct DailyFileLog {
     dir: PathBuf,
     keep_days: u32,
     /// `(file name, open file)`; `None` after a failed open (retried on the next day).
     current: Mutex<Option<(String, Option<File>)>>,
+    gate: Mutex<(RepeatCollapse, SizeCap)>,
 }
 
 impl DailyFileLog {
     pub fn new(dir: &Path, keep_days: u32) -> std::io::Result<Self> {
         std::fs::create_dir_all(dir)?;
-        Ok(Self { dir: dir.to_path_buf(), keep_days: keep_days.max(1), current: Mutex::new(None) })
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            keep_days: keep_days.max(1),
+            current: Mutex::new(None),
+            gate: Mutex::new((RepeatCollapse::default(), SizeCap::new(MAX_RUN_LOG_BYTES))),
+        })
     }
 
+    /// Writes one line (after folding repeats and the size cap).
     pub fn write(&self, level: LogLevel, msg: &str) {
+        let msg = scrub(msg);
+        let lines = {
+            let Ok(mut g) = self.gate.lock() else { return };
+            let (repeats, cap) = &mut *g;
+            let mut lines = Vec::new();
+            let (flush, write) = repeats.offer(&format!("[{}] {msg}", level.as_str()), Instant::now());
+            for (lvl, text) in flush.map(|f| (LogLevel::Info, f)).into_iter().chain(write.then(|| (level, msg.into_owned()))) {
+                let (notice, ok) = cap.check(text.len(), lvl <= LogLevel::Warn);
+                lines.extend(notice.map(|n| (LogLevel::Warn, n)));
+                if ok {
+                    lines.push((lvl, text));
+                }
+            }
+            lines
+        };
+        for (lvl, text) in lines {
+            self.write_raw(lvl, &text);
+        }
+    }
+
+    /// Writes the count of repeats that have stopped (call now and then, and at the end).
+    pub fn flush_repeats(&self, ending: bool) {
+        let line = self.gate.lock().ok().and_then(|mut g| g.0.poll(Instant::now(), ending));
+        if let Some(l) = line {
+            self.write_raw(LogLevel::Info, &l);
+        }
+    }
+
+    fn write_raw(&self, level: LogLevel, msg: &str) {
         let now = unix_now();
         let name = log_name(now);
         let Ok(mut cur) = self.current.lock() else { return };
@@ -186,6 +248,32 @@ mod tests {
             .map(String::from);
         assert_eq!(logs_to_prune(names.clone(), now, 14), vec!["server-2026-11-29.log".to_owned()]);
         assert_eq!(logs_to_prune(names, now, 1).len(), 2);
+    }
+
+    #[test]
+    fn logger_masks_addresses_before_any_sink() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        let log = Logger::with_callback(move |_, m| s2.lock().unwrap().push(m.to_owned()));
+        log.warn("Refused 203.0.113.7:27460 ('Bob'): banned");
+        assert_eq!(seen.lock().unwrap()[0], "Refused <ip>:27460 ('Bob'): banned");
+    }
+
+    #[test]
+    fn file_log_folds_repeats() {
+        let dir = std::env::temp_dir().join(format!("g2mp_logs_rep_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let log = DailyFileLog::new(&dir, 14).unwrap();
+        for _ in 0..4 {
+            log.write(LogLevel::Warn, "slow");
+        }
+        log.write(LogLevel::Info, "other");
+        log.flush_repeats(true);
+        let text = std::fs::read_to_string(dir.join(log_name(unix_now()))).unwrap();
+        assert_eq!(text.matches("] slow").count(), 1, "{text}");
+        assert!(text.contains("(previous line repeated 3 more times in"), "{text}");
+        assert!(text.contains("[INFO] other"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

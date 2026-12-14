@@ -84,7 +84,7 @@ A VPS gives a fixed address and plain UDP straight to the server, which is the s
 | What | Command |
 | --- | --- |
 | Live log | `sudo docker logs -f vicelink-mp` |
-| Log files (one per day, kept 14 days) | `/opt/vicelink/data/logs/` |
+| Log files (one per day, kept 14 days; at most 50 MB per run, then warnings only; codes in [LOG_CODES.md](LOG_CODES.md)) | `/opt/vicelink/data/logs/` |
 | Console | `sudo docker attach vicelink-mp`, leave it with **Ctrl+P then Ctrl+Q** (Ctrl+C stops the server) |
 | One command without the console | `echo "say Back in 5 minutes" \| sudo tee /opt/vicelink/data/console.cmd` |
 | Stop / start | `cd /opt/vicelink/src/mp-server/deploy && sudo docker compose stop` / `sudo docker compose up -d` |
