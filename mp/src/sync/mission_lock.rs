@@ -743,7 +743,7 @@ pub struct MissionLockModule {
     /// Co-op: story state last logged (mission flags, cutscene, character switch) and when read.
     coop_state: Option<(Instant, String)>,
     /// Co-op: (on mission, cutscene, mission hash) last sent to the server.
-    coop_sent: Option<(bool, bool, u32, u32)>,
+    coop_sent: Option<(u32, (bool, bool, u32, u32))>,
 }
 
 /// How often a co-op session reads the story state (mission flags, cutscene, switch).
@@ -814,7 +814,10 @@ impl MissionLockModule {
         }
         self.coop_state = Some((ctx.now, state));
         let story = (r.new_signal, cutscene == Some(true), if r.new_signal { r.active_mission_hash } else { 0 }, partner.unwrap_or(0));
-        if self.coop_sent != Some(story) {
+        // 0.19.0: keyed by session too: hosting again within a second used to leave the new
+        // server without our story (and partner), so it could not tell who may switch. Thanks to LimeColobus.
+        let session = crate::coop::session();
+        if self.coop_sent != Some((session, story)) {
             crate::coop::set_on_mission(story.0);
             let cmd = format!("/coopstory {} {} {:x} {:x}", u8::from(story.0), u8::from(story.1), story.2, story.3);
             let sent = ctx.outbound.send_reliable_event(vicelink_mp_proto::EventPayload::Chat { text: cmd.clone() });
@@ -822,7 +825,7 @@ impl MissionLockModule {
                 log.important(format!("[coop] told the server: {cmd}{}", if sent { "" } else { " (not sent: not connected)" }));
             }
             if sent {
-                self.coop_sent = Some(story);
+                self.coop_sent = Some((session, story));
             }
         }
     }

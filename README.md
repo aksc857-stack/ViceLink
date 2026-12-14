@@ -129,7 +129,7 @@ Chat, private messages, and **voice chat in stereo**: you hear your friends from
 - Real game icons for weapons, the menu and the kill feed, built by the mod from your own game files the first time it starts.
 
 ### 🤝 Co-op story mode (Experimental)
-Play the GTA VI story together: one player is **Jason**, one is **Lucia**, and up to 4 friends join them (6 players at most). Early in the story (chapter 1) there is only Jason: one player is Jason and the others help with their own characters. Tick **Co-op** on the Host page; the server list shows **Co-op** next to the server.
+Play the GTA VI story together: one player is **Jason**, one is **Lucia**, and up to 4 friends join them (6 players at most). Early in the story (chapter 1) there is only Jason: two players can both be Jason (new in 0.19.0), or play their own characters and help. Tick **Co-op** on the Host page; the server list shows **Co-op** next to the server.
 - The story world stays: police, random events, trains and traffic work like in the story.
 - Missions are shared: the people of a mission (enemies and crew) are shown in full to every player near it, the helpers too, and everyone's shots count.
 - **Together, not one after the other:** cutscenes and mission buttons (doors, windows, knocking) wait on their first frame until the other story player gets there too, then play for both.
@@ -176,7 +176,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | **Co-op story mode**: Jason and Lucia one player each, shared missions, Co-op in the server list, 6 players at most | ⚗️ **Experimental**, new in 0.17.0, two test sessions played |
 | Co-op: cutscenes start together, skip vote, waiting players brought over | ⚗️ **Experimental**, cutscene waiting seen working in game (0.17.0) |
 | Co-op: mission buttons together, dialogue choice vote, story character in a player's seat | ⚗️ **Experimental**, new in 0.17.0, not yet played |
-| Co-op: chapter 1 (only Jason); a second Jason or Lucia switches to the free one or helps with their own character, no kick | ⚗️ **Experimental**, new in 0.17.1, not yet played |
+| Co-op: two players may share Jason (or Lucia), as chapter 1 needs; nobody is kicked; a save that can switch is pointed to the free one | ⚗️ **Experimental**, changed in 0.19.0 from a tester's logs |
 | Paused players (ESC) stay visible with "(paused)" | 🧪 New in 0.17.0, in testing |
 | Weapon drop fixes (refused drops, weapon left on the ground, removed weapons), car entry, wrecked car copies | 🧪 Fixed from the 0.16.0 test session in 0.17.0, not yet played |
 | Tools page: waypoint teleport, every weapon, saved loadout, car spawner with repair, tuning and saved cars; waypoint marker on screen | 🧪 New in 0.19.0, not yet played |

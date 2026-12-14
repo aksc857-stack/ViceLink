@@ -634,7 +634,18 @@ impl HostManager {
             ..ServerConfig::default()
         };
 
-        let handle = start_mp_server(server_cfg).map_err(|e| {
+        // 0.19.0: through the tunnel friends never use the UDP port, so when something still
+        // holds it (an old server closing, another program) any free port does. Thanks to LimeColobus.
+        let handle = match start_mp_server(server_cfg.clone()) {
+            Err(e) if config.use_tunnel && e.kind() == std::io::ErrorKind::AddrInUse => {
+                if let Some(ref log) = logger {
+                    log.warn(format!("UDP port {} is in use: hosting on a free port (friends join through the tunnel)", config.server_port));
+                }
+                start_mp_server(ServerConfig { port: 0, ..server_cfg })
+            }
+            r => r,
+        }
+        .map_err(|e| {
             format!(
                 "Could not host on UDP port {}: {e}",
                 config.server_port
@@ -767,7 +778,13 @@ impl HostManager {
                     active: true,
                     use_tunnel: true,
                     port,
-                    status_line: format!("Tunnel failed: {why}"),
+                    // 0.19.0: Cloudflare's 429 means too many quick tunnels in a row; hosting again
+                    // at once only asks for more. Thanks to LimeColobus.
+                    status_line: if why.contains("429") {
+                        "Tunnel failed: Cloudflare is busy (too many tunnels asked in a short time). Wait a minute, then host again.".to_owned()
+                    } else {
+                        format!("Tunnel failed: {why}")
+                    },
                     note_line: format!("Hosting locally on {}", self.lan_display),
                     share_link: Some(self.lan_display.clone()),
                     browser_line,

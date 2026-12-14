@@ -13,8 +13,19 @@ thread_local! {
     static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Counts sessions, so what we told the last server is told again to a new one at once.
+static SESSION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Which session this is (changes on every start).
+pub fn session() -> u32 {
+    SESSION.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Called when a session starts (`granted`: the server gave `caps::COOP`) and ends (`false`).
 pub fn set_active(granted: bool) {
+    if granted {
+        SESSION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
     #[cfg(not(test))]
     ACTIVE.store(granted, std::sync::atomic::Ordering::Release);
     #[cfg(test)]

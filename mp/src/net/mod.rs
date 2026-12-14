@@ -1111,10 +1111,16 @@ fn run_net_thread(
                         {
                             *pending_ping = None;
                             let sample = pong.compute_sample(rx_ms as u32);
-                            let _ = queues.inbound_events.try_push(NetEvent::RttUpdated {
-                                rtt_ms: sample.rtt_ms,
-                                clock_offset_ms: sample.clock_offset_ms,
-                            });
+                            // 0.19.0: while the game thread stands (pause menu, loading) one ping a
+                            // second filled the event queue in ~4 min, and then real events (zone
+                            // changes, chat, co-op) were dropped. Only the newest ping matters.
+                            // Thanks to LimeColobus.
+                            if queues.inbound_events.len() < INBOUND_EVENT_CAPACITY / 4 {
+                                let _ = queues.inbound_events.try_push(NetEvent::RttUpdated {
+                                    rtt_ms: sample.rtt_ms,
+                                    clock_offset_ms: sample.clock_offset_ms,
+                                });
+                            }
                         }
                     }
                 }
