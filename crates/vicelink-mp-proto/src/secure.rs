@@ -12,7 +12,7 @@
 //! | `Init` (C→S, [`KIND_INIT`]) | 128 | client one-time key `e_c[32]`, cookie `[16]` (zero first), zero padding |
 //! | `Retry` (S→C, [`KIND_RETRY`]) | 54 | echo `e_c[32]`, cookie `[16]` |
 //! | `Accept` (S→C, [`KIND_ACCEPT`]) | 102 | server one-time key `e_s[32]`, server key `s[32]`, confirm `[32]` |
-//! | `Data` (both, [`KIND_DATA`]) | plain + 25 | counter `u64` LE, ciphertext of plain bytes `5..`, tag `[16]` |
+//! | `Data` (both, [`KIND_DATA`]) | plain + 21 | low 32 bits of the counter LE, ciphertext of plain bytes `5..`, tag `[16]` |
 //!
 //! - The server answers an `Init` without a valid cookie with a stateless `Retry`: the cookie is
 //!   an HMAC over the source address, `e_c` and a 30 s time slot under a per-run secret, so a
@@ -23,8 +23,11 @@
 //!   confirm key; `confirm = HMAC(confirm key, th)` proves the server holds the secret half of `s`.
 //!   `ee` gives forward secrecy (a stolen server key does not open recorded sessions).
 //! - Data: nonce = `0u32 | counter u64` (little-endian), one key per direction, so a nonce never
-//!   repeats under a key. The 14 bytes before the ciphertext (magic, version, kind, counter) are
-//!   the associated data, and the whole plain header (type, `seq`, `ack`, `ack_bits`, timestamp)
+//!   repeats under a key. Only the counter's low 32 bits travel; the receiver rebuilds the full
+//!   counter as the one nearest its highest accepted counter (as QUIC rebuilds packet numbers).
+//!   A wrong rebuild means a wrong nonce, so the tag fails: a packet only ever opens under the
+//!   exact counter it was sealed with, and the replay window works on that full counter. The 10
+//!   bytes before the ciphertext (magic, version, kind, short counter) are the associated data, and the whole plain header (type, `seq`, `ack`, `ack_bits`, timestamp)
 //!   is inside the ciphertext: nothing of a data packet is unauthenticated. The server writes each
 //!   recipient's `ack` / `ack_bits` into its copy before sealing it for that recipient, so that
 //!   rewrite is authenticated too.
@@ -72,8 +75,10 @@ pub const KIND_DATA: u8 = 0x84;
 pub const SECURE_SINCE: &str = "0.20.0";
 
 const PREFIX_LEN: usize = 6;
-/// `magic[4] + version[1] + kind[1] + counter[8]`: the associated data of a sealed packet.
-pub const DATA_HEADER_LEN: usize = 14;
+/// Counter bytes on the wire (the low 32 bits; see [`rebuild_counter`]).
+const COUNTER_LEN: usize = 4;
+/// `magic[4] + version[1] + kind[1] + counter[4]`: the associated data of a sealed packet.
+pub const DATA_HEADER_LEN: usize = PREFIX_LEN + COUNTER_LEN;
 /// Poly1305 tag bytes.
 pub const TAG_LEN: usize = 16;
 /// Bytes a sealed packet adds to its plain packet (whose `magic + version` it does not repeat).
@@ -238,6 +243,22 @@ impl ReplayWindow {
     }
 }
 
+/// Rebuilds a full counter from its low 32 bits: the value with those bits nearest `next` (the
+/// highest accepted counter + 1), RFC 9000 appendix A.3. Exact for any counter within 2^31 of
+/// `next`, far beyond the [`REPLAY_WINDOW`] behind it; anything further fails its tag.
+fn rebuild_counter(next: u64, low: u32) -> u64 {
+    const WIN: u64 = 1 << 32;
+    const HALF: u64 = WIN / 2;
+    let candidate = (next & !(WIN - 1)) | u64::from(low);
+    if next >= HALF && candidate <= next - HALF {
+        candidate + WIN
+    } else if candidate > next + HALF && candidate >= WIN {
+        candidate - WIN
+    } else {
+        candidate
+    }
+}
+
 fn nonce(counter: u64) -> Nonce {
     let mut n = [0u8; 12];
     n[4..].copy_from_slice(&counter.to_le_bytes());
@@ -285,7 +306,7 @@ impl Session {
         out.extend_from_slice(&MAGIC);
         out.push(PROTO_VERSION);
         out.push(KIND_DATA);
-        out.extend_from_slice(&counter.to_le_bytes());
+        out.extend_from_slice(&(counter as u32).to_le_bytes()); // low bits only; nonce uses all 64
         out.extend_from_slice(&plain[5..]);
         let (aad, body) = out.split_at_mut(DATA_HEADER_LEN);
         let tag = self.tx.encrypt_in_place_detached(&nonce(counter), aad, body).map_err(|_| SecureError::TooLarge)?;
@@ -301,9 +322,9 @@ impl Session {
         if sealed.len() <= DATA_HEADER_LEN + TAG_LEN || sealed.len() > MAX_DATAGRAM_SIZE {
             return Err(SecureError::Malformed);
         }
-        let mut c = [0u8; 8];
+        let mut c = [0u8; COUNTER_LEN];
         c.copy_from_slice(&sealed[PREFIX_LEN..DATA_HEADER_LEN]);
-        let counter = u64::from_le_bytes(c);
+        let counter = rebuild_counter(self.window.next, u32::from_le_bytes(c));
         if counter >= MAX_MESSAGES_PER_KEY {
             return Err(SecureError::Malformed);
         }

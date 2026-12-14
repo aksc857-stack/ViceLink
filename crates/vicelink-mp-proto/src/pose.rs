@@ -7,7 +7,7 @@
 //! while also supporting the canonical 51-bone `POSE_PALETTE_V1` cross-model fallback via
 //! [`POSE_BONE_SET_PALETTE_V1`] and [`pose_flag::CROSS_MODEL_PALETTE`].
 //!
-//! # Wire Layout (`<= MAX_PACKET_SIZE = 1175` bytes, sealed `<= 1200`)
+//! # Wire Layout (`<= MAX_PACKET_SIZE = 1179` bytes, sealed `<= 1200`)
 //!
 //! | Offset | Size | Field |
 //! | --- | --- | --- |
@@ -22,11 +22,13 @@
 //! | `41` | `6 B` | `root.pelvis_delta_q16: [i16; 3]` (`0.5 mm` ticks, `±16.3835 m`) |
 //! | `47` | `6 B` | `root.root_quat_48: [u8; 6]` (48-bit smallest-three, `< 0.009°` max error) |
 //! | `53` | `var` | `part0` bones encoded automatically as compact `IndexList` (`0`) or `Bitmask` (`1`) |
+//! |  |  | then one block of 47-bit smallest-three rotations (the 48-bit form without its always-zero bit) |
 //! | `end` | `opt` | Optional clothing parts section (present iff wire `HAS_CLOTHING` bit is set) |
 
 use crate::math::quat_angle_deg;
 use crate::wire::{
-    Reader, Writer, dequantize_quat_48, quantize_quat_48, validate_and_normalize_quat,
+    Reader, Writer, dequantize_quat_48, quantize_quat_48, quat_block_len, read_quat_block,
+    validate_and_normalize_quat, write_quat_block,
 };
 use crate::{DecodeError, EncodeError, HEADER_SIZE, MAX_PACKET_SIZE};
 
@@ -44,10 +46,10 @@ pub const DEFAULT_BONE_DELTA_THRESHOLD_DEG: f32 = 0.5;
 /// matching GTA VI `1.0.2.1` `MAX_PART0_BONES = 1024`).
 pub const MAX_POSE_BONE_INDEX: u16 = 1024;
 
-/// Maximum number of 48-bit quantized `part0` bone rotations that can fit inside a single
-/// [`MAX_PACKET_SIZE`] (1175 B, sealed 1200 B) packet using bitmask encoding
-/// (`53 + 3 + 24 + 182 * 6 = 1172 B`).
-pub const MAX_BONES_PER_PACKET: usize = 182;
+/// Maximum number of quantized `part0` bone rotations in one [`MAX_PACKET_SIZE`] (1179 B,
+/// sealed 1200 B) packet using bitmask encoding and 47-bit packed rotations
+/// (`53 + 3 + 24 + ceil(186 * 47 / 8) = 1173 B`).
+pub const MAX_BONES_PER_PACKET: usize = 186;
 
 /// Maximum number of optional MetaPed clothing sub-skeleton parts carried in one datagram.
 pub const MAX_CLOTHING_PARTS: usize = 16;
@@ -66,9 +68,9 @@ pub const PELVIS_DELTA_SCALE: f32 = 2000.0;
 /// Maximum representable absolute pelvis delta on each axis in metres (`32767 / 2000 = 16.3835 m`).
 pub const MAX_PELVIS_DELTA_M: f32 = 32767.0 / PELVIS_DELTA_SCALE;
 
-/// Wire encoding tag for `part0` bone index lists (`u8` count + sorted `u16` indices + 48-bit quats).
+/// Wire encoding tag for `part0` bone index lists (`u8` count + sorted `u16` indices + 47-bit quat block).
 const BONE_ENC_INDEX_LIST: u8 = 0;
-/// Wire encoding tag for `part0` bone bitmasks (`base_byte` + `len_bytes` + LSB-first mask + 48-bit quats).
+/// Wire encoding tag for `part0` bone bitmasks (`base_byte` + `len_bytes` + LSB-first mask + 47-bit quat block).
 const BONE_ENC_BITMASK: u8 = 1;
 /// Maximum byte length of a bitmask covering `0..MAX_POSE_BONE_INDEX` (`1024 / 8 = 128`).
 const MAX_MASK_BYTES: usize = (MAX_POSE_BONE_INDEX as usize) / 8;
@@ -332,8 +334,8 @@ impl PlayerPoseMsg {
     /// `IndexList` vs `Bitmask` wire selector.
     pub fn part0_bones_wire_size(&self) -> usize {
         match choose_bone_encoding(&self.bones) {
-            BoneWireChoice::IndexList => 2 + self.bones.len() * 8,
-            BoneWireChoice::Bitmask { len_bytes, .. } => 3 + len_bytes + self.bones.len() * 6,
+            BoneWireChoice::IndexList => 2 + self.bones.len() * 2 + quat_block_len(self.bones.len()),
+            BoneWireChoice::Bitmask { len_bytes, .. } => 3 + len_bytes + quat_block_len(self.bones.len()),
         }
     }
 
@@ -533,11 +535,6 @@ impl PlayerPoseMsg {
                 for b in &self.bones {
                     w.u16(b.bone_idx);
                 }
-                for b in &self.bones {
-                    let q = validate_and_normalize_quat(b.quat)
-                        .ok_or(EncodeError::InvalidValue("bone quat not near unit length"))?;
-                    w.bytes(&quantize_quat_48(q));
-                }
             }
             BoneWireChoice::Bitmask { base_byte, len_bytes } => {
                 let mut mask = [0u8; MAX_MASK_BYTES];
@@ -550,13 +547,9 @@ impl PlayerPoseMsg {
                     .u8(base_byte as u8)
                     .u8(len_bytes as u8)
                     .bytes(&mask[..len_bytes]);
-                for b in &self.bones {
-                    let q = validate_and_normalize_quat(b.quat)
-                        .ok_or(EncodeError::InvalidValue("bone quat not near unit length"))?;
-                    w.bytes(&quantize_quat_48(q));
-                }
             }
         }
+        write_quat_block(w, self.bones.iter().map(|b| b.quat))?;
 
         if !self.clothing_parts.is_empty() {
             w.u8(self.clothing_parts.len() as u8);
@@ -595,13 +588,13 @@ impl PlayerPoseMsg {
 
         let root = RootPoseData::read(r)?;
         let bone_encoding = r.u8()?;
-        let bones = match bone_encoding {
+        let indices = match bone_encoding {
             BONE_ENC_INDEX_LIST => {
                 let count = usize::from(r.u8()?);
                 if count > MAX_BONES_PER_PACKET {
                     return Err(DecodeError::Malformed("PlayerPose bone count exceeds limit"));
                 }
-                if r.remaining() < count * 8 {
+                if r.remaining() < count * 2 + quat_block_len(count) {
                     return Err(DecodeError::Truncated);
                 }
                 let mut indices = Vec::with_capacity(count);
@@ -621,12 +614,7 @@ impl PlayerPoseMsg {
                     prev = Some(idx);
                     indices.push(idx);
                 }
-                let mut out = Vec::with_capacity(count);
-                for idx in indices {
-                    let q48 = r.take::<6>()?;
-                    out.push(BoneRotation { bone_idx: idx, quat: dequantize_quat_48(q48) });
-                }
-                out
+                indices
             }
             BONE_ENC_BITMASK => {
                 let base_byte = usize::from(r.u8()?);
@@ -639,30 +627,25 @@ impl PlayerPoseMsg {
                 if count > MAX_BONES_PER_PACKET {
                     return Err(DecodeError::Malformed("PlayerPose bitmask popcount exceeds limit"));
                 }
-                if r.remaining() < count * 6 {
+                if r.remaining() < quat_block_len(count) {
                     return Err(DecodeError::Truncated);
                 }
-                let mut out = Vec::with_capacity(count);
+                let mut indices = Vec::with_capacity(count);
                 for (offset, &byte) in mask.iter().enumerate() {
-                    if byte == 0 {
-                        continue;
-                    }
                     let base_idx = (base_byte + offset) * 8;
                     let mut bits = byte;
                     while bits != 0 {
-                        let bit = bits.trailing_zeros() as usize;
+                        indices.push((base_idx + bits.trailing_zeros() as usize) as u16);
                         bits &= bits - 1;
-                        let q48 = r.take::<6>()?;
-                        out.push(BoneRotation {
-                            bone_idx: (base_idx + bit) as u16,
-                            quat: dequantize_quat_48(q48),
-                        });
                     }
                 }
-                out
+                indices
             }
             _ => return Err(DecodeError::Malformed("unknown PlayerPose bone encoding")),
         };
+        let quats = read_quat_block(r, indices.len())?;
+        let bones: Vec<BoneRotation> =
+            indices.into_iter().zip(quats).map(|(bone_idx, quat)| BoneRotation { bone_idx, quat }).collect();
 
         let clothing_parts = if (wire_flags & pose_flag::HAS_CLOTHING) != 0 {
             let part_count = usize::from(r.u8()?);
@@ -747,8 +730,9 @@ fn choose_bone_encoding(bones: &[BoneRotation]) -> BoneWireChoice {
     let base_byte = min_idx / 8;
     let end_byte = max_idx / 8;
     let len_bytes = end_byte - base_byte + 1;
-    let index_list_bytes = 2 + n * 8;
-    let bitmask_bytes = 3 + len_bytes + n * 6;
+    // The rotation block is the same size either way; only the index part differs.
+    let index_list_bytes = 2 + n * 2;
+    let bitmask_bytes = 3 + len_bytes;
     if bitmask_bytes < index_list_bytes {
         BoneWireChoice::Bitmask { base_byte, len_bytes }
     } else {

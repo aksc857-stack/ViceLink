@@ -6,7 +6,7 @@
 //!
 //! # Wire Overview
 //!
-//! Every plain packet is little-endian, at most [`MAX_PACKET_SIZE`] (1175) bytes, and starts with
+//! Every plain packet is little-endian, at most [`MAX_PACKET_SIZE`] (1179) bytes, and starts with
 //! the fixed 18-byte [`Header`]. On the wire it travels sealed ([`secure`], protocol v5): at most
 //! [`MAX_DATAGRAM_SIZE`] (1200) bytes, the same MTU-safe size as before encryption.
 //!
@@ -104,7 +104,7 @@ pub const HEADER_SIZE: usize = 18;
 /// Largest datagram on the wire (MTU-safe), sealed or not.
 pub const MAX_DATAGRAM_SIZE: usize = 1200;
 /// Largest plain packet [`Packet::encode`] produces: it still fits [`MAX_DATAGRAM_SIZE`] once
-/// sealed (`1200 - 25 = 1175`). Every packer budgets from this, so nothing is cut on the wire.
+/// sealed (`1200 - 21 = 1179`). Every packer budgets from this, so nothing is cut on the wire.
 pub const MAX_PACKET_SIZE: usize = MAX_DATAGRAM_SIZE - secure::SEAL_OVERHEAD;
 
 /// Default player state update rate (Hz).
