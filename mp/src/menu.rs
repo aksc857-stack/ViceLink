@@ -14,7 +14,7 @@ mod tools;
 
 /// Release tag shown after the version in the HUD corner and About (change it with every release;
 /// `tools/make_release.py` checks it against the release name).
-pub const MP_PRERELEASE: &str = "";
+pub const MP_PRERELEASE: &str = "-pre";
 use vicelink_mp_ui::{
     ConfirmDialog, Hud, InputEvent, InputState, Menu, MenuAnchor, MenuItem, MenuItemKind,
     MenuPage, PillState, PressTimer, StatusPill, ServerEntry as UiServerEntry, TextInputField, UiAction, UiState,
@@ -344,7 +344,7 @@ impl MpMenuController {
         ctrl
     }
 
-    /// Returns the formatted version badge (`"Vice Link 0.19.1"`).
+    /// Returns the formatted version badge (`"Vice Link 0.20.0-pre"`).
     pub fn version_badge() -> String {
         format!("Vice Link {MP_VERSION}{MP_PRERELEASE}")
     }
@@ -3074,11 +3074,11 @@ mod tests {
         assert!(!ctrl.ui.is_visible());
         assert!(ctrl.ui.hud.is_empty());
 
-        // Open menu -> bottom-right shows "Vice Link 0.19.1", top-left stays empty.
+        // Open menu -> bottom-right shows "Vice Link 0.20.0-pre", top-left stays empty.
         ctrl.handle_event(InputEvent::ToggleOpen);
         assert!(ctrl.ui.menu.is_open());
         assert_eq!(ctrl.ui.hud.top_left, "");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.19.1");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.20.0-pre");
 
         // Navigate to Settings -> Preview HUD -> turn On.
         ctrl.handle_event(InputEvent::Right); // Host
@@ -3093,7 +3093,7 @@ mod tests {
         ctrl.handle_event(InputEvent::Select);
         assert!(ctrl.preview_hud);
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.19.1");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.20.0-pre");
 
         // Close menu -> Preview HUD stays visible with both corners.
         let fx = ctrl.handle_event(InputEvent::ToggleOpen);
@@ -3101,7 +3101,7 @@ mod tests {
         assert!(!ctrl.ui.menu.is_open());
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.19.1");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.20.0-pre");
 
         // Verify layout renders the em-dash and middle dot without falling back to '?'; with the
         // menu closed the only shapes are the status pill's shadow, fill and outline (0.15.0).
@@ -3216,7 +3216,7 @@ mod tests {
         // Live HUD is always shown while connected, even when menu is closed.
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "46 ms · 3/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.19.1");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.20.0-pre");
 
         // With presence notice active.
         ctrl.sync_session(&connected_snap, &host_snap, Some("Alex joined"));
@@ -3396,7 +3396,7 @@ mod tests {
                 .find(|i| i.id == id)
                 .and_then(MenuItem::right_text)
         };
-        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.19.1"));
+        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.20.0-pre"));
         // Technical rows (load path, hook owner, position) are not shown to players any more.
         for gone in ["about_load_path", "about_menu_detected", "about_hub_owner", "about_player_pos"] {
             assert!(val(gone).is_none(), "{gone} still on the About page");
