@@ -1105,8 +1105,7 @@ impl Server {
             c.last_rx = now;
             c.packets_rx += 1;
             c.reliable.process_header(&header, now_ms);
-            // An invisible staff member's voice would give away where they are.
-            if (c.caps & caps::VOICE) == 0 || c.tools.invisible {
+            if (c.caps & caps::VOICE) == 0 {
                 return Vec::new();
             }
             (c.id, c.pos())
@@ -3101,9 +3100,6 @@ mod tests {
         let Payload::Voice(ref v) = got[0].payload else { panic!() };
         assert_eq!((v.player_id, v.frame_seq), (srv.clients[0].id, 7));
         assert!(v.gain > 100 && v.gain < 255);
-        // An invisible staff member is not heard either.
-        srv.clients[0].tools.invisible = true;
-        assert!(srv.on_datagram(addr(1), &frame, t0).is_empty(), "an invisible talker is not relayed");
     }
 
     #[test]
