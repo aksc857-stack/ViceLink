@@ -743,7 +743,7 @@ pub struct MissionLockModule {
     /// Co-op: story state last logged (mission flags, cutscene, character switch) and when read.
     coop_state: Option<(Instant, String)>,
     /// Co-op: (on mission, cutscene, mission hash) last sent to the server.
-    coop_sent: Option<(bool, bool, u32)>,
+    coop_sent: Option<(bool, bool, u32, u32)>,
 }
 
 /// How often a co-op session reads the story state (mission flags, cutscene, switch).
@@ -795,9 +795,14 @@ impl MissionLockModule {
         // ANIMSCENE::_IS_CUTSCENE_PLAYING() and STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS(), no arguments.
         let cutscene = flag("native.is_cutscene_playing", 0x04BF_56C0);
         let switching = flag("native.is_player_switch_in_progress", 0x0445_FE00);
+        // PLAYER::_GET_PARTNER_PLAYER_CHARACTER_HASH() (0x045009E0, no arguments): the other story
+        // character this save can switch to now, 0 = none (chapter 1: only Jason). It reads the
+        // field `_SET_PARTNER_PLAYER_CHARACTER_HASH` writes (+0x138 of [0xA94B7A8]).
+        let partner = vicelink_game::natives::call(gt, ctx.title_base, ctx.rvas.get("native.get_partner_player_character_hash").unwrap_or(0x0450_09E0), &[])
+            .map(vicelink_game::natives::ret_u32);
         let state = format!(
-            "on mission {} (g_bOnMission {:?}, flow {:?}, active mission {:#010x}), cutscene {:?}, character switch {:?}, activity bits {:?}, player activity {:?}",
-            r.new_signal, r.on_mission_flag, r.mission_flow_flag, r.active_mission_hash, cutscene, switching, r.activity_bits, r.player_activity_flags
+            "on mission {} (g_bOnMission {:?}, flow {:?}, active mission {:#010x}), cutscene {:?}, character switch {:?}, partner {:?}, activity bits {:?}, player activity {:?}",
+            r.new_signal, r.on_mission_flag, r.mission_flow_flag, r.active_mission_hash, cutscene, switching, partner.map(|p| format!("{p:#x}")), r.activity_bits, r.player_activity_flags
         );
         let changed = self.coop_state.as_ref().is_none_or(|(_, last)| *last != state);
         if let Some(log) = self.logger.as_ref().or(ctx.logger) {
@@ -808,10 +813,10 @@ impl MissionLockModule {
             }
         }
         self.coop_state = Some((ctx.now, state));
-        let story = (r.new_signal, cutscene == Some(true), if r.new_signal { r.active_mission_hash } else { 0 });
+        let story = (r.new_signal, cutscene == Some(true), if r.new_signal { r.active_mission_hash } else { 0 }, partner.unwrap_or(0));
         if self.coop_sent != Some(story) {
             crate::coop::set_on_mission(story.0);
-            let cmd = format!("/coopstory {} {} {:x}", u8::from(story.0), u8::from(story.1), story.2);
+            let cmd = format!("/coopstory {} {} {:x} {:x}", u8::from(story.0), u8::from(story.1), story.2, story.3);
             let sent = ctx.outbound.send_reliable_event(vicelink_mp_proto::EventPayload::Chat { text: cmd.clone() });
             if let Some(log) = self.logger.as_ref().or(ctx.logger) {
                 log.important(format!("[coop] told the server: {cmd}{}", if sent { "" } else { " (not sent: not connected)" }));

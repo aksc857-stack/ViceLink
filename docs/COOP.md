@@ -11,6 +11,7 @@
 Play the GTA VI story together on one server:
 
 - **One player is Jason, one is Lucia.** The first player on each character keeps it.
+- **Early in the story (chapter 1) there is only Jason.** Then one player is Jason and the others help with their own characters.
 - **Up to 4 more friends** join with characters of their own (6 players at most).
 - The story world stays as in the story: police, random events, trains and traffic.
 
@@ -19,7 +20,20 @@ Play the GTA VI story together on one server:
 1. **Everyone** installs the same Vice Link version (0.17.0).
 2. The host ticks **Co-op** on the **Host** page (dedicated server: `coop = true` in `server.ini`).
 3. The others join from the **Server Browser**. A Co-op server shows **Co-op** next to its name.
-4. The two story players: **Profile → Play My Story Character**. One takes Jason, the other Lucia.
+4. The story players: **Profile → Play My Story Character**. One takes Jason, the other Lucia. If your story has only Jason (chapter 1), only one player can be Jason.
+
+---
+
+## When the story has only Jason (chapter 1)
+
+At the start of the story there is no Lucia yet: the game lets you play **only Jason**. Co-op still works:
+
+1. **One player is Jason.** They choose **Profile → Play My Story Character** and play the missions.
+2. **Everyone else helps with their own character.** Save a character in **Profile** first. If you join as Jason too, the server tells you who already plays Jason and the mod puts you in your own character at once. Nobody is kicked.
+3. **Stay close to Jason.** You see the mission's enemies and fight next to them.
+4. **During a story cutscene you wait.** When it ends, you are brought next to Jason.
+
+Later in the story, when Lucia is unlocked, a second player can be Lucia: if you join as a second Jason, switch to Lucia with the character wheel within 60 seconds (or you help with your own character).
 
 ---
 
@@ -28,7 +42,7 @@ Play the GTA VI story together on one server:
 | Feature | What happens | State |
 |---|---|---|
 | Co-op in the server list | **Co-op** next to the server's name; 6 players at most | ✅ Live |
-| Jason and Lucia, one player each | A second player on the same character is warned, then removed after 2 minutes | 🧪 Played in tests |
+| Jason and Lucia, one player each | A second Jason or Lucia is told who plays it. If their story can switch to the free one, they have 60 s to switch with the character wheel; otherwise (chapter 1, or both taken) they are put in their own Profile character at once and help | 🧪 New in 0.17.1 |
 | Story world kept | Police, random events, trains, traffic; no empty world, no mission lock | 🧪 Played in tests |
 | Shared missions | The player on a mission owns the area; its people (enemies included) are shown to the players near it | 🧪 Played in tests |
 | Cutscenes start together | The first player to reach a cutscene waits on its first frame until the other story player reaches it, then it plays for both (60 s at most) | ✅ Seen working in game |
@@ -48,7 +62,7 @@ Play the GTA VI story together on one server:
 
 1. **Everyone on the same version.** An older version joins without Co-op.
 2. **A copy of your story save.** Co-op lets the game save the story as it goes.
-3. **Exactly one Jason and one Lucia.** Others pick their own characters in **Profile**.
+3. **Exactly one Jason and one Lucia** (only Jason in chapter 1). Others play their own characters: save one in **Profile** first, so the mod can put you in it.
 4. **Start missions together.** Both story players stay close and start the same mission. The player on the mission owns the area, so its people are shared within about 250 m.
 5. **Do the same thing at the same place.** Cutscenes, mission buttons and choices wait for the other story player, for 60 s at most. If you don't get there in time, the game goes on without you.
 6. **Short sessions first** (15–30 minutes, one mission), then send the logs.

@@ -338,7 +338,14 @@ impl Server {
             return Vec::new();
         };
         let story = (m == "1", c == "1", h);
+        // 0.17.1: the partner character the save can switch to (absent from older mods).
+        let partner = w.next().and_then(|p| u32::from_str_radix(p, 16).ok());
         let Some(idx) = self.clients.iter().position(|c| c.id == sender) else { return Vec::new() };
+        if partner.is_some() && self.clients[idx].coop_partner != partner {
+            self.clients[idx].coop_partner = partner;
+            let name = self.clients[idx].name.clone();
+            self.cfg.logger.info(format!("[coop] {name}'s story can switch to: {}", match partner { Some(0) => "nobody (one story character only)".to_string(), Some(p) => format!("{p:#x}"), None => String::new() }));
+        }
         if !self.cfg.coop || self.clients[idx].coop_story == story {
             return Vec::new();
         }

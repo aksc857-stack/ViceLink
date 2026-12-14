@@ -216,6 +216,16 @@ pub fn play_story() -> std::io::Result<()> {
     store(p)
 }
 
+/// Co-op: back to the player's own character (the chosen one, else the newest saved one), when
+/// their story character is taken. `false`: they have none yet.
+pub fn play_own() -> bool {
+    let p = current();
+    match p.character.clone().or_else(|| p.saved.first().cloned()).filter(|c| c.is_valid() && !is_story_lead(c.model)) {
+        Some(c) => choose(c).is_ok(),
+        None => false,
+    }
+}
+
 /// Wears `c` for a moment (picker "Try"); not saved.
 pub fn preview(c: &Character) {
     if c.is_valid() {

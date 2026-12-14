@@ -533,6 +533,15 @@ impl SessionDriver {
                             };
                             crate::toasts::push(crate::toasts::ToastKind::Info, line, now);
                         }
+                        Sev::CoopHelper { text } => {
+                            let switched = crate::profile::play_own();
+                            if let Some(l) = self.logger.as_ref() {
+                                l.important(format!("[coop] the server says: {text} Own character: {}", if switched { "put on" } else { "none saved, asked to pick one" }));
+                            }
+                            crate::chat::push_line("Server", &text, now);
+                            let line = if switched { "You play your own character: help the story player".to_string() } else { "Pick your own character in Profile to help the story player".to_string() };
+                            crate::toasts::push(crate::toasts::ToastKind::Info, line, now);
+                        }
                         Sev::UpdateNotice { secs, reason } => {
                             if let Some(l) = self.logger.as_ref() {
                                 if secs == 0 {

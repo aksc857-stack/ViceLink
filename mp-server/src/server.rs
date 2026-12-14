@@ -95,6 +95,11 @@ pub struct Client {
     pub story_taken_since: Option<Instant>,
     /// Co-op: what this player's game last said: (on a story mission, in a cutscene, mission hash).
     pub coop_story: (bool, bool, u32),
+    /// Co-op: the other story character this player's save can switch to now (the game's
+    /// partner character hash; `Some(0)` = only one, e.g. chapter 1 has only Jason).
+    pub coop_partner: Option<u32>,
+    /// Co-op: told to play their own character because their story character is taken.
+    pub coop_helper_sent: bool,
     /// Co-op: the last cutscene (its number in the mission) this player reached, the last one
     /// the server let play for them, and whether they voted to skip the current one.
     pub coop_scene: u32,
@@ -166,6 +171,8 @@ pub struct Server {
 
 /// Time a player may stay a story character (Jason/Lucia) while `require_character` is on.
 pub const STORY_CHARACTER_GRACE: Duration = Duration::from_secs(120);
+/// Co-op: time to switch to the free story character before playing one's own character.
+const COOP_SWITCH_WAIT: Duration = Duration::from_secs(60);
 const STORY_MODELS: [u64; 2] = [0x6B13_B6B4_3F95_9856, 0xFBF1_DAE4_1545_B75D];
 
 /// A vehicle may change driver only after its owner sent no state for this long. Kept below the
@@ -626,6 +633,8 @@ impl Server {
             story_claim: None,
             story_taken_since: None,
             coop_story: (false, false, 0),
+            coop_partner: None,
+            coop_helper_sent: false,
             coop_scene: 0,
             coop_released: 0,
             coop_skip: false,
@@ -943,6 +952,7 @@ impl Server {
                 self.cfg.logger.info(format!("[coop] {} let go of story character {old:#x}", self.clients[idx].name));
             }
             self.clients[idx].story_taken_since = None;
+            self.clients[idx].coop_helper_sent = false;
             return Vec::new();
         }
         if self.clients[idx].story_claim == Some(model) {
@@ -966,15 +976,42 @@ impl Server {
             }
             Some(holder) => {
                 self.clients[idx].story_claim = None;
-                if self.clients[idx].story_taken_since.is_some() {
-                    return Vec::new();
-                }
-                self.clients[idx].story_taken_since = Some(now);
+                let other = if model == STORY_MODELS[0] { STORY_MODELS[1] } else { STORY_MODELS[0] };
+                let other_who = if other == STORY_MODELS[0] { "Lucia" } else { "Jason" };
+                let other_free = !self.clients.iter().any(|c| c.story_claim == Some(other));
+                // The save can switch to the other one now (chapter 1 has only Jason: no).
+                let can_switch = other_free && self.clients[idx].coop_partner.is_some_and(|p| p != 0);
                 let name = self.clients[idx].name.clone();
-                self.cfg.logger.info(format!("[coop] {name} is {who} too, but {holder} plays {who}: told to pick another character"));
-                self.tell(id, &format!("{holder} plays {who} on this co-op server. Pick another character (Profile) within 2 minutes."), now)
+                let Some(since) = self.clients[idx].story_taken_since else {
+                    self.clients[idx].story_taken_since = Some(now);
+                    if can_switch {
+                        self.cfg.logger.info(format!("[coop] {name} is {who} too, but {holder} plays {who}: told to switch to {other_who}"));
+                        let line = format!("{holder} plays {who}. Switch to {other_who} with the character wheel, or in 60 s you play your own character and help.");
+                        return self.tell(id, &line, now);
+                    }
+                    let why = if other_free {
+                        format!("{holder} plays {who}, and your story has only {who} for now")
+                    } else {
+                        format!("{holder} plays {who} and {other_who} is taken too")
+                    };
+                    return self.coop_make_helper(idx, &why, now);
+                };
+                if !self.clients[idx].coop_helper_sent && now.saturating_duration_since(since) >= COOP_SWITCH_WAIT {
+                    return self.coop_make_helper(idx, &format!("{holder} plays {who}"), now);
+                }
+                Vec::new()
             }
         }
+    }
+
+    /// Co-op: this player's story character is taken: they play their own character and help
+    /// (they wait in cutscenes and are brought to the story players after them).
+    fn coop_make_helper(&mut self, idx: usize, why: &str, now: Instant) -> Vec<Datagram> {
+        let (id, name) = (self.clients[idx].id, self.clients[idx].name.clone());
+        self.clients[idx].coop_helper_sent = true;
+        self.cfg.logger.info(format!("[coop] {name} plays their own character and helps: {why}"));
+        let text = format!("{why}: you play your own character and help them.");
+        self.send_event(id, 0, crate::session_events::encode_coop_helper(&text), now)
     }
 
     /// Relays one voice frame to every `VOICE` peer within `voice_range_m`, with the volume set
@@ -2200,6 +2237,8 @@ mod tests {
         assert_eq!(srv.clients[0].story_claim, Some(jason));
         assert_eq!(srv.clients[1].story_claim, Some(lucia));
         assert!(srv.clients[2].story_claim.is_none() && srv.clients[2].story_taken_since.is_some());
+        // No partner reported (or chapter 1, only Jason): a helper with their own character at once.
+        assert!(srv.clients[2].coop_helper_sent);
         // Story characters stay past the old 2-minute rule; only the second Jason goes.
         let late = t0 + STORY_CHARACTER_GRACE + Duration::from_secs(1);
         for n in 1..=3 {
@@ -2223,6 +2262,41 @@ mod tests {
         let _ = plain.on_datagram(addr(1), &hello_bytes(1, "A"), t0);
         let _ = plain.on_datagram(addr(1), &state(1, jason), t0);
         assert!(plain.clients[0].story_claim.is_none() && plain.clients[0].caps & caps::COOP == 0);
+    }
+
+    #[test]
+    fn coop_second_jason_switches_to_a_free_lucia_or_helps() {
+        let state = |seq: u16, model: u64| {
+            Packet::new(seq, 0, 0, 20, Payload::PlayerState(PlayerStateMsg {
+                player_id: 0,
+                state: PlayerState { model_hash: model, ..PlayerState::default() },
+            }))
+            .encode()
+            .unwrap()
+        };
+        let jason = STORY_MODELS[1];
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config { coop: true, ..Config::default() }, t0);
+        for n in 1..=3 {
+            let _ = srv.on_datagram(addr(n), &hello_bytes(u32::from(n), &format!("P{n}")), t0);
+        }
+        let _ = srv.on_datagram(addr(1), &state(1, jason), t0);
+        // P2's save has Lucia (chapter 3): told to switch, not a helper yet.
+        let _ = srv.run_command(srv.clients[1].id, "/coopstory 0 0 0 a1b2c3d4", t0);
+        assert_eq!(srv.clients[1].coop_partner, Some(0xa1b2_c3d4));
+        let _ = srv.on_datagram(addr(2), &state(1, jason), t0);
+        assert!(srv.clients[1].story_taken_since.is_some() && !srv.clients[1].coop_helper_sent);
+        let _ = srv.on_datagram(addr(2), &state(2, jason), t0 + COOP_SWITCH_WAIT);
+        assert!(srv.clients[1].coop_helper_sent, "did not switch in time: helps with their own character");
+        // P3's save has only Jason (chapter 1): a helper at once.
+        let _ = srv.run_command(srv.clients[2].id, "/coopstory 0 0 0 0", t0);
+        assert_eq!(srv.clients[2].coop_partner, Some(0));
+        let _ = srv.on_datagram(addr(3), &state(1, jason), t0);
+        assert!(srv.clients[2].coop_helper_sent);
+        // Their own character: claim and flags clear.
+        let _ = srv.on_datagram(addr(3), &state(2, 0x1234), t0 + Duration::from_secs(5));
+        assert!(srv.clients[2].story_taken_since.is_none() && !srv.clients[2].coop_helper_sent);
+        assert_eq!(srv.clients.len(), 3, "nobody kicked");
     }
 
     #[test]

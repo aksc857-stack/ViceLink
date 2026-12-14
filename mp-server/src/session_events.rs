@@ -58,6 +58,8 @@ pub enum SessionEvent {
     CoopSkip { scene: u32 },
     /// Co-op: the players on the mission chose this lock-on option (a control hash): press it.
     CoopChoice { control: u32 },
+    /// Co-op (0.17.1): your story character is taken; play your own character and help.
+    CoopHelper { text: String },
     /// Where players come back after a death (position, heading in degrees).
     SpawnPoints(Vec<([f32; 3], f32)>),
     /// Teleport granted: go next to player `to`, who was at `pos` (0.5.0).
@@ -157,6 +159,10 @@ pub fn encode_coop_release(scene: u32) -> EventPayload {
 
 pub fn encode_coop_choice(control: u32) -> EventPayload {
     EventPayload::Chat { text: format!("{PREFIX}CH:{control:x}") }
+}
+
+pub fn encode_coop_helper(text: &str) -> EventPayload {
+    text_event(format!("{PREFIX}HL:"), text)
 }
 
 pub fn encode_coop_skip(scene: u32) -> EventPayload {
@@ -540,6 +546,7 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
         "CR" => Some(SessionEvent::CoopRelease { scene: body.parse().ok()? }),
         "CK" => Some(SessionEvent::CoopSkip { scene: body.parse().ok()? }),
         "CH" => Some(SessionEvent::CoopChoice { control: u32::from_str_radix(body, 16).ok()? }),
+        "HL" => Some(SessionEvent::CoopHelper { text: unescape_field(body)? }),
         "CS" => {
             let mut f = body.split(':');
             let player = f.next()?.parse().ok()?;
@@ -630,6 +637,7 @@ mod tests {
         assert_eq!(d(encode_take_weapon(0)), Some(SessionEvent::TakeWeapon { weapon: 0 }));
         assert_eq!(d(encode_drop_gone(9, 0)), Some(SessionEvent::DropGone { id: 9, taker: 0 }));
         assert_eq!(d(encode_coop_release(3)), Some(SessionEvent::CoopRelease { scene: 3 }));
+        assert_eq!(d(encode_coop_helper("A plays Jason: help")), Some(SessionEvent::CoopHelper { text: "A plays Jason: help".into() }));
         assert_eq!(d(encode_coop_skip(2)), Some(SessionEvent::CoopSkip { scene: 2 }));
         assert_eq!(d(encode_coop_choice(0x26a1_8f47)), Some(SessionEvent::CoopChoice { control: 0x26a1_8f47 }));
         assert_eq!(

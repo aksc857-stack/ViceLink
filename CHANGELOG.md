@@ -4,6 +4,20 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.17.1 (Vice Link, test build) — 2026-12-14
+
+### Co-op (Experimental): early chapters with only Jason
+- **Fixed:** in chapter 1 the story has only Jason, so a second player was told "X plays Jason, pick another character" and removed after 2 minutes. Now one player is Jason and the others **help with their own characters**: the mod puts them in their Profile character at once, without a kick.
+- A second Jason or Lucia whose story can already switch characters gets 60 seconds to switch to the free one with the character wheel; otherwise they help with their own character.
+- Helpers wait during story cutscenes and are brought next to Jason afterwards, as before.
+- Save a character in **Profile** before you join as a helper, so the mod can put you in it.
+- The Co-op log now writes which other story character your save can switch to.
+
+### Under the hood
+- Everyone in a session needs 0.17.1.
+
+---
+
 ## 0.17.0 (Vice Link, test build) — 2026-12-14
 
 ### New: Co-op story mode (Experimental)
