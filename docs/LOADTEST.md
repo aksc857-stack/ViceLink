@@ -65,6 +65,23 @@ One desktop PC: a current 8-core desktop CPU (16 threads), 32 GB, Windows 11, lo
 - Before the sender threads, the single server thread did all sending itself: 200 bots saturated it (100 % busy), pings grew to about 22 s, and the server read only 2.4k of the 25k packets per second the bots sent. 50 bots used 74 % of it, of which 69 % was sending.
 - Most of the traffic is poses (about 870 bytes each, up to 30 per second to every player within 25 m). That is what grows with crowds.
 
+## Results on the project VPS (0.20.0, Linux)
+
+2 vCPU, 3.8 GB, Debian 12, Docker. To measure the server alone, it was pinned to **one core** (`--cpuset-cpus=0`) and the bots ran on the other core over loopback (`taskset -c 1`), so a home line is not in the way. 45 s per run, encrypted sessions (0.20.0).
+
+| Test | Server busy (1 core) | Out | Ping (RTT) | Verdict |
+| --- | --- | --- | --- | --- |
+| 50 players in **one crowd** (all within 25 m) | 97 % (saturated) | 23.5 MB/s, 188 Mbit/s | p50 6.4 s | Too much for one core |
+| 50 players in 5 groups of 10 | 67 % | 14.6 MB/s, 117 Mbit/s | p50 0.3 ms, p99 5 ms | Smooth |
+| 100 players in 10 groups of 10 | 97 % (saturated) | 18 MB/s | p50 8 s | Too much for one core |
+
+- Most of the work is **sending** (50-65 % of the game thread): every pose goes to every player near it, sealed one by one. Crowds cost the square of their size.
+- One core holds about **50 players spread over the map**; the second core helps the sender threads, so the whole VPS should hold more, but that is **not measured** (bots and server would share cores).
+- At 50 spread players the server sends ~117 Mbit/s: the VPS network port may be the next limit (not measured).
+- The public server on the same VPS (3 players during the runs) saw no timeouts.
+
+**For this VPS:** keep `max_players` at 32-48 until a run with bots on another machine shows more.
+
 ## To do before promising 200 players
 
 - Run on the target VPS (Linux), with real players or bots on other machines.
