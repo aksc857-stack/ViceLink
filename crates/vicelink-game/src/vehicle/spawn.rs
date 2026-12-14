@@ -56,6 +56,9 @@ pub const ASYNC_VEH_TIMEOUT: Duration = Duration::from_secs(10);
 pub const CHEAT_STREAM_MAX_TICKS: u16 = 240;
 /// Maximum frames to wait for `cheat_vehicle_handle` to materialize after calling `spawn_cheat_vehicle`.
 pub const CHEAT_DROP_MAX_TICKS: u16 = 120;
+/// Player cars waiting for the one cheat-fallback slot; more fail with [`CHEAT_QUEUE_FULL`].
+pub const CHEAT_QUEUE_MAX: usize = 16;
+const CHEAT_QUEUE_FULL: &str = "cheat fallback queue full";
 
 /// Pool kind value for vehicles in entity IDs (bits `17..=21`).
 const ENTITY_ID_KIND_VEH: u32 = 2;
@@ -951,6 +954,10 @@ pub enum DestroyVerdict {
     AlreadyRemoving,
     /// Skipped because the local player is currently seated in this vehicle.
     LocalPlayerInside,
+    /// 0.20.0: refused because someone is still seated in it (`destroy_entity` does not handle
+    /// occupants; a seated ped left without its car is what crashed a host). The caller takes
+    /// its own copies out first and retries later; a ped it does not own keeps the car.
+    Occupied,
     /// Missing `destroy_entity` RVA.
     Unavailable,
 }
@@ -960,7 +967,7 @@ pub enum DestroyVerdict {
 /// `veh_delete_record` (`0x04DB6340`, `+0x6A0` removing mask `0xA` and `+0x6A4`
 /// queued bit 0).
 pub fn destroy_vehicle_checked(
-    _gt: &GameThread,
+    gt: &GameThread,
     base: u64,
     rvas: &RvaTable,
     veh_slab: Option<&PoolSlab>,
@@ -988,6 +995,9 @@ pub fn destroy_vehicle_checked(
             return DestroyVerdict::Gone;
         }
     }
+    if crate::vehicle::read::read_vehicle_seats(gt, base, rvas, veh_slab, None, veh).occupied_count() > 0 {
+        return DestroyVerdict::Occupied;
+    }
     let fn_rec = resolve_rva(rvas, "veh_delete_record", RVA_VEH_DELETE_RECORD);
     if fn_rec != 0 {
         // SAFETY: verified leaf lookup `veh_delete_record(u32 entity_id) -> record*`.
@@ -1010,6 +1020,7 @@ pub fn destroy_vehicle_checked(
     // SAFETY: verified `destroy_entity(CEntity*, 0)` deferred deletion on game thread.
     let destroy: extern "system" fn(u64, u8) =
         unsafe { core::mem::transmute((base + fn_destroy) as usize) };
+    crate::destroy_log::record(crate::destroy_log::Kind::Vehicle, veh, id, "vehicle copy release", 0);
     destroy(veh, 0);
     DestroyVerdict::Removed
 }
@@ -1543,8 +1554,11 @@ impl VehicleSpawner {
         out: &mut Vec<SpawnCompletion>,
     ) {
         if self.cheat_fallback.is_some() {
-            if self.cheat_queue.len() < 16 {
+            // 0.20.0: a full queue used to drop the job silently (the copy stayed "spawning").
+            if self.cheat_queue.len() < CHEAT_QUEUE_MAX {
                 self.cheat_queue.push((tag, model, pos, rot, purpose));
+            } else {
+                out.push(SpawnCompletion::Failed { tag, model, purpose, reason: CHEAT_QUEUE_FULL });
             }
             return;
         }
@@ -1615,6 +1629,15 @@ impl VehicleSpawner {
             return CheatStartOutcome::Pending;
         }
 
+        // 0.20.0: the shared per-frame model request budget is spent: wait at the front of the
+        // queue for a later frame (not a failure).
+        if !crate::streaming::take_request_budget() {
+            if self.cheat_queue.len() >= CHEAT_QUEUE_MAX {
+                return CheatStartOutcome::Failed(CHEAT_QUEUE_FULL);
+            }
+            self.cheat_queue.insert(0, (tag, model, pos, rot, purpose));
+            return CheatStartOutcome::Pending;
+        }
         // 0.20.0: the game's `request_model_by_id` stops the game (error 0x21) when it refuses;
         // this one returns None and the copy is tried again later.
         let Some(mut token) = crate::streaming::request_model(base, rvas, model_id) else {
@@ -1760,9 +1783,10 @@ pub fn spawn_vehicle_copy(
         }
         SpawnDecision::FallbackToCheat { .. } => {
             if spawner.cheat_fallback.is_some() {
-                if spawner.cheat_queue.len() < 16 {
-                    spawner.cheat_queue.push((tag, model, pos, rot, purpose));
+                if spawner.cheat_queue.len() >= CHEAT_QUEUE_MAX {
+                    return SpawnResult::Failed { reason: CHEAT_QUEUE_FULL, diagnostics, record_cooldown: false };
                 }
+                spawner.cheat_queue.push((tag, model, pos, rot, purpose));
                 return SpawnResult::PendingCheatFallback { diagnostics };
             }
             match spawner.start_cheat_fallback(

@@ -234,7 +234,17 @@ struct CopyWeapon {
     tried_at: Option<Instant>,
     failed_logged: u32,
     verified_at: Option<Instant>,
+    /// Equip attempts for `tries_for` not yet confirmed by a read-back (0.20.0 bound).
+    tries: u8,
+    tries_for: u32,
+    /// Set when `tries` reached the cap; taken once for the log line.
+    gave_up_note: bool,
 }
+
+/// 0.20.0: a weapon the game will not give the copy, or that never shows up in its hand, is
+/// tried this many times, then left until the player picks another weapon or a new copy is made
+/// (before: every 250 ms / 3 s forever).
+pub const WEAPON_MAX_TRIES: u8 = 8;
 
 /// Retry delay for a weapon the game refused to give.
 pub const WEAPON_RETRY: Duration = Duration::from_millis(250);
@@ -377,6 +387,10 @@ impl CombatState {
     pub fn weapon_verified(&mut self, player_id: u16, actual: u32) -> Option<u32> {
         let w = self.copy_weapons.entry(player_id).or_default();
         if w.held == actual {
+            // Read back as equipped: the count for this weapon starts over.
+            if w.tries_for == actual {
+                w.tries = 0;
+            }
             return None;
         }
         let stale = w.held;
@@ -390,11 +404,25 @@ impl CombatState {
         if w.entity != entity {
             *w = CopyWeapon { entity, ..CopyWeapon::default() };
         }
-        if w.held == want || w.tried_at.is_some_and(|t| now.saturating_duration_since(t) < WEAPON_RETRY) {
+        if w.tries_for != want {
+            w.tries_for = want;
+            w.tries = 0;
+        }
+        if w.held == want || w.tries >= WEAPON_MAX_TRIES || w.tried_at.is_some_and(|t| now.saturating_duration_since(t) < WEAPON_RETRY) {
             return false;
         }
         w.tried_at = Some(now);
+        w.tries += 1;
+        if w.tries >= WEAPON_MAX_TRIES {
+            w.gave_up_note = true;
+        }
         true
+    }
+
+    /// `Some(weapon)` once, when the copy of `player_id` was just given up on for that weapon.
+    pub fn take_weapon_give_up(&mut self, player_id: u16) -> Option<u32> {
+        let w = self.copy_weapons.get_mut(&player_id)?;
+        std::mem::take(&mut w.gave_up_note).then_some(w.tries_for)
     }
 
     /// Records a weapon attempt. Returns `true` when a failure for `want` should be logged
@@ -654,6 +682,23 @@ mod tests {
         assert!(!c.weapon_due(2, 0xA, 0x55, t0 + WEAPON_RETRY * 3), "already held");
         assert!(c.weapon_due(2, 0xB, 0x55, t0 + WEAPON_RETRY * 3), "new copy starts unarmed");
         assert!(!c.weapon_due(2, 0xB, 0, t0 + WEAPON_RETRY * 5), "unarmed new copy needs nothing");
+    }
+
+    #[test]
+    fn a_weapon_that_never_takes_is_given_up_until_the_want_changes() {
+        let mut c = CombatState::default();
+        let t0 = Instant::now();
+        let mut t = t0;
+        for _ in 0..WEAPON_MAX_TRIES {
+            assert!(c.weapon_due(3, 0xA, 0x77, t));
+            c.weapon_result(3, 0x77, false);
+            t += WEAPON_RETRY;
+        }
+        assert!(!c.weapon_due(3, 0xA, 0x77, t + WEAPON_VERIFY), "capped");
+        assert_eq!(c.take_weapon_give_up(3), Some(0x77));
+        assert_eq!(c.take_weapon_give_up(3), None, "said once");
+        assert!(c.weapon_due(3, 0xA, 0x88, t), "a new weapon is tried again");
+        assert!(c.weapon_due(3, 0xB, 0x77, t), "a new copy is tried again");
     }
 
     fn name(id: u16) -> String {

@@ -19,9 +19,11 @@
 //!   buffers with p50/p95/p99 percentile statistics ([`budget::TimingRing`],
 //!   [`budget::SectionTimers`]).
 
+pub mod attempts;
 pub mod blips;
 pub mod budget;
 pub mod camera;
+pub mod destroy_log;
 pub mod entity;
 pub mod env;
 pub mod mem;

@@ -93,7 +93,8 @@ impl CoopSceneModule {
             self.choice_down.clear();
             self.log(ctx, format!("[coop] lock-on {} (target {:#x})", if locked { "on someone: options are voted" } else { "ended" }, target[0]));
         }
-        if !locked || coop::choosing() {
+        // 0.20.0: without the pause tick nothing would end the vote's pause: no vote then.
+        if !locked || coop::choosing() || !coop::pause_tick_ready() {
             return;
         }
         let mut down = Vec::new();
@@ -177,7 +178,9 @@ impl SyncModule for CoopSceneModule {
             self.scene += 1;
             let n = self.scene;
             let _ = ctx.outbound.send_reliable_event(vicelink_mp_proto::EventPayload::Chat { text: format!("/coopscene {n}") });
-            if coop::others_on_mission() && coop::holding() == 0 {
+            if !coop::pause_tick_ready() {
+                self.log(ctx, format!("[coop] step {n} ({kind}) started: not held (the pause hook is not registered, nothing could end a hold)"));
+            } else if coop::others_on_mission() && coop::holding() == 0 {
                 crate::toasts::push(crate::toasts::ToastKind::Info, "Waiting for the other players to reach this point of the mission...", ctx.now);
                 coop::start_hold(n);
                 let paused = call(ctx, "native.set_game_paused", SET_GAME_PAUSED, &[Arg::Bool(true)]).is_some();

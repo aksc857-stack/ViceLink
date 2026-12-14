@@ -204,6 +204,8 @@ pub enum SpawnError {
     ModelLoading(u64),
     /// Async model request book is full; retry after reaping.
     ModelQueueFull(u64),
+    /// The model kept failing and was given up on ([`ModelPoll::GaveUp`]): stop trying.
+    ModelGaveUp(u64, &'static str),
     /// `create_ped_direct` returned null/invalid entity pointer.
     CreateFailed { model_id: u32 },
 }
@@ -1248,6 +1250,10 @@ impl ModelStreamingOps for GameModelOps<'_> {
         crate::streaming::request_model_at(self.base, self.stream, fw_model_id).unwrap_or(0)
     }
 
+    fn may_request(&mut self) -> bool {
+        crate::streaming::take_request_budget()
+    }
+
     fn release_request(&mut self, token: &mut u32) {
         if (*token & 0x3FFF) != 0 && self.base != 0 && self.fn_release != 0 {
             // SAFETY: verified `release_model_request(*mut u32)` on main thread.
@@ -1339,7 +1345,11 @@ pub fn spawn_player_copy(
             }
         }
         ModelPoll::QueueFull => return Err(SpawnError::ModelQueueFull(model_hash)),
-        ModelPoll::InvalidModel => {
+        // 0.20.0: a model given up on takes the fallback like an invalid one, else cancels.
+        ModelPoll::GaveUp(reason) if opts.fallback_model_hash == 0 || opts.fallback_model_hash == model_hash => {
+            return Err(SpawnError::ModelGaveUp(model_hash, reason));
+        }
+        ModelPoll::InvalidModel | ModelPoll::GaveUp(_) => {
             if opts.fallback_model_hash != 0 {
                 match models.poll_or_request(opts.fallback_model_hash, now_ms, &mut ops) {
                     ModelPoll::Ready(fb_mid) => (opts.fallback_model_hash, fb_mid),
@@ -1350,6 +1360,7 @@ pub fn spawn_player_copy(
                         return Err(SpawnError::ModelQueueFull(opts.fallback_model_hash));
                     }
                     ModelPoll::InvalidModel => return Err(SpawnError::ModelInvalid(model_hash)),
+                    ModelPoll::GaveUp(reason) => return Err(SpawnError::ModelGaveUp(opts.fallback_model_hash, reason)),
                 }
             } else {
                 return Err(SpawnError::ModelInvalid(model_hash));
@@ -1860,6 +1871,7 @@ pub fn despawn_player_copy(
     if ctx.base != 0 && fn_destroy != 0 {
         let destroy: extern "system" fn(u64, u8) =
             unsafe { core::mem::transmute((ctx.base + fn_destroy) as usize) };
+        crate::destroy_log::record(crate::destroy_log::Kind::Ped, ped, ent_id, "ped copy despawn", 0);
         destroy(ped, 0);
     }
 
@@ -4477,6 +4489,7 @@ mod tests {
         live_tokens: HashSet<u32>,
         release_calls: u64,
         refuse: bool,
+        no_budget: bool,
     }
 
     impl MockStreaming {
@@ -4488,6 +4501,7 @@ mod tests {
                 live_tokens: HashSet::new(),
                 release_calls: 0,
                 refuse: false,
+                no_budget: false,
             }
         }
     }
@@ -4525,6 +4539,78 @@ mod tests {
                 *token = 0;
             }
         }
+
+        fn may_request(&mut self) -> bool {
+            !self.no_budget
+        }
+    }
+
+    #[test]
+    fn a_model_refused_for_long_is_given_up_then_one_round_after_the_cooldown() {
+        use crate::ped::model_req::{MODEL_GIVE_UP_AFTER_MS, MODEL_GIVE_UP_COOLDOWN_MS};
+        let mut ops = MockStreaming::new();
+        ops.hash_to_mid.insert(0x1001, 1);
+        let mut book = ModelRequestBook::new(4, 5_000.0);
+        ops.refuse = true;
+        let mut t = 0.0;
+        while t < MODEL_GIVE_UP_AFTER_MS {
+            assert_eq!(book.poll_or_request(0x1001, t, &mut ops), ModelPoll::QueueFull, "t={t}");
+            t += 16.0;
+        }
+        let ModelPoll::GaveUp(reason) = book.poll_or_request(0x1001, t, &mut ops) else { panic!("must give up") };
+        assert!(reason.contains("refusing"));
+        assert_eq!(book.stats().total_gave_up, 1);
+        // During the cooldown the game is not asked at all.
+        ops.refuse = false;
+        assert!(matches!(book.poll_or_request(0x1001, t + 1_000.0, &mut ops), ModelPoll::GaveUp(_)));
+        assert!(ops.live_tokens.is_empty());
+        // After it: one fresh round.
+        assert!(matches!(
+            book.poll_or_request(0x1001, t + MODEL_GIVE_UP_COOLDOWN_MS, &mut ops),
+            ModelPoll::Loading { newly_requested: true, .. }
+        ));
+        assert_eq!(book.release_all(&mut ops), 1);
+    }
+
+    #[test]
+    fn a_model_that_never_streams_is_given_up_and_its_tokens_are_released() {
+        let mut ops = MockStreaming::new();
+        ops.hash_to_mid.insert(0x2002, 2);
+        let mut book = ModelRequestBook::new(4, 5_000.0);
+        let mut gave_up = None;
+        let mut t = 0.0;
+        while t < 60_000.0 {
+            if let ModelPoll::GaveUp(r) = book.poll_or_request(0x2002, t, &mut ops) {
+                gave_up = Some((t, r));
+                break;
+            }
+            t += 100.0;
+        }
+        let (at, reason) = gave_up.expect("a model that never loads must be given up");
+        assert!(at <= 25_000.0, "given up at {at}");
+        assert!(reason.contains("streaming"));
+        book.reap(at + 5_000.0, &mut ops);
+        assert!(ops.live_tokens.is_empty(), "no token kept");
+    }
+
+    #[test]
+    fn ready_clears_failures_and_a_spent_budget_is_not_a_failure() {
+        let mut ops = MockStreaming::new();
+        ops.hash_to_mid.insert(0x3003, 3);
+        let mut book = ModelRequestBook::new(4, 5_000.0);
+        ops.no_budget = true;
+        for i in 0..2_000 {
+            assert_eq!(book.poll_or_request(0x3003, f64::from(i) * 16.0, &mut ops), ModelPoll::QueueFull);
+        }
+        assert_eq!(book.failures(0x3003), 0, "budget deferral never counts");
+        assert_eq!(book.stats().total_requested, 0);
+        ops.no_budget = false;
+        ops.refuse = true;
+        let _ = book.poll_or_request(0x3003, 40_000.0, &mut ops);
+        assert_eq!(book.failures(0x3003), 1);
+        ops.loaded.insert(3);
+        assert_eq!(book.poll_or_request(0x3003, 40_016.0, &mut ops), ModelPoll::Ready(3));
+        assert_eq!(book.failures(0x3003), 0);
     }
 
     #[test]

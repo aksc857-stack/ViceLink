@@ -94,6 +94,11 @@ impl RuntimeHandles {
     }
 }
 
+/// The main log, when it can be had without waiting (for rare lines from deep code).
+pub fn try_logger() -> Option<LogHandle> {
+    handles().try_lock().ok().and_then(|g| g.logger.clone())
+}
+
 fn handles() -> &'static Mutex<RuntimeHandles> {
     RUNTIME.get_or_init(|| Mutex::new(RuntimeHandles::empty()))
 }
@@ -223,6 +228,9 @@ fn init_main() {
         g.logger = Some(logger.clone());
     }
     crate::logger::install_panic_hook(logger.clone());
+    if crate::crash_log::install(&paths.log_path) {
+        logger.info("[crash-log] on (writes only for an unhandled exception, or a recent fault at exit marked as maybe handled)".to_string());
+    }
     logger.important(format!(
         "Vice Link {MP_VERSION} (proto v{PROTO_VERSION}) starting"
     ));
@@ -482,6 +490,7 @@ fn run_base_scan_and_hook(
                         }
                         None => None,
                     };
+                    crate::coop::set_pause_tick_ready(pause.is_some());
                     if let Ok(mut g) = handles().lock() {
                         g.pause_token = pause;
                         g.tick_ctx = Some(ctx);
@@ -1244,6 +1253,8 @@ fn shutdown_inner(join_threads: bool) {
         g.pose_debug = None;
         crate::pose::shutdown_shared_pose_hooks();
         vicelink_game::traffic_gate::uninstall();
+        crate::coop::set_pause_tick_ready(false);
+        crate::crash_log::uninstall();
         g.pause_token = None;
         g.tick_token = None;
         g.present_token = None;

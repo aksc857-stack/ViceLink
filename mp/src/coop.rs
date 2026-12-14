@@ -94,6 +94,18 @@ pub const HOLD_MAX_MS: u64 = 60_000;
 const SKIP_PRESS_FRAMES: u32 = 12;
 
 static IN_SCENE: AtomicBool = AtomicBool::new(false);
+/// The PauseSafeTick hook is registered: only it ends a hold (unpause, [`HOLD_MAX_MS`]), so no
+/// hold may pause the game without it (0.20.0: the game stayed paused for good).
+static PAUSE_TICK_READY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_pause_tick_ready(on: bool) {
+    PAUSE_TICK_READY.store(on, Ordering::Release);
+}
+
+/// Whether a hold can pause the game (something will unpause it).
+pub fn pause_tick_ready() -> bool {
+    PAUSE_TICK_READY.load(Ordering::Acquire)
+}
 static MAIN_TICK_MS: AtomicU64 = AtomicU64::new(0);
 static PAUSED_SENT_MS: AtomicU64 = AtomicU64::new(0);
 static HOLD_SCENE: AtomicU32 = AtomicU32::new(0);

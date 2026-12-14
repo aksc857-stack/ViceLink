@@ -706,7 +706,7 @@ pub struct AmbientClearer {
     /// Light World also removes people on foot whose model is in this set (the `a_*` ambient
     /// models), unless they use a scenario or have a role area: see [`is_street_walker`].
     street_walker_models: Option<std::collections::HashSet<u64>>,
-    /// Peds last seen sitting in a train, and when (see [`TRAIN_CREW_MEMORY`]).
+    /// Peds last seen sitting in a train or another kept car, and when (see [`TRAIN_CREW_MEMORY`]).
     train_crew: std::collections::HashMap<u64, std::time::Instant>,
 }
 
@@ -1149,10 +1149,10 @@ impl AmbientClearer {
                 }
 
                 if has_protected_occupant {
-                    if train {
-                        for &occ in &self.occupant_scratch {
-                            self.train_crew.insert(occ, now);
-                        }
+                    // 0.20.0: every kept car's people are remembered across steps (before: only a
+                    // train's; the others were protected only in the step that scanned the car).
+                    for &occ in &self.occupant_scratch {
+                        self.train_crew.insert(occ, now);
                     }
                     // Protect everyone inside this vehicle from the ped pass too.
                     if let Some(ped_slab) = self.ped_slab {
@@ -1281,7 +1281,11 @@ impl AmbientClearer {
                     continue;
                 }
                 // Followers keep their own cars, so their drivers and passengers stay too.
-                if self.config.peds_only && ped_in_any_vehicle(gt, base, rvas, cand.entity) != Some(false) {
+                // 0.20.0: and nobody seated in a car is removed here in any mode: cars and their
+                // people go together in the vehicle pass above (a seated ped deleted under a live
+                // car is what a game script then reads in teardown and crashes on).
+                let seated = ped_in_any_vehicle(gt, base, rvas, cand.entity);
+                if seated == Some(true) || (self.config.peds_only && seated.is_none()) {
                     continue;
                 }
                 if self.config.traffic_only
@@ -1440,6 +1444,8 @@ fn try_destroy_vehicle_checked(
         }
     }
     // SAFETY: verified deferred destruction `destroy_entity(CEntity*, 0)` on main thread.
+    let id = veh_slab.read_field_in_entity::<u32>(veh as usize, rvas.ped_entity_id as usize).unwrap_or(0);
+    crate::destroy_log::record(crate::destroy_log::Kind::Vehicle, veh, id, "ambient clear", 0);
     let destroy: extern "system" fn(u64, u8) = unsafe { core::mem::transmute(fn_destroy_addr) };
     destroy(veh, 0);
     true
@@ -1484,6 +1490,8 @@ fn try_destroy_ped_checked(
         }
     }
     // SAFETY: verified deferred destruction `destroy_entity(CEntity*, 0)` on main thread.
+    let id = (ped as usize).checked_add(rvas.ped_entity_id as usize).and_then(veh_read::<u32>).unwrap_or(0);
+    crate::destroy_log::record(crate::destroy_log::Kind::Ped, ped, id, "ambient clear", 0);
     let destroy: extern "system" fn(u64, u8) = unsafe { core::mem::transmute(fn_destroy_addr) };
     destroy(ped, 0);
     true
@@ -1729,7 +1737,7 @@ mod tests {
         ped_pool.set_dead(6);
         let ambient_driver =
             ped_pool.set_entity(7, 8, [130.0, 200.0, 10.0], ped_entity_id(7, 8), 5);
-        let _friend_in_ambient_car =
+        let friend_in_ambient_car =
             ped_pool.set_entity(8, 9, [135.0, 200.0, 10.0], ped_entity_id(8, 9), 5);
 
         // Vehicles:
@@ -1790,6 +1798,9 @@ mod tests {
         assert_eq!(report.vehicles_removed, 1);
         assert_eq!(report.peds_removed, 2);
         assert_eq!(destroyed, vec![ambient_driver, ambient_veh_with_npc, ambient_ped_near]);
+        // 0.20.0: a kept car's people stay protected in later steps too, not only this one.
+        assert!(clearer.train_crew.contains_key(&friend_in_ambient_car));
+        assert!(clearer.train_crew.contains_key(&remote_copy_ped));
 
         // Never destroy any protected, dead, tool, or out-of-range entity.
         for must_keep in [

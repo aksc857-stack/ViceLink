@@ -552,10 +552,15 @@ impl NpcModule {
             match c.entity {
                 Some(e) => {
                     if !self.backend.drive(g, e, &target, ctx.dt_secs) {
-                        self.warn(format!("copy #{id} ({e:#x}) is gone from the game: spawned again"));
+                        // 0.20.0: a copy the game keeps removing counts toward the same give-up
+                        // as failed spawns (before: remade every SPAWN_GAP forever).
+                        let fails = c.fails + 1;
                         if let Some(c) = self.copies.get_mut(&id) {
                             c.entity = None;
+                            c.fails = fails;
                         }
+                        let tail = if fails >= MAX_SPAWN_FAILS { "gave up on it after 3 losses" } else { "spawned again" };
+                        self.warn(format!("copy #{id} ({e:#x}) is gone from the game: {tail}"));
                         continue;
                     }
                     let dead = target.state.has_flag(pflag::DEAD);
@@ -1175,7 +1180,9 @@ impl NpcBackend for LiveNpcBackend {
                     h.active_seat = Some(st.seat);
                 }
             }
-        } else if h.active_vehicle_ptr != 0 && !st.in_vehicle() {
+        } else if h.active_vehicle_ptr != 0 {
+            // On foot now, or (0.20.0) its car copy went away: out of the car this tick, never
+            // left seated in a car the vehicle module deletes.
             crate::sync::players::seat::detach_ped_from_vehicle(gt, &ctx, entity);
             h.active_vehicle_ptr = 0;
             h.active_seat = None;
@@ -1461,6 +1468,31 @@ pub(crate) mod tests {
 
     fn adm(net_id: u32) -> InboundMsg {
         InboundMsg::EntityAdmitted(EntityAdmitted { local_token: 0, net_id, owner_id: 1, kind: EntityKind::Npc, model: 0x55, generation: 0 })
+    }
+
+    #[test]
+    fn a_copy_the_game_keeps_removing_is_given_up_not_remade_forever() {
+        crate::sync::world::clear();
+        let w = Arc::new(Mutex::new(FakeWorld::default()));
+        let mut m = NpcModule::with_backend(Box::new(FakeBackend(w.clone())), None);
+        let q = Arc::new(NetQueues::new());
+        start(&mut m, 2, true);
+        m.on_message(&zone(1, 0));
+        m.on_message(&adm(10));
+        m.on_message(&InboundMsg::ReliableEvent(ReliableEvent {
+            event_seq: 0,
+            sender_id: 1,
+            payload: EventPayload::NpcLooks { net_id: 10, looks: PedLooksState { version: 1, outfit_hash: 0x0F17, items: Vec::new() } },
+        }));
+        let t0 = Instant::now();
+        for step in 0..20u32 {
+            m.on_message(&state_msg(&[10], npc(0)));
+            tick(&mut m, &q, t0 + SPAWN_GAP * step);
+            // The game removes every copy right away.
+            let spawned: Vec<u64> = w.lock().unwrap().spawned.iter().map(|s| s.0).collect();
+            w.lock().unwrap().despawned.extend(spawned);
+        }
+        assert_eq!(w.lock().unwrap().spawned.len(), MAX_SPAWN_FAILS as usize, "made 3 times, then given up");
     }
 
     #[test]

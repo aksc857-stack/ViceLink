@@ -260,11 +260,22 @@ pub struct SkyCameraModule {
     travel_top: Option<Instant>,
     /// A travel set the streaming focus: cleared when the sky is down.
     focus_set: bool,
+    /// First frame Start found no player (0.20.0: Pending ends after [`PENDING_MAX`]).
+    pending_since: Option<Instant>,
+}
+
+/// 0.20.0: the sky waits this long for the player to exist, then is cancelled (before: forever,
+/// and the wind-down after Leave never ended).
+const PENDING_MAX: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether a sky that found no player yet should give up now.
+fn pending_expired(since: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(since) >= PENDING_MAX
 }
 
 impl SkyCameraModule {
     pub fn new(logger: Option<LogHandle>) -> Self {
-        Self { logger, phase: Phase::Idle, last_state: i32::MIN, leaving: false, sweep: true, coop: false, travel: None, travel_top: None, focus_set: false }
+        Self { logger, phase: Phase::Idle, last_state: i32::MIN, leaving: false, sweep: true, coop: false, travel: None, travel_top: None, focus_set: false, pending_since: None }
     }
 
     fn log(&self, ctx: &TickCtx<'_>, msg: String) {
@@ -393,9 +404,20 @@ impl SkyCameraModule {
         match cmd {
             Cmd::Start => {
                 let Some((pos, heading)) = Self::player_place(ctx, gt) else {
+                    let since = *self.pending_since.get_or_insert(ctx.now);
+                    if pending_expired(since, ctx.now) {
+                        self.pending_since = None;
+                        self.phase = Phase::Idle;
+                        self.log(ctx, format!("[sky] gave up on the sky after {} s: the player could not be read", PENDING_MAX.as_secs()));
+                        if self.travel.take().is_some() {
+                            crate::toasts::push(crate::toasts::ToastKind::Warn, "The trip was cancelled: the player could not be read", ctx.now);
+                        }
+                        return false;
+                    }
                     self.phase = Phase::Pending;
                     return false;
                 };
+                self.pending_since = None;
                 SKY_SWEEP_REMOVED.store(0, Ordering::Release);
                 let mut params = SwitchParams::here(pos, heading);
                 if let Some(t) = &self.travel {
@@ -553,6 +575,13 @@ impl SyncModule for SkyCameraModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sky_without_a_player_is_cancelled_after_the_bound() {
+        let t0 = Instant::now();
+        assert!(!pending_expired(t0, t0 + PENDING_MAX / 2));
+        assert!(pending_expired(t0, t0 + PENDING_MAX));
+    }
 
     #[test]
     fn block_layout_matches_the_exe() {

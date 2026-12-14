@@ -77,8 +77,58 @@ pub fn request_model_at(base: u64, r: StreamRvas, model_id: u32) -> Option<u32> 
     (valid_fn(&token) != 0).then_some(token)
 }
 
+/// New model requests allowed in one [`REQUEST_WINDOW`] across every spawner (players, NPCs,
+/// character, mirror, vehicle cheat fallback): a burst of copies never asks the game for many
+/// models in one frame (0.20.0; the two co-op crashes came from such bursts).
+pub const MAX_REQUESTS_PER_WINDOW: u32 = 4;
+/// About one frame at 60 fps (at lower rates every frame gets its own window).
+pub const REQUEST_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// The shared per-frame request budget (pure; [`take_request_budget`] keeps the global one).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RequestBudget {
+    window_start: Option<std::time::Instant>,
+    used: u32,
+}
+
+impl RequestBudget {
+    /// `true` (and counted) when one more request fits the current window.
+    pub fn take(&mut self, now: std::time::Instant) -> bool {
+        if self.window_start.is_none_or(|t| now.saturating_duration_since(t) >= REQUEST_WINDOW) {
+            self.window_start = Some(now);
+            self.used = 0;
+        }
+        if self.used >= MAX_REQUESTS_PER_WINDOW {
+            return false;
+        }
+        self.used += 1;
+        true
+    }
+}
+
+static BUDGET: std::sync::Mutex<RequestBudget> =
+    std::sync::Mutex::new(RequestBudget { window_start: None, used: 0 });
+
+/// Takes one slot of the shared request budget. `false`: ask again on a later frame (this is not
+/// a refusal by the game and must not count towards giving up).
+pub fn take_request_budget() -> bool {
+    BUDGET.lock().unwrap_or_else(|e| e.into_inner()).take(std::time::Instant::now())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn request_budget_caps_a_burst_and_refills_next_window() {
+        let t0 = std::time::Instant::now();
+        let mut b = super::RequestBudget::default();
+        for _ in 0..super::MAX_REQUESTS_PER_WINDOW {
+            assert!(b.take(t0));
+        }
+        assert!(!b.take(t0), "a burst in one frame is cut");
+        assert!(!b.take(t0 + super::REQUEST_WINDOW / 2));
+        assert!(b.take(t0 + super::REQUEST_WINDOW), "the next frame may ask again");
+    }
+
     #[test]
     fn invalid_ids_and_missing_base_never_call_the_game() {
         let rvas = crate::rva::RvaTable::default();

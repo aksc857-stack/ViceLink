@@ -12,6 +12,9 @@ use std::cell::{Cell, UnsafeCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+/// Longest the game thread waits for a skin worker to leave a copy slot (0.20.0).
+const UNREGISTER_WAIT_MAX: std::time::Duration = std::time::Duration::from_millis(250);
+
 use vicelink_game::mem::{USER_MIN_ADDR, veh_read};
 use vicelink_game::ped::pose::{
     BoneTransform, LocalPoseFrame, MAX_SKELETON_BONES, PALETTE_LEN, QUAT_IDENTITY, Quat,
@@ -803,6 +806,7 @@ impl PoseHookEngine {
             self.active_copy_count.fetch_sub(1, Ordering::AcqRel);
         }
         let mut spins = 0u32;
+        let started = std::time::Instant::now();
         while slot.in_flight.load(Ordering::Acquire) != 0
             || slot.skel_spin.load(Ordering::Acquire)
         {
@@ -811,6 +815,18 @@ impl PoseHookEngine {
                 std::hint::spin_loop();
             } else {
                 std::thread::yield_now();
+                // 0.20.0: a skin worker that never finishes must not hang the game thread (the
+                // game's watchdog would close it): stop waiting, say so.
+                if started.elapsed() >= UNREGISTER_WAIT_MAX {
+                    if let Some(log) = crate::runtime::try_logger() {
+                        log.warn(format!(
+                            "[pose] gave up waiting for copy slot {slot_idx} after {} ms: a skinning call never finished (in_flight={}); going on",
+                            UNREGISTER_WAIT_MAX.as_millis(),
+                            slot.in_flight.load(Ordering::Acquire)
+                        ));
+                    }
+                    return;
+                }
             }
         }
     }
