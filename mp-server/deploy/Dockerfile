@@ -17,8 +17,6 @@ COPY Cargo.lock Cargo.lock
 COPY crates/vicelink-mp-proto crates/vicelink-mp-proto
 COPY mp/src/weapons_table.rs mp/src/weapons_table.rs
 COPY mp-server mp-server
-# The weapon names table is shared with the mod (weapon_names.rs includes it by path).
-COPY mp/src/weapons_table.rs mp/src/weapons_table.rs
 RUN printf '[workspace]\nmembers = ["mp-server", "crates/vicelink-mp-proto"]\nresolver = "3"\n' > Cargo.toml
 RUN cargo build --release -p vicelink-mp-server --bin vicelink-server \
     && strip target/release/vicelink-server
