@@ -109,7 +109,7 @@ The chat key (`]`) opens the console on its text box, as before. Press **Up** to
 
 The first page has three big cards: **Online** (Server Browser, Join by Link, Host a Free Roam Game, Host Rules), **Co-op Story** (Story Character, Server Browser, Join by Link, Host a Co-op Game) and **Me** (Character, Friends, Account), then Settings and About. Inside a game the first page shows that game's cards instead: Tools (where the server allows them), Players, Me, Switch to Co-op or Switch to Online, Settings and Leave. The Console and the Scoreboard are at the top of the Players page.
 
-The Server Browser is one list of every server, with Refresh, Sort and Filters on top. The right side shows everything about the server you are on, or "What's new" while you are on the top row.
+The Server Browser is one list of every server, with Search, Refresh, Sort, Filters and Quick Join on top, and a row of chips under them: All / Favourites / Recent / On my network (each with a count) and Has space / My version / No password / Under 80 ms. The right side shows everything about the server you are on, or "What's new" while you are on the top row.
 
 - [ ] Online, Co-op Story and Me open, and Esc goes back. After the list loaded once, the Online card says how many servers there are.
 - [ ] Co-op Story → Host a Co-op Game opens the Host page with Co-op on; Online → Host a Free Roam Game with it off.
@@ -120,7 +120,14 @@ The Server Browser is one list of every server, with Refresh, Sort and Filters o
 - [ ] Right on a server copies its link or address; paste it in Join by Link: same server.
 - [ ] Enter on a server joins it. A server with a password asks for it on a small page first: the field shows `*`; a wrong password says so; the right one gets you in.
 - [ ] An account server: after Join, the Server Account page opens.
-- [ ] Sort: Left/Right on Sort changes the order (Best ping, Worst ping, Most players, Fewest players). Filters: search, Hide Full, Hide Empty, Joinable Only, a tag. Back from Filters keeps the list (no reload).
+- [ ] Sort: Left/Right on Sort changes the order (Best ping, Worst ping, Most players, Fewest players). Filters: search, Hide Empty, Joinable Only, a tag. Back from Filters keeps the list (no reload).
+- [ ] The status line says "N servers up · M players online · updated ... ago". Leave the browser open for a minute: it reloads by itself about every 30 seconds and the list does not jump or empty.
+- [ ] The chips: each one narrows the list, several together combine; the counts on All / Favourites / Recent / On my network match what you see. Click a chip with the mouse too.
+- [ ] Search finds a server by its name, a tag, or the name of a player on it.
+- [ ] Left on a server (or a click on its star) stars it; Favourites shows it. Restart the game: the star is still there. Join a server, come back: it is first under Recent (at most 8). Look in `mp.ini`: only addresses, never a password.
+- [ ] Quick Join: a box says which server and why ("45 ms, 6 of 16, same version"); Join joins, Cancel stays. With every server full or locked it says none fits.
+- [ ] On a server, the tiles show ping (after two refreshes "38-52 ms seen"), players with "peak N today", up for, PvP On/Off, world and connection, and the names of the players in the session. On an older server PvP and the names show "—" or are left out; nothing else breaks.
+- [ ] Two PCs on the same network (or the same VPN): one hosts, the other opens the browser. The host's game appears under On my network with a LAN mark within a second, even when it is not public.
 - [ ] "What's new" shows on the right while you are on Refresh, Sort or Filters. Without internet it says "Could not load the news" and shows what came with this version. If a post has a picture, it appears a moment after the text.
 
 ## 7. A good report

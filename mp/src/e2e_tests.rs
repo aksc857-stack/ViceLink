@@ -401,13 +401,16 @@ fn browser_ping_answers_over_udp_and_through_the_tunnel_bridge() {
         ..ServerConfig::default()
     })
     .expect("start server");
-    let udp = probe(&format!("127.0.0.1:{}", server.port()));
+    // The status query goes through the encrypted server's plain path, by UDP and the tunnel bridge.
+    let (udp, info) = probe(&format!("127.0.0.1:{}", server.port()));
     assert!(matches!(udp, Ping::Ms(ms) if ms < 1500), "{udp:?}");
-    let ws = probe(&format!("ws://127.0.0.1:{}", server.ws_port().expect("WS bridge")));
+    assert!(info.and_then(|i| i.status).is_some_and(|s| s.player_names.is_empty()), "status from a 0.20.0 server");
+    let (ws, info) = probe(&format!("ws://127.0.0.1:{}", server.ws_port().expect("WS bridge")));
     assert!(matches!(ws, Ping::Ms(ms) if ms < 1500), "{ws:?}");
+    assert!(info.and_then(|i| i.status).is_some(), "status through the tunnel bridge");
     server.stop().expect("stop server");
     // Nobody there any more: one bounded try, a reason, no hang.
-    let gone = probe(&format!("127.0.0.1:{}", server_port_closed()));
+    let (gone, _) = probe(&format!("127.0.0.1:{}", server_port_closed()));
     assert!(matches!(gone, Ping::NotAvailable(_)), "{gone:?}");
 }
 

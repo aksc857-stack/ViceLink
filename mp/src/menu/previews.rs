@@ -45,6 +45,7 @@ fn servers() -> Vec<ListedServer> {
             s.listing.tags = tags(&["freeroam", "chill", "racing"]);
             s.listing.uptime_s = Some(2 * 86_400 + 5 * 3600);
             s.listing.website = text("https://sunset-drive.example.org");
+            s.listing.peak_today = Some(21);
         }),
         server(3, "Ocean Beach Racing", "Remy", 6, 8, MP_VERSION, "203.0.113.5:27460", |s| {
             s.entry.region = Some("US-East".into());
@@ -96,7 +97,12 @@ fn picture() -> Vec<u8> {
 static WITH_FRIEND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn controller() -> MpMenuController {
-    let mut cfg = MpConfig { player_name: "Tide".into(), ..Default::default() };
+    let mut cfg = MpConfig {
+        player_name: "Tide".into(),
+        favourite_servers: vec!["https://sunset-drive.trycloudflare.com".into()],
+        recent_servers: vec!["https://sunset-drive.trycloudflare.com".into(), "203.0.113.5:27460".into()],
+        ..Default::default()
+    };
     if WITH_FRIEND.load(std::sync::atomic::Ordering::Relaxed) {
         cfg.friends = vec![crate::friends::Friend { name: "Kai".into(), tag: 1234, id: None }];
     }
@@ -111,10 +117,35 @@ fn with_list(c: &mut MpMenuController) {
     c.begin_browser_refresh(&mut fx);
     c.apply_browser_result(Ok(servers()));
     let (round, _) = c.take_ping_targets().expect("pings");
-    for (name, ms) in [("Night Market Roleplay", 140), ("Sunset Drive Free Roam", 38), ("Ocean Beach Racing", 92), ("Kai's Story", 54), ("Palm Grove Cruise", 230)] {
+    let names = ["Nova", "Lumi", "Remy", "Kai", "Ivo", "Teo", "Ava", "Bo", "Cy", "Dee", "Eli", "Fay"];
+    for (name, ms, pvp, n) in [("Night Market Roleplay", 140, false, 16), ("Sunset Drive Free Roam", 38, false, 12), ("Ocean Beach Racing", 92, true, 6), ("Kai's Story", 54, false, 3), ("Palm Grove Cruise", 230, false, 0)] {
         let row = c.browser_rows().iter().position(|r| r.name == name).expect("row");
-        c.apply_ping(round, row, Ping::Ms(ms));
+        let r = &c.browser_rows()[row];
+        // The server's own answer: what the status query brings (names, PvP, uptime).
+        let answer = vicelink_mp_proto::InfoResponse {
+            server_name: r.name.clone(),
+            players: u8::try_from(r.players).unwrap_or(u8::MAX),
+            max_players: u8::try_from(r.max_players).unwrap_or(u8::MAX),
+            mp_version: r.mp_version.clone(),
+            status: Some(vicelink_mp_proto::ServerStatus {
+                password: r.password,
+                pvp,
+                coop: r.coop,
+                shared_people: true,
+                uptime_s: r.uptime_s.unwrap_or(0) as u32,
+                player_names: names.iter().cycle().take(n).map(|n| (*n).to_owned()).collect(),
+            }),
+            ..Default::default()
+        };
+        c.apply_ping(round, row, (Ping::Ms(ms), Some(answer)));
     }
+    // A second ping for Sunset Drive: the range seen.
+    let (round, _) = { c.apply_browser_result(Ok(servers())); c.take_ping_targets().expect("pings") };
+    let row = c.browser_rows().iter().position(|r| r.name == "Sunset Drive Free Roam").expect("row");
+    c.apply_ping(round, row, (Ping::Ms(52), None));
+    // A server on the local network.
+    let lan = vicelink_mp_proto::InfoResponse { server_name: "Garage PC".into(), players: 1, max_players: 4, mp_version: MP_VERSION.into(), ..Default::default() };
+    c.apply_lan(Ok(vec![("192.168.1.20:27460".parse().expect("addr"), Ping::Ms(1), lan)]));
     let feed = crate::news::parse(
         200,
         br#"{"version_latest":"0.20.0","items":[
@@ -244,6 +275,28 @@ fn screens() -> Vec<(&'static str, MpMenuController)> {
         c.handle_event(InputEvent::Char(ch));
     }
     v.push(("v16-console-terminal", c));
+
+    // 0.20.0 browser v3: quick chips, favourites, Quick Join.
+    let mut c = controller();
+    with_list(&mut c);
+    for id in ["bq_space", "bq_ping"] {
+        c.apply_action(UiAction::ToggleChanged { id: id.into(), value: true }, &mut fx);
+    }
+    select_server(&mut c, "Sunset Drive Free Roam");
+    v.push(("v17-browser-quick-chips", c));
+    let mut c = controller();
+    with_list(&mut c);
+    c.apply_action(UiAction::ChoiceChanged { id: "browser_view".into(), index: 1, value: String::new() }, &mut fx);
+    v.push(("v18-browser-favourites", c));
+    let mut c = controller();
+    with_list(&mut c);
+    select(&mut c, "browser_quick");
+    c.handle_event(InputEvent::Select);
+    v.push(("v19-browser-quick-join", c));
+    let mut c = controller();
+    with_list(&mut c);
+    select_server(&mut c, "Garage PC");
+    v.push(("v20-browser-lan-selected", c));
     v
 }
 

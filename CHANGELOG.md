@@ -9,6 +9,7 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 A test version: please play it and send your logs (`/sendlogs`) before the official release. Everyone in a session needs 0.20.0 (the connection is now encrypted; older versions are told to update).
 
 - **New menus:** Online, Co-op Story and Me on the first page, each game's own cards inside it, and a two-pane Server Browser (one list sorted from the toolbar, everything about a server on the right, Enter joins, Right copies) with a "What's new" panel.
+- **Server Browser, more:** quick chips (Has space, My version, No password, Under 80 ms), search by server, player or tag, Favourites (Left or the star) and Recent, a status line with servers up and players online that refreshes every 30 s, Quick Join (picks the nearest joinable server and says why), tiles for ping (lowest to highest seen), players (peak today), uptime, PvP, world and connection plus who is playing, and "On my network" for LAN and VPN servers. Servers answer the browser with their own status (rate-limited, never a bigger reply than the query); older servers simply show the list's data.
 
 ### Crash fixes
 - **A refused car or person model no longer closes the game.** The game's own model request stops the game for good when its queue is full; Vice Link now asks the same way without that stop, and tries again later. *Thanks to csorby.*

@@ -111,7 +111,7 @@ English: [TESTING.md](TESTING.md)
 
 الصفحة الأولى فيها ثلاث بطاقات كبيرة: **Online** (Server Browser، Join by Link، Host a Free Roam Game، Host Rules)، و**Co-op Story** (Story Character، Server Browser، Join by Link، Host a Co-op Game)، و**Me** (Character، Friends، Account)، ثم Settings وAbout. داخل اللعبة تعرض الصفحة الأولى بطاقات تلك اللعبة بدلاً منها: Tools (إذا سمح بها السيرفر)، Players، Me، Switch to Co-op أو Switch to Online، Settings، Leave. الـ Console والـ Scoreboard في أعلى صفحة Players.
 
-Server Browser قائمة واحدة فيها كل السيرفرات، وفوقها Refresh وSort وFilters. الجهة اليمنى تعرض كل شيء عن السيرفر الذي أنت عليه، أو "What's new" وأنت على السطر العلوي.
+Server Browser قائمة واحدة فيها كل السيرفرات، وفوقها Search وRefresh وSort وFilters وQuick Join، وتحتها صف أزرار صغيرة: All / Favourites / Recent / On my network (مع العدد لكل منها) وHas space / My version / No password / Under 80 ms. الجهة اليمنى تعرض كل شيء عن السيرفر الذي أنت عليه، أو "What's new" وأنت على السطر العلوي.
 
 - [ ] Online وCo-op Story وMe تُفتح، وEsc يرجع. بعد أن تُحمّل القائمة مرة، بطاقة Online تقول كم سيرفراً يوجد.
 - [ ] Co-op Story ← Host a Co-op Game تفتح صفحة Host وCo-op مفعّل؛ وOnline ← Host a Free Roam Game وهو غير مفعّل.
@@ -122,7 +122,14 @@ Server Browser قائمة واحدة فيها كل السيرفرات، وفوق
 - [ ] السهم الأيمن على سيرفر ينسخ رابطه أو عنوانه؛ الصقه في Join by Link: نفس السيرفر.
 - [ ] Enter على سيرفر يدخلك إليه. السيرفر الذي له كلمة سر يطلبها أولاً في صفحة صغيرة: الخانة تظهر `*`؛ كلمة السر الخاطئة يقول ذلك؛ والصحيحة تدخلك.
 - [ ] سيرفر حسابات: بعد Join تُفتح صفحة Server Account.
-- [ ] Sort: السهم الأيسر/الأيمن على Sort يغيّر الترتيب (Best ping، Worst ping، Most players، Fewest players). Filters: البحث، Hide Full، Hide Empty، Joinable Only، وسم. الرجوع من Filters يبقي القائمة (بلا إعادة تحميل).
+- [ ] Sort: السهم الأيسر/الأيمن على Sort يغيّر الترتيب (Best ping، Worst ping، Most players، Fewest players). Filters: البحث، Hide Empty، Joinable Only، وسم. الرجوع من Filters يبقي القائمة (بلا إعادة تحميل).
+- [ ] سطر الحالة يقول "N servers up · M players online · updated ... ago". اترك القائمة مفتوحة دقيقة: تُحدَّث وحدها كل 30 ثانية تقريباً، والقائمة لا تقفز ولا تفرغ.
+- [ ] الأزرار الصغيرة: كل واحد يضيّق القائمة، وعدة أزرار معاً تجتمع؛ الأعداد على All / Favourites / Recent / On my network تطابق ما تراه. جرّب الضغط بالفأرة أيضاً.
+- [ ] البحث يجد السيرفر باسمه، أو بوسم، أو باسم لاعب فيه.
+- [ ] السهم الأيسر على سيرفر (أو الضغط على النجمة) يضعه في المفضلة؛ Favourites تعرضه. أعد تشغيل اللعبة: النجمة باقية. ادخل سيرفراً وارجع: يكون أولاً في Recent (8 كحد أقصى). افتح `mp.ini`: عناوين فقط، لا كلمة سر أبداً.
+- [ ] Quick Join: نافذة تقول أي سيرفر ولماذا ("45 ms, 6 of 16, same version")؛ Join يدخلك وCancel يبقيك. إذا كانت كل السيرفرات ممتلئة أو مقفلة تقول إنه لا يوجد ما يناسب.
+- [ ] على سيرفر، المربعات تعرض البنق (بعد تحديثين "38-52 ms seen")، واللاعبين مع "peak N today"، ومدة التشغيل، وPvP On/Off، والعالم، والاتصال، وأسماء اللاعبين في الجلسة. على سيرفر أقدم تظهر PvP والأسماء "—" أو لا تظهر؛ ولا شيء آخر يتعطل.
+- [ ] جهازان على نفس الشبكة (أو نفس الـ VPN): واحد يستضيف والآخر يفتح القائمة. لعبة المستضيف تظهر تحت On my network مع علامة LAN خلال ثانية، حتى لو لم تكن عامة.
 - [ ] "What's new" تظهر في اليمين وأنت على Refresh أو Sort أو Filters. بلا إنترنت تقول "Could not load the news" وتعرض ما جاء مع هذه النسخة. إذا كان في الخبر صورة، تظهر بعد النص بلحظة.
 
 ## 7. مثال لتقرير جيد

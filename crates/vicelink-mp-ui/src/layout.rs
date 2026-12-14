@@ -58,6 +58,10 @@ pub enum HitTarget {
     News,
     /// A confirm dialog button: `true` = Yes.
     Confirm(bool),
+    /// One option of a choice drawn as segments (the browser's All / Favourites / ... chips).
+    Option { item: usize, option: usize },
+    /// The star on a server row (0.20.0): favourite or not.
+    Star(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -594,11 +598,12 @@ fn revamp_footer_keys(menu: &Menu, page: &MenuPage) -> Vec<(&'static str, String
         && let Some(MenuItemKind::ServerRow(e)) = page.selected_item().map(|i| &i.kind)
     {
         let copy = if e.uses_tunnel { "Copy link" } else { "Copy address" };
+        let star = if e.details.favourite { "Unstar" } else { "Star" };
         if e.details.cannot_join {
-            return vec![("\u{203A}", copy.into()), ("Esc", back)];
+            return vec![("\u{203A}", copy.into()), ("\u{2039}", star.into()), ("Esc", back)];
         }
         let enter = if e.details.password { "Password & join".to_owned() } else { enter };
-        return vec![("Enter", enter), ("\u{203A}", copy.into()), ("Esc", back)];
+        return vec![("Enter", enter), ("\u{203A}", copy.into()), ("\u{2039}", star.into()), ("Esc", back)];
     }
     vec![("Enter", enter), ("Esc", back)]
 }
@@ -1190,7 +1195,65 @@ fn layout_server_browser_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Men
 }
 
 /// Items drawn as toolbar buttons in the two-pane browser, in this order.
-const TOOLBAR_IDS: [&str; 4] = ["browser_search", "browser_refresh", "browser_sort", "browser_filters"];
+const TOOLBAR_IDS: [&str; 5] = ["browser_search", "browser_refresh", "browser_sort", "browser_filters", "browser_quick"];
+/// The second toolbar row: which servers (a choice drawn as segments), then quick toggles (0.20.0).
+const CHIP_IDS: [&str; 5] = ["browser_view", "bq_space", "bq_version", "bq_password", "bq_ping"];
+
+/// The chip row: the view as segments with counts, then the quick toggles as chips (lit when on).
+fn draw_chip_row(b: &mut QuadBuilder<'_>, page: &MenuPage, x0: f32, y: f32, h: f32, scale: f32) {
+    let ch = (30.0 * scale).round();
+    let cy = y + ((h - ch) * 0.5).round();
+    let px = (12.0 * scale).round();
+    let pad = (12.0 * scale).round();
+    let r = (t::R_CARD * scale).round();
+    let text_y = |b: &QuadBuilder<'_>| cy + ((ch - b.atlas.measure_text(px, "Ag").height) * 0.5).round();
+    let mut x = x0;
+    for id in CHIP_IDS {
+        let Some((idx, item)) = page.items.iter().enumerate().find(|(_, i)| i.id == id) else { continue };
+        let focus = idx == page.selected && item.is_selectable();
+        match &item.kind {
+            MenuItemKind::Choice { options, selected } => {
+                let widths: Vec<f32> = options.iter().map(|o| (b.atlas.measure_text(px, o).width + pad * 2.0).round()).collect();
+                let total: f32 = widths.iter().sum();
+                b.push_round_rect(x, cy, total, ch, r, t::RAISED);
+                b.push_outline(x, cy, total, ch, r, scale.max(1.0), if focus { t::ACCENT_LINE } else { t::HAIRLINE });
+                let mut sx = x;
+                for (j, (o, w)) in options.iter().zip(&widths).enumerate() {
+                    let on = j == *selected;
+                    if on {
+                        b.push_round_rect(sx + 2.0, cy + 2.0, w - 4.0, ch - 4.0, (r - 2.0).max(2.0), t::ACCENT_SOFT);
+                    }
+                    let ty = text_y(b);
+                    b.push_text(sx + pad, ty, px, o, if on { t::ACCENT } else { t::TEXT2 }, false);
+                    b.hit(Rect::new(sx, cy, *w, ch), HitTarget::Option { item: idx, option: j });
+                    sx += w;
+                }
+                x += total + (16.0 * scale).round();
+            }
+            MenuItemKind::Toggle { value, .. } => {
+                let check = crate::icons::ui::CHECK;
+                let ih = (px * 1.1).round();
+                let has_icon = *value && crate::icons::icon_atlas().is_some_and(|a| a.uv(u32::from(check)).is_some());
+                let icon_w = if has_icon { ih + (6.0 * scale).round() } else { 0.0 };
+                let w = (b.atlas.measure_text(px, &item.label).width + pad * 2.0 + icon_w).round();
+                if *value {
+                    b.push_round_rect(x, cy, w, ch, r, t::alpha(t::ACCENT, 46));
+                } else {
+                    b.push_round_rect(x, cy, w, ch, r, t::RAISED);
+                }
+                b.push_outline(x, cy, w, ch, r, scale.max(1.0), if focus { t::ACCENT_LINE } else if *value { t::alpha(t::ACCENT, 90) } else { t::HAIRLINE });
+                if has_icon {
+                    b.push_icon_tinted(x + pad, cy + ((ch - ih) * 0.5).round(), ih, u32::from(check), t::ACCENT);
+                }
+                let ty = text_y(b);
+                b.push_text(x + pad + icon_w, ty, px, &item.label, if *value { t::TEXT } else { t::TEXT2 }, false);
+                b.hit(Rect::new(x, cy, w, ch), HitTarget::Item(idx));
+                x += w + (8.0 * scale).round();
+            }
+            _ => {}
+        }
+    }
+}
 
 /// A toolbar button: `Refresh`, `Sort  ‹ Best ping ›`, `Filters  none ›`. Returns its width.
 fn draw_tool_button(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, item: &MenuItem, sel: bool, scale: f32) -> f32 {
@@ -1250,6 +1313,7 @@ fn layout_server_browser_split(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Menu
     let pad_x = (24.0 * scale).round();
     let header_h = (66.0 * scale).round();
     let toolbar_h = (60.0 * scale).round();
+    let chips_h = (44.0 * scale).round();
     let col_hdr_h = (26.0 * scale).round();
     let row_h = (64.0 * scale).round();
     let row_gap = (6.0 * scale).round();
@@ -1261,11 +1325,11 @@ fn layout_server_browser_split(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Menu
         .items
         .iter()
         .enumerate()
-        .filter(|(_, i)| !TOOLBAR_IDS.contains(&i.id.as_str()) && !matches!(i.id.as_str(), "browser_status" | "browser_empty"))
+        .filter(|(_, i)| !TOOLBAR_IDS.contains(&i.id.as_str()) && !CHIP_IDS.contains(&i.id.as_str()) && !matches!(i.id.as_str(), "browser_status" | "browser_empty"))
         .map(|(i, _)| i)
         .collect();
 
-    let fixed_h = header_h + toolbar_h + footer_h + pad_x * 0.5;
+    let fixed_h = header_h + toolbar_h + chips_h + footer_h + pad_x * 0.5;
     let avail = vh - safe_margin - fixed_h - banner_height(panel_w, scale) - (64.0 * scale).round();
     let vis_cap = ((avail - col_hdr_h) / (row_h + row_gap)).floor().max(1.0) as usize;
     let vis_cap = page.max_visible_rows.clamp(1, MAX_REVAMP_BROWSER_ROWS).min(vis_cap);
@@ -1299,6 +1363,8 @@ fn layout_server_browser_split(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Menu
         b.push_text(x0 + inner_w - ext.width, by + ((bh - ext.height) * 0.5).round(), spx, &st, t::MUTED, false);
     }
     cy += toolbar_h;
+    draw_chip_row(b, page, x0, cy - (8.0 * scale).round(), chips_h, scale);
+    cy += chips_h;
 
     // Left: the list.
     // 60/40: the list is the bigger side (0.20.0 test).
@@ -1352,7 +1418,19 @@ fn layout_server_browser_split(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Menu
                 b.push_round_rect(x0, ry, card_w, row_h, r, t::RAISED);
             }
             match &item.kind {
-                MenuItemKind::ServerRow(entry) => draw_revamp_server_row(b, name_col_x, players_col_right, ping_col_right, ry + (3.0 * scale).round(), row_h - (6.0 * scale).round(), entry, item.enabled, scale),
+                MenuItemKind::ServerRow(entry) => {
+                    draw_revamp_server_row(b, name_col_x, players_col_right, ping_col_right, ry + (3.0 * scale).round(), row_h - (6.0 * scale).round(), entry, item.enabled, scale);
+                    // The star, left of the players: a click stars or unstars without joining.
+                    let sw = (26.0 * scale).round();
+                    let sx = players_col_right - (104.0 * scale).round();
+                    let lit = entry.details.favourite;
+                    if lit || is_sel {
+                        draw_star(b, sx, ry + ((row_h - sw) * 0.5).round(), sw, if lit { t::WARN } else { t::MUTED }, scale);
+                    }
+                    if item.is_selectable() {
+                        b.hit(Rect::new(sx - (4.0 * scale).round(), ry, sw + (8.0 * scale).round(), row_h), HitTarget::Star(idx));
+                    }
+                }
                 _ => {
                     let px = (14.0 * scale).round();
                     let col = if is_sel { t::TEXT } else if item.enabled { t::TEXT2 } else { t::DISABLED };
@@ -1528,47 +1606,89 @@ fn draw_server_detail(b: &mut QuadBuilder<'_>, card: Rect, e: &ServerEntry, scal
         y += chip_h + (16.0 * scale).round();
     }
 
-    // Facts: three columns, two rows.
-    b.push_rect(x, y, w, scale.round().max(1.0), t::DIVIDER);
-    y += (14.0 * scale).round();
-    let col_w = (w / 3.0).floor();
+    // Quick stats: six tiles, three a row (caption, value, an optional small line).
+    let gap = (8.0 * scale).round();
+    let col_w = ((w - gap * 2.0) / 3.0).floor();
     let cap_px = (11.0 * scale).round();
     let val_px = (17.0 * scale).round();
-    let cell_h = (62.0 * scale).round();
-    let ping = if e.ping_ms > 0 { format!("{} ms", e.ping_ms) } else if d.ping_note.is_empty() { "\u{2014}".to_owned() } else { d.ping_note.clone() };
-    let facts: [(&str, String, Rgba); 6] = [
-        ("PLAYERS", format!("{} / {}", e.players, e.max_players), if e.is_full { t::WARN } else { t::TEXT }),
-        ("PING", ping, if e.ping_ms > 0 { t::TEXT } else { t::MUTED }),
-        ("UP FOR", if d.uptime.is_empty() { "\u{2014}".to_owned() } else { d.uptime.clone() }, t::TEXT),
-        ("CONNECTION", if e.uses_tunnel { "IP hidden".to_owned() } else { "Direct".to_owned() }, if e.uses_tunnel { t::INFO } else { t::TEXT }),
-        ("MODS", if d.mods_count == 0 { "None needed".to_owned() } else { format!("{} needed", d.mods_count) }, if d.mods_count == 0 { t::TEXT } else { t::WARN }),
-        ("REGION", if e.region.is_empty() { "\u{2014}".to_owned() } else { e.region.clone() }, t::TEXT),
+    let sub_px = (11.0 * scale).round();
+    let tile_h = (64.0 * scale).round();
+    let tpad = (10.0 * scale).round();
+    let dash = || "\u{2014}".to_owned();
+    let ping = if e.ping_ms > 0 { format!("{} ms", e.ping_ms) } else if d.ping_note.is_empty() { dash() } else { d.ping_note.clone() };
+    let peak = d.peak_today.filter(|&p| p > 0).map(|p| format!("peak {p} today")).unwrap_or_default();
+    let (pvp, pvp_col) = match d.pvp {
+        Some(true) => ("On".to_owned(), t::WARN),
+        Some(false) => ("Off".to_owned(), t::TEXT),
+        None => (dash(), t::MUTED),
+    };
+    let (conn, conn_col) = if d.lan {
+        ("Your network", t::CYAN)
+    } else if e.uses_tunnel {
+        ("IP hidden", t::INFO)
+    } else {
+        ("Direct", t::TEXT)
+    };
+    let tiles: [(&str, String, Rgba, String); 6] = [
+        ("PING", ping, if e.ping_ms > 0 { t::TEXT } else { t::MUTED }, d.ping_range.clone()),
+        ("PLAYERS", format!("{} / {}", e.players, e.max_players), if e.is_full { t::WARN } else { t::TEXT }, peak),
+        ("UP FOR", if d.uptime.is_empty() { dash() } else { d.uptime.clone() }, t::TEXT, String::new()),
+        ("PVP", pvp, pvp_col, String::new()),
+        ("WORLD", if d.world.is_empty() { dash() } else { d.world.clone() }, if d.world.is_empty() { t::MUTED } else { t::TEXT }, String::new()),
+        ("CONNECTION", conn.to_owned(), conn_col, String::new()),
     ];
-    for (i, (cap, val, col)) in facts.iter().enumerate() {
-        let fx = x + (i % 3) as f32 * col_w;
-        let fy = y + (i / 3) as f32 * cell_h;
-        b.push_text(fx, fy, cap_px, cap, t::MUTED, false);
-        let mut vx = fx;
+    for (i, (cap, val, col, sub)) in tiles.iter().enumerate() {
+        let fx = x + (i % 3) as f32 * (col_w + gap);
+        let fy = y + (i / 3) as f32 * (tile_h + gap);
+        b.push_round_rect(fx, fy, col_w, tile_h, (t::R_CARD * scale).round(), t::RAISED);
+        let ix = fx + tpad;
+        let iw = col_w - tpad * 2.0;
+        b.push_text(ix, fy + (8.0 * scale).round(), cap_px, cap, t::MUTED, false);
+        let mut vx = ix;
+        let vy = fy + (23.0 * scale).round();
         if *cap == "PING" && e.ping_ms > 0 {
-            let full = (14.0 * scale).round();
-            vx += t::signal_bars(b, fx, fy + (36.0 * scale).round(), full, crate::model::ping_bars(e.ping_ms), t::ping_color(e.ping_ms), scale) + (8.0 * scale).round();
+            let full = (13.0 * scale).round();
+            vx += t::signal_bars(b, ix, vy + (17.0 * scale).round(), full, crate::model::ping_bars(e.ping_ms), t::ping_color(e.ping_ms), scale) + (7.0 * scale).round();
         }
-        let v = b.atlas.truncate_to_width(val_px, val, col_w - (12.0 * scale).round() - (vx - fx));
-        b.push_text(vx, fy + (18.0 * scale).round(), val_px, &v, *col, false);
-        if *cap == "PLAYERS" {
-            let bw = (col_w - (36.0 * scale).round()).min(120.0 * scale);
-            let bar_h = (4.0 * scale).round().max(2.0);
-            let fill = if e.max_players == 0 { 0.0 } else { (f32::from(e.players) / f32::from(e.max_players)).clamp(0.0, 1.0) };
-            let vw = b.atlas.measure_text(val_px, &v).width;
-            let (bx, bwid) = (fx + vw + (12.0 * scale).round(), (bw - vw - (12.0 * scale).round()).max(24.0 * scale));
-            let byy = fy + (29.0 * scale).round();
-            b.push_round_rect(bx, byy, bwid, bar_h, bar_h * 0.5, t::BAR_OFF);
-            if fill > 0.0 {
-                b.push_round_rect(bx, byy, (bwid * fill).round().max(bar_h), bar_h, bar_h * 0.5, if e.is_full { t::WARN } else { t::CYAN });
+        // A long word ("Shared people", "Your network") steps down a size before it is cut.
+        let avail = iw - (vx - ix);
+        let px = if b.atlas.measure_text(val_px, val).width > avail { (13.0 * scale).round() } else { val_px };
+        let v = b.atlas.truncate_to_width(px, val, avail);
+        b.push_text(vx, vy + (val_px - px) * 0.6, px, &v, *col, false);
+        if *cap == "PLAYERS" && e.max_players > 0 {
+            let vw = b.atlas.measure_text(px, &v).width;
+            let bx = vx + vw + (8.0 * scale).round();
+            let bw = (ix + iw - bx).min(60.0 * scale);
+            if bw > 12.0 * scale {
+                let bar_h = (4.0 * scale).round().max(2.0);
+                let fill = (f32::from(e.players) / f32::from(e.max_players)).clamp(0.0, 1.0);
+                let byy = vy + (9.0 * scale).round();
+                b.push_round_rect(bx, byy, bw, bar_h, bar_h * 0.5, t::BAR_OFF);
+                if fill > 0.0 {
+                    b.push_round_rect(bx, byy, (bw * fill).round().max(bar_h), bar_h, bar_h * 0.5, if e.is_full { t::WARN } else { t::CYAN });
+                }
             }
         }
+        if !sub.is_empty() {
+            let st = b.atlas.truncate_to_width(sub_px, sub, iw);
+            b.push_text(ix, fy + (46.0 * scale).round(), sub_px, &st, t::MUTED, false);
+        }
     }
-    y += cell_h * 2.0;
+    y += tile_h * 2.0 + gap + (14.0 * scale).round();
+
+    // Who is playing (from the server's own answer), at most two lines.
+    let lpx = (13.0 * scale).round();
+    let lh = (20.0 * scale).round();
+    if !d.player_names.is_empty() && y + lh * 2.0 < btn_y {
+        b.push_text(x, y, cap_px, "IN THIS SESSION", t::MUTED, false);
+        y += (17.0 * scale).round();
+        let more = usize::from(e.players).saturating_sub(d.player_names.len());
+        let mut names = d.player_names.join("  \u{00B7}  ");
+        if more > 0 {
+            names.push_str(&format!("  +{more} more"));
+        }
+        y = push_wrapped(b, x, y, w, lpx, lh, &names, 2, t::TEXT2) + (8.0 * scale).round();
+    }
 
     // Requirements and the website, one line each.
     let mut lines: Vec<(u8, String, Rgba)> = Vec::new();
@@ -1581,13 +1701,16 @@ fn draw_server_detail(b: &mut QuadBuilder<'_>, card: Rect, e: &ServerEntry, scal
     if d.requires_account {
         lines.push((crate::icons::ui::SHIELD, "Needs an account on this server (sign in after you join)".to_owned(), t::WARN));
     }
+    if d.mods_count > 0 {
+        let n = d.mods_count;
+        lines.push((crate::icons::ui::BRIEF, format!("{n} mod{} needed", if n == 1 { "" } else { "s" }), t::WARN));
+    }
     if !d.website.is_empty() {
         lines.push((crate::icons::ui::BRIEF, d.website.clone(), t::INFO));
     }
     if !e.address.is_empty() {
         lines.push((crate::icons::ui::LOCATION, e.address.clone(), t::TEXT2));
     }
-    let lpx = (13.0 * scale).round();
     let lh = (24.0 * scale).round();
     for (icon, text, col) in lines {
         if y + lh > btn_y - (8.0 * scale).round() {
@@ -1693,6 +1816,19 @@ fn draw_news(b: &mut QuadBuilder<'_>, card: Rect, news: &crate::model::NewsFeed,
     b.push_text_with_icons(x, hint_y, hpx, &hint, t::MUTED);
 }
 
+/// The favourite star: the atlas icon, or a drawn `*` without icons.
+fn draw_star(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, color: Rgba, scale: f32) {
+    let key = u32::from(crate::icons::ui::STAR);
+    if crate::icons::icon_atlas().is_some_and(|a| a.uv(key).is_some()) {
+        let ih = (h * 0.72).round();
+        b.push_icon_tinted(x + ((h - ih) * 0.5).round(), y + ((h - ih) * 0.5).round(), ih, key, color);
+    } else {
+        let px = (20.0 * scale).round();
+        let ext = b.atlas.measure_text(px, "*");
+        b.push_text(x + ((h - ext.width) * 0.5).round(), y + ((h - ext.height) * 0.5).round(), px, "*", color, false);
+    }
+}
+
 /// One server card's contents: name and version chip, a line of facts as chips, the players
 /// with a fill bar, and the ping with signal bars.
 #[allow(clippy::too_many_arguments)]
@@ -1700,7 +1836,8 @@ fn draw_revamp_server_row(b: &mut QuadBuilder<'_>, name_col_x: f32, players_col_
     let primary_col = if enabled { t::TEXT } else { t::MUTED };
     let name_px = (15.0 * scale).round();
     let sub_px = (11.5 * scale).round();
-    let name_max_w = (players_col_right - name_col_x - (70.0 * scale).round()).max(80.0);
+    // Room for the players and the star (0.20.0).
+    let name_max_w = (players_col_right - name_col_x - (112.0 * scale).round()).max(80.0);
 
     // Line 1: the name, then the server's version (green = ours, red = another one).
     let ver_tag = (!entry.mp_version.is_empty()).then(|| {
@@ -1735,6 +1872,9 @@ fn draw_revamp_server_row(b: &mut QuadBuilder<'_>, name_col_x: f32, players_col_
     let mut chips: Vec<(&str, Rgba)> = Vec::new();
     if entry.details.coop {
         chips.push(("Co-op", t::ACCENT));
+    }
+    if entry.details.lan {
+        chips.push(("LAN", t::CYAN));
     }
     if !entry.badge.is_empty() {
         chips.push((entry.badge.as_str(), match entry.badge_level { 0 => t::GOOD, 1 => t::WARN, _ => t::BAD }));

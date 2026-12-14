@@ -257,6 +257,10 @@ pub struct MpConfig {
     pub join_password: String,
     /// Last address/link entered in "Join by Link or Address".
     pub last_server: String,
+    /// Server Browser stars (0.20.0): addresses, at most [`MAX_FAVOURITES`]. Never a password.
+    pub favourite_servers: Vec<String>,
+    /// The newest servers joined from the browser, newest first, at most [`MAX_RECENT`].
+    pub recent_servers: Vec<String>,
     /// Base URL of the public server list service (no trailing slash).
     pub master_url: String,
     /// `[sync]` Enable networked 1:1 on-foot skeleton pose sync (default `true`).
@@ -332,6 +336,8 @@ impl Default for MpConfig {
             friend_key: 0,
             friends: Vec::new(),
             last_server: String::new(),
+            favourite_servers: Vec::new(),
+            recent_servers: Vec::new(),
             master_url: DEFAULT_MASTER_URL.into(),
             pose_sync: true,
             police: false,
@@ -579,6 +585,8 @@ impl MpConfig {
                         crate::master::sanitize_display_text(val, vicelink_mp_proto::listing::MAX_DESCRIPTION_CHARS);
                 }
                 "join_password" => cfg.join_password = sanitize_password(val),
+                "favourite_servers" => cfg.favourite_servers = parse_server_list(val, MAX_FAVOURITES),
+                "recent_servers" => cfg.recent_servers = parse_server_list(val, MAX_RECENT),
                 "friend_key" => cfg.friend_key = u64::from_str_radix(val.trim(), 16).unwrap_or(0),
                 "friends" => cfg.friends = crate::friends::parse_list(val),
                 "master_url" => {
@@ -654,7 +662,7 @@ impl MpConfig {
         self.to_ini_string()
             .lines()
             .map(|l| match l.split_once('=') {
-                Some((k, _)) if ["friend_key", "friends", "join_password", "password", "last_server"].contains(&k.trim()) => format!("{}= <hidden>", k),
+                Some((k, _)) if ["friend_key", "friends", "join_password", "password", "last_server", "favourite_servers", "recent_servers"].contains(&k.trim()) => format!("{}= <hidden>", k),
                 _ => l.to_owned(),
             })
             .collect::<Vec<_>>()
@@ -717,6 +725,8 @@ impl MpConfig {
         out.push_str(&format!("browser_size = {} ; Server Browser size, 60..100 percent\r\n", self.browser_size.clamp(60, 100)));
         out.push_str(&format!("last_server = {}\r\n", self.last_server));
         out.push_str(&format!("join_password = {}\r\n", self.join_password));
+        out.push_str(&format!("favourite_servers = {} ; Server Browser stars (addresses, space between)\r\n", self.favourite_servers.join(" ")));
+        out.push_str(&format!("recent_servers = {} ; newest servers joined from the browser\r\n", self.recent_servers.join(" ")));
         out.push_str(&format!("friend_key = {:016x} ; your friend code: {} (keep this line to keep your code)\r\n", self.friend_key, crate::friends::code_of(&self.player_name, self.friend_key)));
         out.push_str(&format!("friends = {}\r\n", crate::friends::format_list(&self.friends)));
         out.push_str(&format!(
@@ -900,6 +910,50 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
         end = next;
     }
     s[..end].to_string()
+}
+
+/// Most Server Browser stars kept.
+pub const MAX_FAVOURITES: usize = 32;
+/// Servers the Recent chip remembers.
+pub const MAX_RECENT: usize = 8;
+
+/// Space-separated addresses, each cleaned like `last_server`; empty, duplicate and comment-like
+/// ones dropped, at most `max`.
+pub fn parse_server_list(raw: &str, max: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in raw.split_whitespace().map(sanitize_server_address) {
+        if !a.is_empty() && !a.starts_with([';', '#']) && !a.contains(char::is_whitespace) && !out.contains(&a) && out.len() < max {
+            out.push(a);
+        }
+    }
+    out
+}
+
+impl MpConfig {
+    /// Stars or unstars `address`; returns whether it is a favourite now. A full list stars nothing more.
+    pub fn toggle_favourite(&mut self, address: &str) -> bool {
+        let a = sanitize_server_address(address);
+        if let Some(i) = self.favourite_servers.iter().position(|f| *f == a) {
+            self.favourite_servers.remove(i);
+            return false;
+        }
+        if a.is_empty() || a.contains(char::is_whitespace) || self.favourite_servers.len() >= MAX_FAVOURITES {
+            return false;
+        }
+        self.favourite_servers.push(a);
+        true
+    }
+
+    /// `address` was just joined from the browser: first in Recent, the oldest beyond [`MAX_RECENT`] dropped.
+    pub fn note_recent(&mut self, address: &str) {
+        let a = sanitize_server_address(address);
+        if a.is_empty() || a.contains(char::is_whitespace) {
+            return;
+        }
+        self.recent_servers.retain(|r| *r != a);
+        self.recent_servers.insert(0, a);
+        self.recent_servers.truncate(MAX_RECENT);
+    }
 }
 
 fn strip_inline_comment(raw: &str) -> &str {
@@ -1124,6 +1178,8 @@ mod tests {
             mirror_model_key: 0x22,   // PageDown
             skeleton_dump_key: 0x23,  // End
             pose_direct_local: true,
+            favourite_servers: vec!["1.2.3.4:7777".into(), "wss://a.example".into()],
+            recent_servers: vec!["5.6.7.8:7777".into()],
         };
         edited.save(&ini_path).expect("save mp.ini");
 
@@ -1275,5 +1331,30 @@ mod tests {
 
         let reparsed = MpConfig::parse_ini(&parsed.to_ini_string());
         assert_eq!(reparsed, parsed);
+    }
+
+    #[test]
+    fn favourites_and_recent_round_trip_capped_and_stay_out_of_the_log() {
+        let mut c = MpConfig::default();
+        assert!(c.toggle_favourite("203.0.113.5:27460"));
+        assert!(c.toggle_favourite(" https://Demo-1.trycloudflare.com/ "));
+        assert!(!c.toggle_favourite("203.0.113.5:27460"), "a second press unstars");
+        assert!(!c.toggle_favourite("has space:1"));
+        for i in 0..MAX_FAVOURITES + 3 {
+            c.toggle_favourite(&format!("10.0.0.{i}:1"));
+        }
+        assert_eq!(c.favourite_servers.len(), MAX_FAVOURITES);
+        for i in 0..12 {
+            c.note_recent(&format!("198.51.100.{i}:27460"));
+        }
+        c.note_recent("198.51.100.5:27460");
+        assert_eq!(c.recent_servers.len(), MAX_RECENT);
+        assert_eq!(c.recent_servers[0], "198.51.100.5:27460", "newest first, no duplicate");
+        assert_eq!(c.recent_servers.iter().filter(|r| *r == "198.51.100.5:27460").count(), 1);
+        let back = MpConfig::parse_ini(&c.to_ini_string());
+        assert_eq!((back.favourite_servers, back.recent_servers), (c.favourite_servers.clone(), c.recent_servers.clone()));
+        let log = c.to_log_string();
+        assert!(!log.contains("198.51.100") && !log.contains("10.0.0."), "addresses are hidden in the log");
+        assert_eq!(parse_server_list("a:1 a:1 ;x b:2", 8), vec!["a:1".to_owned(), "b:2".to_owned()]);
     }
 }

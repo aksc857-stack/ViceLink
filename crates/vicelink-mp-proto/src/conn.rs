@@ -446,7 +446,7 @@ mod info_flag {
 }
 
 /// Unconnected browser reply (`INFO_RESPONSE`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InfoResponse {
     /// Echoed [`InfoRequest::nonce`] to reject spoofed packets.
     pub nonce: u64,
