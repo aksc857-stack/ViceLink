@@ -337,6 +337,13 @@ mod d3d12_impl {
         icon_tex: ID3D12Resource,
         icon_staging: Option<ID3D12Resource>,
         icon_size: (u32, u32),
+        /// Where the news picture sits in the icon texture (reserved at startup), if it does.
+        news_rect: Option<[u32; 4]>,
+        /// Picture generation copied into this texture (0: none; a new device starts blank).
+        news_gen: u32,
+        /// Upload buffer of the last picture copy, kept until the GPU is surely done with it.
+        news_staging: Option<ID3D12Resource>,
+        news_retire: u8,
         srv_heap: ID3D12DescriptorHeap,
         rtv_heap: ID3D12DescriptorHeap,
         rtv_step: u32,
@@ -361,6 +368,10 @@ mod d3d12_impl {
         wake: Arc<RendererWake>,
         cpu: Mutex<CpuOverlayState>,
         gpu: Mutex<Option<GpuState>>,
+        /// The news picture to show (generation, raw RGBA of exactly the reserved size).
+        news_want: Mutex<Option<(u32, Arc<[u8]>)>>,
+        /// Generation last copied into the texture (recorded before the draw that shows it).
+        news_uploaded: AtomicU32,
     }
 
     impl Default for OverlayRenderer {
@@ -401,7 +412,28 @@ mod d3d12_impl {
                     shadow_alpha: DEFAULT_SHADOW_ALPHA,
                 }),
                 gpu: Mutex::new(None),
+                news_want: Mutex::new(None),
+                news_uploaded: AtomicU32::new(0),
             }
+        }
+
+        /// Hands over the news picture (raw RGBA, exactly
+        /// [`crate::icons::NEWS_IMAGE_W`] x [`crate::icons::NEWS_IMAGE_H`]): the next drawn frame
+        /// copies it into the slot reserved with `IconAtlas::with_news_image`. `false` (nothing
+        /// changes) for any other size or generation 0.
+        pub fn set_news_image(&self, generation: u32, rgba: Vec<u8>) -> bool {
+            use crate::icons::{NEWS_IMAGE_H, NEWS_IMAGE_W};
+            if generation == 0 || rgba.len() != (NEWS_IMAGE_W * NEWS_IMAGE_H * 4) as usize {
+                return false;
+            }
+            *self.news_want.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, rgba.into()));
+            true
+        }
+
+        /// Generation of the news picture last copied to the GPU (0: none yet). Draw it only once
+        /// this matches what was handed over, else the slot is still blank.
+        pub fn news_image_uploaded(&self) -> u32 {
+            self.news_uploaded.load(Ordering::Acquire)
         }
 
         /// Returns the baked 32 KiB glyph atlas.
@@ -620,6 +652,33 @@ mod d3d12_impl {
                 if gpu.atlas_staging_retire == 0 {
                     gpu.atlas_staging = None;
                     gpu.icon_staging = None;
+                }
+            }
+
+            // News picture: after the icon texture's first copy above (same list, in order), and
+            // only when no earlier picture's upload buffer may still be read by the GPU.
+            if gpu.news_retire > 0 {
+                gpu.news_retire -= 1;
+                if gpu.news_retire == 0 {
+                    gpu.news_staging = None;
+                }
+            } else if let (Some(rect), Some((want_gen, px))) =
+                (gpu.news_rect, self.news_want.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                && want_gen != gpu.news_gen
+            {
+                // SAFETY: staging is a fresh UPLOAD buffer sized for `rect`; the copy is recorded
+                // on this command list before the draw, and the buffer lives 8 more frames.
+                match unsafe { create_upload_buffer(&device, &px, rect[2], rect[3], 4) } {
+                    Ok(staging) => {
+                        record_region_upload(cmd_list, &gpu.icon_tex, &staging, DXGI_FORMAT_R8G8B8A8_UNORM, rect, 4);
+                        gpu.news_staging = Some(staging);
+                        gpu.news_retire = 8;
+                        gpu.news_gen = want_gen;
+                        self.news_uploaded.store(want_gen, Ordering::Release);
+                    }
+                    // Not fatal: the panel keeps its text (no picture); not retried for this
+                    // picture, so a failing device is not asked every frame.
+                    Err(_) => gpu.news_gen = want_gen,
                 }
             }
 
@@ -1047,6 +1106,7 @@ mod d3d12_impl {
             // Icon atlas (t2): `icons.rgba` when loaded, else one transparent texel, so the
             // shader always has a valid texture bound.
             let icons = crate::icons::icon_atlas();
+            let news_rect = icons.as_deref().and_then(|a| a.rect(crate::icons::NEWS_IMAGE_KEY));
             let (icon_w, icon_h, icon_px): (u32, u32, &[u8]) = match icons.as_deref() {
                 Some(a) => (a.width, a.height, &a.rgba),
                 None => (1, 1, &[0, 0, 0, 0]),
@@ -1094,6 +1154,10 @@ mod d3d12_impl {
                 icon_tex,
                 icon_staging: Some(icon_staging),
                 icon_size: (icon_w, icon_h),
+                news_rect,
+                news_gen: 0,
+                news_staging: None,
+                news_retire: 0,
                 srv_heap,
                 rtv_heap,
                 rtv_step,
@@ -1190,6 +1254,93 @@ mod d3d12_impl {
         }
     }
 
+    /// A filled UPLOAD buffer for a `width` x `height` image of `bpp`-byte texels (rows padded to
+    /// the copy pitch).
+    unsafe fn create_upload_buffer(device: &ID3D12Device, pixels: &[u8], width: u32, height: u32, bpp: u32) -> windows::core::Result<ID3D12Resource> {
+        let row = (width * bpp) as usize;
+        if pixels.len() != row * height as usize {
+            return Err(windows::core::Error::empty());
+        }
+        let pitch = upload_row_pitch(width, bpp);
+        let upload_heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() };
+        let buf_desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: u64::from(pitch) * u64::from(height),
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_UNKNOWN,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: D3D12_RESOURCE_FLAG_NONE,
+            ..Default::default()
+        };
+        unsafe {
+            let mut stg: Option<ID3D12Resource> = None;
+            device.CreateCommittedResource(&upload_heap, D3D12_HEAP_FLAG_NONE, &buf_desc, D3D12_RESOURCE_STATE_GENERIC_READ, None, &mut stg)?;
+            let stg = stg.ok_or_else(windows::core::Error::empty)?;
+            let zero_range = D3D12_RANGE { Begin: 0, End: 0 };
+            let mut ptr: *mut core::ffi::c_void = core::ptr::null_mut();
+            stg.Map(0, Some(&zero_range), Some(&mut ptr))?;
+            for y in 0..height as usize {
+                core::ptr::copy_nonoverlapping(pixels.as_ptr().add(y * row), ptr.cast::<u8>().add(y * pitch as usize), row);
+            }
+            stg.Unmap(0, None);
+            Ok(stg)
+        }
+    }
+
+    fn transition(tex: &ID3D12Resource, before: D3D12_RESOURCE_STATES, after: D3D12_RESOURCE_STATES) -> D3D12_RESOURCE_BARRIER {
+        D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+            Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                Transition: core::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                    pResource: core::mem::ManuallyDrop::new(Some(tex.clone())),
+                    Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                    StateBefore: before,
+                    StateAfter: after,
+                }),
+            },
+        }
+    }
+
+    /// Copies `staging` into the `[x, y, w, h]` part of a texture that is already in
+    /// PIXEL_SHADER_RESOURCE: to COPY_DEST, CopyTextureRegion, back to PIXEL_SHADER_RESOURCE.
+    fn record_region_upload(cmd_list: &ID3D12GraphicsCommandList, tex: &ID3D12Resource, staging: &ID3D12Resource, format: DXGI_FORMAT, rect: [u32; 4], bpp: u32) {
+        let [x, y, w, h] = rect;
+        let dst_loc = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: core::mem::ManuallyDrop::new(Some(tex.clone())),
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        };
+        let src_loc = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: core::mem::ManuallyDrop::new(Some(staging.clone())),
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: 0,
+                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: w, Height: h, Depth: 1, RowPitch: upload_row_pitch(w, bpp) },
+                },
+            },
+        };
+        let mut before = [transition(tex, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)];
+        let mut after = [transition(tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)];
+        unsafe {
+            cmd_list.ResourceBarrier(&before);
+            cmd_list.CopyTextureRegion(&dst_loc, x, y, 0, &src_loc, None);
+            cmd_list.ResourceBarrier(&after);
+            let mut dst_loc = dst_loc;
+            let mut src_loc = src_loc;
+            core::mem::ManuallyDrop::drop(&mut dst_loc.pResource);
+            core::mem::ManuallyDrop::drop(&mut src_loc.pResource);
+            for b in before.iter_mut().chain(after.iter_mut()) {
+                core::mem::ManuallyDrop::drop(&mut (*b.Anonymous.Transition).pResource);
+                core::mem::ManuallyDrop::drop(&mut b.Anonymous.Transition);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn record_atlas_upload(
         cmd_list: &ID3D12GraphicsCommandList,
@@ -1274,6 +1425,110 @@ mod d3d12_impl {
                 .expect("gpu state with icons");
             assert_eq!(gpu.icon_size, (8, 4));
             assert!(gpu.icon_staging.is_some());
+            assert_eq!(gpu.news_rect, None, "no slot reserved: no picture ever");
+
+            // With the slot reserved at startup, the state knows where the picture goes.
+            let blank = vec![0u8; (crate::icons::NEWS_IMAGE_W * crate::icons::NEWS_IMAGE_H * 4) as usize];
+            crate::icons::set_icon_atlas(crate::icons::IconAtlas::with_banner(None).with_news_image(&blank).expect("slot"));
+            let gpu = create_gpu_state(&dev, &FontAtlas::default_for_platform(), DXGI_FORMAT_R8G8B8A8_UNORM).expect("gpu state with news slot");
+            assert_eq!(gpu.news_rect, Some([0, 128, crate::icons::NEWS_IMAGE_W, crate::icons::NEWS_IMAGE_H]));
+            assert_eq!(gpu.news_gen, 0);
+            let up = unsafe { create_upload_buffer(&dev, &blank, crate::icons::NEWS_IMAGE_W, crate::icons::NEWS_IMAGE_H, 4) };
+            assert!(up.is_ok());
+            assert!(unsafe { create_upload_buffer(&dev, &blank[1..], crate::icons::NEWS_IMAGE_W, crate::icons::NEWS_IMAGE_H, 4) }.is_err());
+        }
+
+        /// Runs the real upload commands on this machine's GPU: the icon texture's first copy,
+        /// then a picture into a part of it, then reads the texture back. Skipped without D3D12.
+        #[test]
+        fn region_upload_lands_in_its_rect() {
+            let mut dev: Option<ID3D12Device> = None;
+            if unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut dev) }.is_err() {
+                eprintln!("no D3D12 device: skipped");
+                return;
+            }
+            let dev = dev.expect("device");
+            let (w, h) = (64u32, 8u32);
+            let rect = [0, 4, 64, 4];
+            let def = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+            let up = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() };
+            let base = vec![7u8; (w * h * 4) as usize];
+            let pic = vec![200u8; (rect[2] * rect[3] * 4) as usize];
+            unsafe {
+                let (tex, stg) = create_texture_with_staging(&dev, &def, &up, DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 4, &base).expect("texture");
+                let pic_stg = create_upload_buffer(&dev, &pic, rect[2], rect[3], 4).expect("upload buffer");
+                let pitch = upload_row_pitch(w, 4);
+                let rb_desc = D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                    Width: u64::from(pitch * h),
+                    Height: 1,
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                    ..Default::default()
+                };
+                let mut rb: Option<ID3D12Resource> = None;
+                dev.CreateCommittedResource(&D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() }, D3D12_HEAP_FLAG_NONE, &rb_desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut rb).expect("readback");
+                let rb = rb.expect("readback");
+                let queue: ID3D12CommandQueue = dev.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }).expect("queue");
+                let alloc: ID3D12CommandAllocator = dev.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).expect("allocator");
+                let list: ID3D12GraphicsCommandList = dev.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).expect("list");
+                record_atlas_upload(&list, &tex, &stg, DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 4);
+                record_region_upload(&list, &tex, &pic_stg, DXGI_FORMAT_R8G8B8A8_UNORM, rect, 4);
+                // Back to COPY_SOURCE for the read.
+                let mut b = [transition(&tex, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE)];
+                list.ResourceBarrier(&b);
+                core::mem::ManuallyDrop::drop(&mut (*b[0].Anonymous.Transition).pResource);
+                core::mem::ManuallyDrop::drop(&mut b[0].Anonymous.Transition);
+                let mut dst = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: core::mem::ManuallyDrop::new(Some(rb.clone())),
+                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                            Offset: 0,
+                            Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: DXGI_FORMAT_R8G8B8A8_UNORM, Width: w, Height: h, Depth: 1, RowPitch: pitch },
+                        },
+                    },
+                };
+                let mut src = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: core::mem::ManuallyDrop::new(Some(tex.clone())),
+                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                };
+                list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+                core::mem::ManuallyDrop::drop(&mut dst.pResource);
+                core::mem::ManuallyDrop::drop(&mut src.pResource);
+                list.Close().expect("close");
+                queue.ExecuteCommandLists(&[Some(list.cast().expect("list"))]);
+                let fence: ID3D12Fence = dev.CreateFence(0, D3D12_FENCE_FLAG_NONE).expect("fence");
+                queue.Signal(&fence, 1).expect("signal");
+                // Bounded wait: 5 s at most.
+                let start = std::time::Instant::now();
+                while fence.GetCompletedValue() < 1 {
+                    assert!(start.elapsed() < std::time::Duration::from_secs(5), "GPU did not finish");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                dev.GetDeviceRemovedReason().expect("device still fine");
+                let mut ptr: *mut core::ffi::c_void = core::ptr::null_mut();
+                rb.Map(0, None, Some(&mut ptr)).expect("map");
+                let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), (pitch * h) as usize);
+                assert_eq!(bytes[0], 7, "row 0 keeps the first copy");
+                assert_eq!(bytes[(pitch * 3) as usize + 252], 7, "row 3 too");
+                assert_eq!(bytes[(pitch * 4) as usize], 200, "row 4 is the picture");
+                assert_eq!(bytes[(pitch * 7) as usize + 255], 200);
+                rb.Unmap(0, None);
+            }
+        }
+
+        #[test]
+        fn news_picture_must_be_its_exact_size() {
+            let r = OverlayRenderer::with_atlas(FontAtlas::builtin());
+            let n = (crate::icons::NEWS_IMAGE_W * crate::icons::NEWS_IMAGE_H * 4) as usize;
+            assert!(!r.set_news_image(1, vec![0; n - 1]));
+            assert!(!r.set_news_image(0, vec![0; n]), "generation 0 means none");
+            assert!(r.set_news_image(1, vec![0; n]));
+            assert_eq!(r.news_image_uploaded(), 0, "nothing drawn yet");
         }
     }
 }

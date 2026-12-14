@@ -484,6 +484,9 @@ mod tests {
             Some(UiAction::ServerSelected(s)) => assert_eq!(s.name, expected_name),
             other => panic!("expected ServerSelected, got {other:?}"),
         }
+        // Right copies it, Left does nothing.
+        assert!(matches!(handle_ui_input(&mut ui, InputEvent::Right), Some(UiAction::ServerCopy(s)) if s.name == expected_name));
+        assert_eq!(handle_ui_input(&mut ui, InputEvent::Left), None);
 
         // Scroll back to top and verify scroll_offset returns to 0.
         for _ in 0..(max_vis + 3) {

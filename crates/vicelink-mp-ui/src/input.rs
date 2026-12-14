@@ -331,6 +331,7 @@ fn adjust_selected_item(menu: &mut Menu, delta: isize) -> Option<UiAction> {
                 value: options[*selected].clone(),
             })
         }
+        MenuItemKind::ServerRow(entry) if delta > 0 => Some(UiAction::ServerCopy(entry.clone())),
         _ => None,
     }
 }

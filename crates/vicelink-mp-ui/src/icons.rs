@@ -152,6 +152,11 @@ impl IconAtlas {
         Some([x as f32 / aw, y as f32 / ah, (x + w) as f32 / aw, (y + h) as f32 / ah])
     }
 
+    /// `[x, y, w, h]` in texels of the image for `key`.
+    pub fn rect(&self, key: u32) -> Option<[u32; 4]> {
+        Some(self.rects[self.keys.iter().position(|&k| k == key)?])
+    }
+
     /// Width / height of the image for `key` (`1.0` if missing).
     pub fn aspect(&self, key: u32) -> f32 {
         self.keys.iter().position(|&k| k == key).map_or(1.0, |i| self.rects[i][2] as f32 / self.rects[i][3] as f32)
@@ -262,6 +267,7 @@ mod tests {
         assert_eq!(a.uv(NEWS_IMAGE_KEY).unwrap()[1], BANNER_H as f32 / a.height as f32);
         assert!((a.aspect(NEWS_IMAGE_KEY) - 16.0 / 9.0).abs() < 1e-6);
         assert_eq!(a.rgba[(BANNER_W * BANNER_H * 4) as usize], 9, "picture pixels below the banner");
+        assert_eq!(a.rect(NEWS_IMAGE_KEY), Some([0, BANNER_H, NEWS_IMAGE_W, NEWS_IMAGE_H]));
     }
 
     #[test]

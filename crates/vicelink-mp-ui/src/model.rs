@@ -1337,6 +1337,8 @@ pub enum UiAction {
     ChoiceChanged { id: String, index: usize, value: String },
     TextSubmitted { id: String, value: String },
     ServerSelected(ServerEntry),
+    /// Right on a server row: copy its link or address (0.20.0 browser).
+    ServerCopy(ServerEntry),
     Confirmed(String),
     Cancelled(String),
 }
