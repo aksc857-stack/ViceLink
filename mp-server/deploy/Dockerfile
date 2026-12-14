@@ -32,7 +32,8 @@ RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin vice
 COPY --from=builder /build/target/release/vicelink-server /usr/local/bin/vicelink-server
 
 USER vicelink
-# server.ini, bans.txt, economy.txt, server.id, logs/, backups/ and console.cmd live here.
+# server.ini, bans.txt, economy.txt, server.id, logs/, backups/, console.cmd and the owner's
+# scripts/ (name.wasm + name.toml, docs/SCRIPTING.md; built into the binary's default features) live here.
 WORKDIR /data
 VOLUME ["/data"]
 

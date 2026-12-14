@@ -1,0 +1,21 @@
+# Example Vice Link server script (docs/SCRIPTING.md). Not part of the server's workspace.
+# Build: rustup target add wasm32-unknown-unknown
+#        cargo build --release --target wasm32-unknown-unknown
+# Then copy target/wasm32-unknown-unknown/release/welcome.wasm and welcome.toml into the
+# scripts folder next to server.ini, and add `scripts = welcome` to server.ini.
+[package]
+name = "welcome"
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+
+[workspace]

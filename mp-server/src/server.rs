@@ -37,6 +37,7 @@ mod guard;
 mod npc;
 mod numbers;
 mod staff;
+mod script_hooks; // owner scripts (Phase 7): every hook below is one `scripts_*` call
 mod weapon_names;
 pub use bans::{BanEntry, Bans, parse_duration};
 pub use commands::{CONSOLE_ID, CONSOLE_SERVER_COMMANDS, RestartCountdown};
@@ -195,6 +196,8 @@ pub struct Server {
     economy: economy::Economy,
     /// Player numbers on this server (0.20.0, `players.txt`).
     players: numbers::PlayerBook,
+    /// Owner scripts (`scripts/*.wasm`, docs/SCRIPTING.md).
+    scripts: crate::scripts::ScriptHost,
 }
 
 /// Time a player may stay a story character (Jason/Lucia) while `require_character` is on.
@@ -246,7 +249,9 @@ impl Server {
         if cfg.accounts_url.is_empty() && (staff.iter().next().is_some() || !cfg.owners.is_empty()) {
             cfg.logger.warn("[staff] this server checks no accounts: staff are known by name only, and anyone using that name gets the role");
         }
+        let scripts = crate::scripts::ScriptHost::new(cfg.scripts_dir.clone(), cfg.scripts.clone(), cfg.logger.clone(), now);
         Self {
+            scripts,
             staff,
             audit_log: audit::AuditLog::load(cfg.audit_file.clone()),
             reports: audit::Reports::load(cfg.reports_file.clone()),
@@ -813,6 +818,7 @@ impl Server {
         out.extend(self.econ_attach(id, now));
         out.extend(self.number_attach(id, now));
         out.extend(self.send_role(id, now));
+        out.extend(self.scripts_on_join(id, now));
 
         out
     }
@@ -1421,6 +1427,7 @@ impl Server {
         delivered.retain(|ev| !matches!(ev.payload, EventPayload::ZoneState { .. }));
         // Shared world events (0.18.0): checked, and their side effects kept, before the relay.
         delivered.retain(|ev| self.world_event_accept(sender_id, &ev.payload));
+        let (delivered, script_out) = self.scripts_on_events(sender_id, delivered, now);
         let died = delivered.iter().any(|ev| matches!(ev.payload, EventPayload::Death { .. }));
         // Chat commands are answered by the server, never relayed (0.5.0).
         let extras = self.clients[idx].caps & caps::SERVER_EXTRAS != 0;
@@ -1428,7 +1435,7 @@ impl Server {
             extras && matches!(&ev.payload, EventPayload::Chat { text } if text.starts_with('/'))
         });
 
-        let mut out = Vec::new();
+        let mut out = script_out;
 
         if !delivered.is_empty() {
             for ev in &delivered {
@@ -1718,6 +1725,7 @@ impl Server {
             }
         }
         out.extend(self.duel_on_leave(leaving.id, &leaving.name, now));
+        out.extend(self.scripts_on_leave(leaving.id, now));
 
         out
     }
@@ -1798,6 +1806,7 @@ impl Server {
         out.extend(self.duel_tick(now));
         out.extend(self.npc_tick(now));
         out.extend(self.restart_tick(now));
+        out.extend(self.scripts_tick(now));
         let now_ms = self.server_time_ms_u64(now);
 
         // 1. Check client timeouts.

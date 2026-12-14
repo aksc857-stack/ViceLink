@@ -226,7 +226,7 @@ impl Server {
     }
 
     /// The player's account (saved or for this visit).
-    fn account_of(&self, id: u16) -> Account {
+    pub(super) fn account_of(&self, id: u16) -> Account {
         let Some(c) = self.clients.iter().find(|c| c.id == id) else { return Account::default() };
         match &c.econ.key {
             Some(k) => self.economy.ledger.get(k),
@@ -242,7 +242,7 @@ impl Server {
         }
     }
 
-    fn update_account(&mut self, id: u16, f: impl FnOnce(&mut Account)) {
+    pub(super) fn update_account(&mut self, id: u16, f: impl FnOnce(&mut Account)) {
         let Some(i) = self.clients.iter().position(|c| c.id == id) else { return };
         match self.clients[i].econ.key.clone() {
             Some(k) => self.ledger_update(&k, f),
@@ -255,7 +255,7 @@ impl Server {
         }
     }
 
-    fn send_balance(&mut self, id: u16, now: Instant) -> Vec<Datagram> {
+    pub(super) fn send_balance(&mut self, id: u16, now: Instant) -> Vec<Datagram> {
         if !self.econ_on(id) {
             return Vec::new();
         }

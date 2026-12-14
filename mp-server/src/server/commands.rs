@@ -903,9 +903,10 @@ impl Server {
                 }
                 out.extend(self.tell(sender, "Update countdown cancelled", now));
             }
-            _ => {
-                out.extend(self.tell(sender, &format!("Unknown command {cmd}. Type /help"), now));
-            }
+            _ => match self.scripts_command(sender, &cmd, &rest, now) {
+                Some(o) => out.extend(o), // an owner script's command
+                None => out.extend(self.tell(sender, &format!("Unknown command {cmd}. Type /help"), now)),
+            },
         }
         out
     }
@@ -1139,6 +1140,7 @@ impl Server {
                 out
             }
             "money" => self.run_command(CONSOLE_ID, &format!("/inv {rest}"), now),
+            "scripts" => self.scripts_console(&rest, now),
             "player" => {
                 let line = match rest.trim().trim_start_matches("No.").parse::<u32>().ok().and_then(|n| self.players.find(n)) {
                     Some((key, e)) => {
