@@ -79,6 +79,64 @@ impl Rect {
 
 static LAST_HITS: std::sync::Mutex<(Vec<Hit>, (u32, u32))> = std::sync::Mutex::new((Vec::new(), (0, 0)));
 
+/// The menu mouse pointer (0.20.0), kept outside [`crate::UiState`] so it moves on every game
+/// frame: the Present path and the UI loop both feed it raw counts, the renderer draws it where it
+/// is now. Before, it moved only on the UI loop (~8 ms) and rounded each step, so it stepped.
+struct Pointer {
+    at: Option<[f32; 2]>,
+    moved: bool,
+}
+static POINTER: std::sync::Mutex<Pointer> = std::sync::Mutex::new(Pointer { at: None, moved: false });
+
+/// One pointer step: about one pixel per raw count at 1080p, more on bigger screens. The fraction
+/// is kept, so slow moves are neither lost nor doubled by rounding.
+fn advance_pointer(at: [f32; 2], dx: i32, dy: i32, vw: u32, vh: u32) -> [f32; 2] {
+    let k = vh.max(1) as f32 / 1080.0;
+    let (mx, my) = (vw.max(1) as f32 - 1.0, vh.max(1) as f32 - 1.0);
+    [(at[0] + dx as f32 * k).clamp(0.0, mx), (at[1] + dy as f32 * k).clamp(0.0, my)]
+}
+
+/// Present path: moves a shown pointer by the counts since the last call; a hidden one stays hidden.
+pub fn pointer_nudge(dx: i32, dy: i32, vw: u32, vh: u32) {
+    if (dx, dy) == (0, 0) {
+        return;
+    }
+    let mut p = POINTER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(at) = p.at {
+        p.at = Some(advance_pointer(at, dx, dy, vw, vh));
+        p.moved = true;
+    }
+}
+
+/// UI loop: shows the pointer (first in the middle of the screen), moves it, and returns the pixel
+/// it is on and whether it moved since the last call (here or on the Present path).
+pub fn pointer_step(dx: i32, dy: i32, vw: u32, vh: u32) -> ([i32; 2], bool) {
+    let mut p = POINTER.lock().unwrap_or_else(|e| e.into_inner());
+    let start = p.at.unwrap_or([(vw / 2) as f32, (vh / 2) as f32]);
+    let at = advance_pointer(start, dx, dy, vw, vh);
+    let moved = std::mem::take(&mut p.moved) || (dx, dy) != (0, 0);
+    p.at = Some(at);
+    ([at[0] as i32, at[1] as i32], moved)
+}
+
+/// Hides the pointer (menu closed or being moved); it comes back in the middle.
+pub fn pointer_hide() {
+    let mut p = POINTER.lock().unwrap_or_else(|e| e.into_inner());
+    (p.at, p.moved) = (None, false);
+}
+
+/// The pixel the pointer is on now, if shown.
+pub fn live_pointer() -> Option<[i32; 2]> {
+    POINTER.lock().unwrap_or_else(|e| e.into_inner()).at.map(|a| [a[0] as i32, a[1] as i32])
+}
+
+/// The pointer's quads at `(x, y)` for a `viewport_h` high screen, drawn on top of the menu.
+pub fn pointer_quads(atlas: &FontAtlas, x: i32, y: i32, viewport_h: u32) -> Vec<QuadInstance> {
+    let mut b = QuadBuilder::new(atlas);
+    draw_pointer(&mut b, x as f32, y as f32, resolution_scale(viewport_h));
+    b.finish()
+}
+
 /// The clickable places of the last drawn menu and the viewport they were drawn for.
 pub fn last_hits() -> (Vec<Hit>, (u32, u32)) {
     LAST_HITS.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -285,12 +343,7 @@ pub fn build_layout(
         }
     }
 
-    // 4. The mouse pointer, on top of everything (0.20.0).
-    if state.menu.open
-        && let Some([px, py]) = state.pointer
-    {
-        draw_pointer(&mut builder, px as f32, py as f32, scale);
-    }
+    // 4. The mouse pointer is drawn by the renderer each frame on top ([`pointer_quads`]).
 
     out.hits = std::mem::take(&mut builder.hits);
     *LAST_HITS.lock().unwrap_or_else(|e| e.into_inner()) = (out.hits.clone(), (viewport_w, viewport_h));
@@ -2400,4 +2453,30 @@ fn terminal_rows(b: &mut QuadBuilder<'_>, page: &MenuPage, tab_item: Option<usiz
     let y = y + s(6.0);
     b.push_rect(pad, y, vw - pad * 2.0, s(1.0).max(1.0), t::DIVIDER);
     y + s(8.0)
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+
+    #[test]
+    fn pointer_keeps_fractions_and_moves_on_the_present_path() {
+        // 1440p: 4/3 px per count. Three 1-count steps make 4 px (rounding each made 3).
+        let mut at = [100.0, 100.0];
+        for _ in 0..3 {
+            at = advance_pointer(at, 1, -1, 2560, 1440);
+        }
+        assert_eq!([at[0].round(), at[1].round()], [104.0, 96.0]);
+        assert_eq!(advance_pointer([5.0, 5.0], -100, 9999, 1920, 1080), [0.0, 1079.0], "kept on screen");
+
+        pointer_hide();
+        pointer_nudge(50, 0, 1920, 1080);
+        assert_eq!(live_pointer(), None, "a hidden pointer stays hidden");
+        assert_eq!(pointer_step(0, 0, 1920, 1080), ([960, 540], false), "shown in the middle");
+        pointer_nudge(3, 0, 1920, 1080);
+        assert_eq!(live_pointer(), Some([963, 540]), "drawn where the frame moved it");
+        assert_eq!(pointer_step(0, 0, 1920, 1080), ([963, 540], true), "the UI loop sees the move for hover");
+        assert_eq!(pointer_step(0, 0, 1920, 1080), ([963, 540], false));
+        pointer_hide();
+    }
 }

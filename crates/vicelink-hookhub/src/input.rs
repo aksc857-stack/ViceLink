@@ -322,6 +322,12 @@ pub fn take_menu_mouse() -> (i32, i32, u32, i32) {
     )
 }
 
+/// Takes only the movement gathered since the last call (the Present path moves the menu pointer
+/// every frame with it); buttons and wheel stay for [`take_menu_mouse`].
+pub fn take_menu_mouse_motion() -> (i32, i32) {
+    (MENU_MOUSE_DX.swap(0, Ordering::AcqRel), MENU_MOUSE_DY.swap(0, Ordering::AcqRel))
+}
+
 /// Keeps one raw mouse packet from the host and stores it for the menu. Button releases still
 /// pass, so a button held when the menu opened is never left stuck down in the game.
 fn take_raw_mouse(m: &mut RawMouse) {

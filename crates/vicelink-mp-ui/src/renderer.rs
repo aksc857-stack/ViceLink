@@ -264,7 +264,7 @@ mod d3d12_impl {
         classify_dxgi_format_raw, normalize_dxgi_format_raw,
     };
     use crate::font::FontAtlas;
-    use crate::layout::build_layout;
+    use crate::layout::{build_layout, live_pointer, pointer_quads};
     use crate::model::UiState;
     use crate::nameplates::{
         MAX_NAMEPLATE_QUADS, NameplateEntry, RendererWake, active_nameplate_count,
@@ -583,6 +583,12 @@ mod d3d12_impl {
                 combined.extend(np_quads.into_iter().take(total));
                 let rem = MAX_QUADS.saturating_sub(combined.len());
                 combined.extend(cpu.quads.iter().copied().take(rem));
+                // The menu pointer where it is this frame (0.20.0), on top of everything.
+                let pointer = if ui_visible && cpu.snapshot.menu.open { live_pointer() } else { None };
+                if let Some([px, py]) = pointer {
+                    let rem = MAX_QUADS.saturating_sub(combined.len());
+                    combined.extend(pointer_quads(&self.atlas, px, py, height).into_iter().take(rem));
+                }
 
                 // Mix nameplate generation into the ring-slot key only when nameplates are active
                 // so static HUD-only frames preserve their 0-byte upload cache.
@@ -593,6 +599,14 @@ mod d3d12_impl {
                         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
                         ^ cpu.cached_np_gen.rotate_left(17)
                         | (1u64 << 63)
+                };
+                // A moved pointer needs a fresh upload, not the slot cached for the same model.
+                let effective_gen = match pointer {
+                    Some([px, py]) => {
+                        let at = (px.max(0) as u64) << 20 | (py.max(0) as u64 & 0xF_FFFF);
+                        (effective_gen ^ at.wrapping_mul(0xD6E8_FEB8_6659_FD93)) | (1u64 << 62)
+                    }
+                    None => effective_gen,
                 };
                 (
                     effective_gen,

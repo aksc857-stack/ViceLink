@@ -29,7 +29,10 @@ pub use font::{
     ResolvedGlyph, TextExtent, TierMetrics, canonical_charset,
 };
 pub use input::{InputEvent, InputState, PressTimer, handle_menu_input, handle_ui_input};
-pub use layout::{Hit, HitTarget, LayoutOutput, Rect, build_layout, hit_at, last_hits, resolution_scale};
+pub use layout::{
+    Hit, HitTarget, LayoutOutput, Rect, build_layout, hit_at, last_hits, live_pointer, pointer_hide, pointer_nudge,
+    pointer_quads, pointer_step, resolution_scale,
+};
 pub use model::{
     Announcement, MoneyView, money_text, ConfirmDialog, DeathCard, NoticePhase, NoticeView, ServerNotice, format_countdown, NOTICE_RECONNECTING_MS, NOTICE_RESTARTING_MS, DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone, Hud, ScoreRow, Scoreboard, Toast, ToastTone, StatusPill, PillState, format_elapsed, MAX_OFFSET_PCT, MIN_OFFSET_PCT, Menu, MenuAnchor, MenuItem,
     MenuItemKind, MenuPage, MenuPlacement, TerminalView, NewsFeed, NewsItem, ServerDetails, ServerEntry, TextInputField, UiAction, UiState, PlayerBanner, VoiceRow,
@@ -215,9 +218,7 @@ mod tests {
             assert_eq!(hit_at(&out.hits, c), Some(HitTarget::Item(i)), "the middle of a row is that row");
         }
         assert_eq!(hit_at(&out.hits, [-5.0, -5.0]), None);
-        let before = out.quads.len();
-        state.set_pointer(Some([100, 100]));
-        assert!(build_layout(&state, &atlas, 1920, 1080).quads.len() > before, "pointer drawn");
+        assert!(!pointer_quads(&atlas, 100, 100, 1080).is_empty(), "pointer drawn");
     }
 
     #[test]

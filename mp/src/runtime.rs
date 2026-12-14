@@ -142,6 +142,9 @@ unsafe extern "system" fn mp_present_record(ctx: *const PresentFrameCtx, _user_d
     if ctx.cmd_list.is_null() || ctx.backbuffer.is_null() || ctx.width == 0 || ctx.height == 0 {
         return 0;
     }
+    // The menu pointer moves every frame, not only on the UI loop's ~8 ms tick (it stepped).
+    let (dx, dy) = vicelink_hookhub::input::take_menu_mouse_motion();
+    vicelink_mp_ui::pointer_nudge(dx, dy, ctx.width, ctx.height);
 
     let prof = profiler();
     let t0 = prof.is_enabled().then(Instant::now);
