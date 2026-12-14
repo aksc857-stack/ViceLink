@@ -13,6 +13,16 @@ use crate::icons::IconAtlas;
 use crate::quad::{FLAG_GRADIENT, FLAG_ICON, FLAG_OUTLINE, FLAG_ROUNDED, FLAG_SOFT, FLAG_TEXT_SHADOW, QuadInstance, Rgba, SHAPE_FLAGS};
 use crate::renderer::DEFAULT_SHADOW_ALPHA;
 
+/// Draws `state` over the made-up scene at `w` x `h` with the icon atlas set now, as a PNG.
+pub fn render_png(state: &crate::model::UiState, w: u32, h: u32) -> Vec<u8> {
+    let atlas = FontAtlas::default_for_platform();
+    let out = crate::layout::build_layout(state, &atlas, w, h);
+    assert!(out.quads.len() <= crate::quad::MAX_QUADS, "too many quads");
+    let mut c = Canvas::scene(w, h);
+    c.draw(&out.quads, &atlas, crate::icons::icon_atlas().as_deref());
+    c.png()
+}
+
 pub struct Canvas {
     pub w: u32,
     pub h: u32,

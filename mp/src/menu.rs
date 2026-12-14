@@ -12,6 +12,8 @@ mod browser; // Server Browser filters, pages, ping and the server page (0.20.0)
 mod console;
 mod gate; // server rules and account prompt (0.20.0)
 mod home; // root, Online, Co-op Story, Me and "Who do you play?" (0.20.0)
+#[cfg(test)]
+mod previews; // the menus as built, drawn to PNG
 mod tools;
 
 /// Release tag shown after the version in the HUD corner and About (change it with every release;
@@ -1566,11 +1568,17 @@ impl MpMenuController {
                 })
                 .collect()
         };
-        // The console and the scoreboard live here since the 0.20.0 home cards.
+        // The console and the scoreboard live here since the 0.20.0 home cards: on top, so a
+        // long player list never hides them (the cursor still starts on the first player).
         if self.session.is_connected() {
             use vicelink_mp_ui::icons::ui;
-            items.push(MenuItem::submenu("chat", format!("{}Console", ic(ui::BRIEF)), "chat").with_detail("Chat with everyone"));
-            items.push(MenuItem::submenu("scoreboard", format!("{}Scoreboard", ic(ui::PROGRESS)), "scoreboard").with_detail("Kills and deaths"));
+            items.splice(
+                0..0,
+                [
+                    MenuItem::submenu("chat", format!("{}Console", ic(ui::BRIEF)), "chat").with_detail("Chat with everyone"),
+                    MenuItem::submenu("scoreboard", format!("{}Scoreboard", ic(ui::PROGRESS)), "scoreboard").with_detail("Kills and deaths"),
+                ],
+            );
         }
 
         self.ui.with_menu_mut(|m| {
@@ -1583,6 +1591,8 @@ impl MpMenuController {
                         .iter()
                         .position(|i| i.id == prev_id && i.is_selectable())
                 {
+                    page.selected = idx;
+                } else if let Some(idx) = page.items.iter().position(|i| i.id.starts_with("player_") && i.is_selectable()) {
                     page.selected = idx;
                 } else {
                     page.select_first_selectable();
@@ -3279,7 +3289,7 @@ mod tests {
         assert_eq!(root_ids(&ctrl), vec!["players", "me", "switch_coop", "settings", "leave"]);
         assert_eq!(ctrl.ui.menu.page("root").unwrap().title, "Tide's game");
         let players: Vec<String> = ctrl.ui.menu.page("players").unwrap().items.iter().map(|i| i.id.clone()).collect();
-        assert_eq!(&players[2..], ["chat", "scoreboard"]);
+        assert_eq!(&players[..2], ["chat", "scoreboard"], "on top, before the players");
         // A guest: Host Rules is hidden (it changes nothing on someone else's server, 0.19.0).
         assert!(!ctrl.ui.menu.page("online").unwrap().items.iter().any(|i| i.id == "host_settings"));
 
@@ -3383,27 +3393,29 @@ mod tests {
         assert_eq!(host_ctrl.ui.menu.current_page_id(), "players");
 
         let players_page = host_ctrl.ui.menu.page("players").unwrap();
-        assert_eq!(players_page.items.len(), 3 + 2, "3 players, the console and the scoreboard");
-        assert_eq!(players_page.items[0].label, "Tide (you) (host) · 1 ms");
+        assert_eq!(players_page.items.len(), 2 + 3, "the console and the scoreboard, then 3 players");
+        assert_eq!((players_page.items[0].id.as_str(), players_page.items[1].id.as_str()), ("chat", "scoreboard"));
+        let rows = &players_page.items[2..];
+        assert_eq!(rows[0].label, "Tide (you) (host) · 1 ms");
         assert!(
-            !players_page.items[0].is_selectable(),
+            !rows[0].is_selectable(),
             "host must not be able to select/kick themselves"
         );
-        assert_eq!(players_page.items[1].label, "Alex · 46 ms");
-        assert!(players_page.items[1].is_selectable());
-        assert_eq!(players_page.items[2].label, "Bob");
-        assert!(players_page.items[2].is_selectable());
-        // Initial cursor skips non-selectable self and lands on Alex (index 1).
-        assert_eq!(players_page.selected, 1);
+        assert_eq!(rows[1].label, "Alex · 46 ms");
+        assert!(rows[1].is_selectable());
+        assert_eq!(rows[2].label, "Bob");
+        assert!(rows[2].is_selectable());
+        // Initial cursor skips the console rows and non-selectable self and lands on Alex.
+        assert_eq!(players_page.selected, 2 + 1);
 
-        // Move to Bob (index 2) and ensure a ping-only roster refresh preserves selection on Bob.
+        // Move to Bob and ensure a ping-only roster refresh preserves selection on Bob.
         host_ctrl.handle_event(InputEvent::Down);
-        assert_eq!(host_ctrl.ui.menu.page("players").unwrap().selected, 2);
+        assert_eq!(host_ctrl.ui.menu.page("players").unwrap().selected, 2 + 2);
         host_session.roster[2].ping_ms = 64;
         host_ctrl.sync_session(&host_session, &host_snap, None);
-        assert_eq!(host_ctrl.ui.menu.page("players").unwrap().selected, 2);
+        assert_eq!(host_ctrl.ui.menu.page("players").unwrap().selected, 2 + 2);
         assert_eq!(
-            host_ctrl.ui.menu.page("players").unwrap().items[2].label,
+            host_ctrl.ui.menu.page("players").unwrap().items[2 + 2].label,
             "Bob · 64 ms"
         );
 
@@ -3436,8 +3448,8 @@ mod tests {
         host_session.player_count = 1;
         host_ctrl.sync_session(&host_session, &host_snap, None);
         let page = host_ctrl.ui.menu.page("players").unwrap();
-        assert_eq!(page.selected_item().unwrap().id, "chat", "the cursor skips self");
-        assert!(!page.items[0].is_selectable());
+        assert_eq!(page.selected_item().unwrap().id, "chat", "no one else: the cursor goes to the console, never self");
+        assert!(!page.items[2].is_selectable());
         assert_eq!(host_ctrl.ui.menu.current_page_id(), "players");
 
         // 2. Non-host view: read-only list with (host), (you), and ping; Select does nothing.
@@ -3477,13 +3489,14 @@ mod tests {
         assert!(guest_ctrl.ui.menu.push_page("players"));
 
         let gpage = guest_ctrl.ui.menu.page("players").unwrap();
-        assert_eq!(gpage.items.len(), 3 + 2, "3 players, the console and the scoreboard");
+        assert_eq!(gpage.items.len(), 2 + 3, "the console and the scoreboard, then 3 players");
         // Others open a Player page (friend actions) for guests too; the guest's own row stays a label.
-        assert_eq!(gpage.items[0].label, "Tide (host) \u{00B7} 12 ms");
-        assert_eq!(gpage.items[1].label, "Alex (you)");
-        assert_eq!(gpage.items[1].right_text().as_deref(), Some("42 ms"));
-        assert!(!gpage.items[1].is_selectable());
-        assert_eq!(gpage.items[2].label, "Bob");
+        let rows = &gpage.items[2..];
+        assert_eq!(rows[0].label, "Tide (host) \u{00B7} 12 ms");
+        assert_eq!(rows[1].label, "Alex (you)");
+        assert_eq!(rows[1].right_text().as_deref(), Some("42 ms"));
+        assert!(!rows[1].is_selectable());
+        assert_eq!(rows[2].label, "Bob");
 
         // Opening another player as a guest never offers Kick.
         let fx_guest = guest_ctrl.handle_event(InputEvent::Select);

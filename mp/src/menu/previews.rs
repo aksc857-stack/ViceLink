@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The 0.20.0 menus as the mod builds them, drawn to PNG with made-up servers, news and players:
+//! `VICELINK_PREVIEW_DIR=<folder> cargo test -p vicelink-mp --lib render_real_menus -- --ignored`
+//! (`VICELINK_PREVIEW_ICONS=<icons.rgba>` adds the game's icons).
+
+use super::*;
+use crate::master::{ListedServer, ServerEntry as ListedEntry, ServerListing};
+use crate::net::probe::Ping;
+use vicelink_mp_ui::icons::{IconAtlas, NEWS_IMAGE_H, NEWS_IMAGE_W, set_icon_atlas};
+
+#[allow(clippy::too_many_arguments)]
+fn server(id: u8, name: &str, host: &str, players: u16, max: u16, ver: &str, addr: &str, f: impl FnOnce(&mut ListedServer)) -> ListedServer {
+    let mut s = ListedServer {
+        entry: ListedEntry {
+            server_id: format!("{id:032x}"),
+            name: name.into(),
+            host_name: host.into(),
+            players,
+            max_players: max,
+            mp_version: ver.into(),
+            proto_version: u32::from(vicelink_mp_proto::PROTO_VERSION),
+            address: addr.into(),
+            uses_tunnel: addr.starts_with("https://"),
+            ..Default::default()
+        },
+        listing: ServerListing { caps: Some(vicelink_mp_proto::caps::ALL_V3), ..Default::default() },
+    };
+    f(&mut s);
+    s
+}
+
+fn servers() -> Vec<ListedServer> {
+    let text = |s: &str| Some(s.to_owned());
+    let tags = |t: &[&str]| t.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+    vec![
+        server(1, "Night Market Roleplay", "Lumi", 16, 16, MP_VERSION, "198.51.100.2:27460", |s| {
+            s.listing.description = text("Serious roleplay downtown. Apply for an account first.");
+            s.listing.tags = tags(&["roleplay"]);
+            s.listing.uptime_s = Some(6 * 86_400 + 3600);
+            s.listing.requires_account = true;
+        }),
+        server(2, "Sunset Drive Free Roam", "Nova", 12, 32, MP_VERSION, "https://sunset-drive.trycloudflare.com", |s| {
+            s.entry.region = Some("EU-West".into());
+            s.listing.description = text("Relaxed free roam on the coast. Races at the pier every evening, no griefing, friendly staff.");
+            s.listing.tags = tags(&["freeroam", "chill", "racing"]);
+            s.listing.uptime_s = Some(2 * 86_400 + 5 * 3600);
+            s.listing.website = text("https://sunset-drive.example.org");
+        }),
+        server(3, "Ocean Beach Racing", "Remy", 6, 8, MP_VERSION, "203.0.113.5:27460", |s| {
+            s.entry.region = Some("US-East".into());
+            s.listing.description = text("Street races and drift nights. Ask for the password on our page.");
+            s.listing.tags = tags(&["racing", "drift"]);
+            s.listing.uptime_s = Some(86_400 + 2 * 3600);
+            s.listing.password = true;
+            s.listing.mods_count = 2;
+            s.listing.website = text("https://oceanbeach.example.net");
+        }),
+        server(4, "Kai's Story", "Kai", 3, 6, MP_VERSION, "https://kai-story.trycloudflare.com", |s| {
+            s.entry.coop = true;
+            s.listing.description = text("Chapter 1 with friends. We play most evenings.");
+            s.listing.tags = tags(&["coop", "chill"]);
+            s.listing.uptime_s = Some(5 * 3600 + 12 * 60);
+        }),
+        server(5, "Harbor Duels 1v1", "Ivo", 3, 10, "0.19.0", "https://harbor-duels.trycloudflare.com", |s| {
+            s.listing.tags = tags(&["duel", "pvp"]);
+            s.listing.uptime_s = Some(3 * 3600 + 40 * 60);
+            s.listing.caps = Some(vicelink_mp_proto::caps::ALL_V3 & !vicelink_mp_proto::caps::VOICE);
+        }),
+        server(6, "Palm Grove Cruise", "Teo", 0, 8, MP_VERSION, "192.0.2.44:27460", |s| {
+            s.entry.region = Some("ASIA".into());
+            s.listing.description = text("Slow cruising and car meets.");
+            s.listing.tags = tags(&["chill"]);
+            s.listing.uptime_s = Some(40 * 60);
+        }),
+    ]
+}
+
+/// A made-up 512 x 288 picture: a sunset gradient with a sea line.
+fn picture() -> Vec<u8> {
+    let (w, h) = (NEWS_IMAGE_W as usize, NEWS_IMAGE_H as usize);
+    let mut px = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let t = y as f32 / h as f32;
+            let sea = y > h * 2 / 3;
+            let (r, g, b) = if sea { (20.0, 60.0 + 40.0 * t, 110.0 + 30.0 * t) } else { (255.0 - 60.0 * t, 120.0 + 60.0 * (1.0 - t), 90.0 + 120.0 * t) };
+            let sun = ((x as f32 - 330.0).powi(2) + (y as f32 - 170.0).powi(2)).sqrt() < 46.0 && !sea;
+            let i = (y * w + x) * 4;
+            px[i..i + 4].copy_from_slice(&if sun { [255, 236, 170, 255] } else { [r as u8, g as u8, b as u8, 255] });
+        }
+    }
+    px
+}
+
+/// Kai is a friend in the drawn screens (the friend list is global: never in the parallel tests).
+static WITH_FRIEND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn controller() -> MpMenuController {
+    let mut cfg = MpConfig { player_name: "Tide".into(), ..Default::default() };
+    if WITH_FRIEND.load(std::sync::atomic::Ordering::Relaxed) {
+        cfg.friends = vec![crate::friends::Friend { name: "Kai".into(), tag: 1234, id: None }];
+    }
+    MpMenuController::new(cfg, AboutSnapshot::default())
+}
+
+/// Opens the list with the made-up servers, pings and news (picture on the "GPU" already).
+fn with_list(c: &mut MpMenuController) {
+    c.handle_event(InputEvent::ToggleOpen);
+    c.ui.with_menu_mut(|m| m.page_stack = vec!["root".into(), "online".into(), "browser".into()]);
+    let mut fx = MenuSideEffects::default();
+    c.begin_browser_refresh(&mut fx);
+    c.apply_browser_result(Ok(servers()));
+    let (round, _) = c.take_ping_targets().expect("pings");
+    for (name, ms) in [("Night Market Roleplay", 140), ("Sunset Drive Free Roam", 38), ("Ocean Beach Racing", 92), ("Kai's Story", 54), ("Palm Grove Cruise", 230)] {
+        let row = c.browser_rows().iter().position(|r| r.name == name).expect("row");
+        c.apply_ping(round, row, Ping::Ms(ms));
+    }
+    let feed = crate::news::parse(
+        200,
+        br#"{"version_latest":"0.20.0","items":[
+            {"date":"2026-12-14","title":"New menus are here","lines":["Online, Co-op Story and Me on the first page","One Server Browser for every server, Co-op ones marked","Everything about a server on the right before you join"],"image":"menus"},
+            {"date":"2026-12-01","title":"Server owners","lines":["Descriptions, tags, websites and icons in the list","Bans and rules pages"]}]}"#,
+    )
+    .expect("feed");
+    let (seq, _) = c.apply_news(Ok(feed)).expect("picture");
+    c.news_image_ready(seq);
+}
+
+fn select(c: &mut MpMenuController, id: &str) {
+    c.ui.with_menu_mut(|m| {
+        let p = m.current_page_mut().expect("page");
+        p.selected = p.items.iter().position(|i| i.id == id).unwrap_or_else(|| panic!("{id}"));
+        p.sync_scroll();
+    });
+}
+
+fn select_server(c: &mut MpMenuController, name: &str) {
+    let row = c.browser_rows().iter().position(|r| r.name == name).expect("row");
+    select(c, &format!("browser_server_{row}"));
+}
+
+fn open(c: &mut MpMenuController, stack: &[&str]) {
+    c.ui.with_menu_mut(|m| {
+        m.page_stack = stack.iter().map(|s| (*s).to_owned()).collect();
+        if !m.is_open() {
+            m.open_menu();
+        }
+    });
+}
+
+fn connected(server: &str, players: u16, hosting: bool) -> SessionSnapshot {
+    let names = ["Tide", "Kai", "Lumi", "Nova", "Remy", "Ivo", "Teo", "Ava", "Bo", "Cy", "Dee", "Eli"];
+    SessionSnapshot {
+        state: SessionState::Connected,
+        local_player_id: 1,
+        local_player_name: "Tide".into(),
+        server_name: server.into(),
+        host_name: "Kai".into(),
+        max_players: 32,
+        player_count: usize::from(players),
+        rtt_ms: Some(38),
+        is_hosting: hosting,
+        roster: (0..players).map(|i| RosterPlayer { id: i + 1, name: names[usize::from(i) % names.len()].into(), ping_ms: 20 + i * 7 }).collect(),
+        ..SessionSnapshot::default()
+    }
+}
+
+/// Each screen: name, and the controller in that state.
+fn screens() -> Vec<(&'static str, MpMenuController)> {
+    let mut v = Vec::new();
+    let mut c = controller();
+    with_list(&mut c);
+    open(&mut c, &["root"]);
+    v.push(("v01-home", c));
+    for (name, page, sel) in [("v02-online", "online", "browser"), ("v03-coop", "coop", "story_char"), ("v04-who-do-you-play", "story_char", "story_0"), ("v05-me", "me", "friends")] {
+        let mut c = controller();
+        with_list(&mut c);
+        open(&mut c, &["root", page]);
+        select(&mut c, sel);
+        v.push((name, c));
+    }
+    let mut c = controller();
+    with_list(&mut c);
+    select(&mut c, "browser_refresh");
+    v.push(("v06-browser-news", c));
+    let mut c = controller();
+    with_list(&mut c);
+    c.apply_news(Err("no answer from the news server".into()));
+    select(&mut c, "browser_refresh");
+    v.push(("v07-browser-news-fallback", c));
+    let mut c = controller();
+    with_list(&mut c);
+    select_server(&mut c, "Kai's Story");
+    v.push(("v08-browser-coop-selected", c));
+    let mut c = controller();
+    with_list(&mut c);
+    let mut fx = MenuSideEffects::default();
+    c.apply_action(UiAction::ToggleChanged { id: "bf_hide_empty".into(), value: true }, &mut fx);
+    select_server(&mut c, "Ocean Beach Racing");
+    v.push(("v09-browser-locked-selected", c));
+    let mut c = controller();
+    with_list(&mut c);
+    c.apply_action(UiAction::ChoiceChanged { id: "browser_sort".into(), index: 2, value: String::new() }, &mut fx);
+    select_server(&mut c, "Sunset Drive Free Roam");
+    v.push(("v10-browser-sorted-by-players", c));
+
+    let mut c = controller();
+    crate::free_tools::set_allowed(true);
+    c.sync_session(&connected("Sunset Drive Free Roam", 12, false), &HostStatusSnapshot::idle(true), None);
+    crate::free_tools::set_allowed(false);
+    open(&mut c, &["root"]);
+    v.push(("v11-in-online-game", c));
+    let mut c = controller();
+    crate::coop::set_active(true);
+    c.sync_session(&connected("Kai's Story", 3, false), &HostStatusSnapshot::idle(true), None);
+    crate::coop::set_active(false);
+    open(&mut c, &["root"]);
+    v.push(("v12-in-coop-game", c));
+
+    // Beyond the proposal: the password page, and Host a Co-op Game.
+    let mut c = controller();
+    with_list(&mut c);
+    select_server(&mut c, "Ocean Beach Racing");
+    c.handle_event(InputEvent::Select);
+    v.push(("v13-password-prompt", c));
+    let mut c = controller();
+    open(&mut c, &["root", "coop"]);
+    select(&mut c, "host_coop_game");
+    c.handle_event(InputEvent::Select);
+    v.push(("v14-host-coop-game", c));
+    let mut c = controller();
+    c.sync_session(&connected("Sunset Drive Free Roam", 12, false), &HostStatusSnapshot::idle(true), None);
+    open(&mut c, &["root", "players"]);
+    v.push(("v15-players-console-scoreboard", c));
+    v
+}
+
+#[test]
+fn real_menus_fit_the_quad_budget() {
+    let atlas = vicelink_mp_ui::FontAtlas::builtin();
+    for (name, c) in screens() {
+        let out = vicelink_mp_ui::build_layout(&c.ui, &atlas, 1920, 1080);
+        assert!(out.quads.len() <= vicelink_mp_ui::MAX_QUADS, "{name}: {} quads", out.quads.len());
+        assert!(out.menu_panel.is_some(), "{name}: menu drawn");
+    }
+}
+
+#[test]
+#[ignore = "writes PNG previews; run with --ignored"]
+fn render_real_menus() {
+    let dir = std::path::PathBuf::from(std::env::var("VICELINK_PREVIEW_DIR").unwrap_or_else(|_| "target/ui-previews".into()));
+    std::fs::create_dir_all(&dir).expect("preview dir");
+    let icons = std::env::var("VICELINK_PREVIEW_ICONS").ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| IconAtlas::parse(&b));
+    set_icon_atlas(IconAtlas::with_banner(icons).with_news_image(&picture()).expect("picture size"));
+    WITH_FRIEND.store(true, std::sync::atomic::Ordering::Relaxed);
+    for (name, c) in screens() {
+        std::fs::write(dir.join(format!("{name}.png")), vicelink_mp_ui::preview::render_png(&c.ui, 1920, 1080)).expect("write png");
+        println!("{name}");
+    }
+}

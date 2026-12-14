@@ -18,8 +18,9 @@ pub mod nameplates;
 mod duel_overlay;
 mod overlays;
 mod theme;
-#[cfg(test)]
-mod preview;
+/// CPU previews of the menus (tests, and the `preview` feature for the mod's tests).
+#[cfg(any(test, feature = "preview"))]
+pub mod preview;
 pub mod quad;
 pub mod renderer;
 

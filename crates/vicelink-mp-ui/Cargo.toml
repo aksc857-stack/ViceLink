@@ -6,6 +6,10 @@ rust-version = "1.88"
 license = "GPL-3.0-or-later"
 description = "Minimal D3D12 instanced glyph-atlas overlay and pure-Rust retained UI model for GotTwoApples MP."
 
+[features]
+# The CPU preview rasterizer, for tests that render menus to PNG (never in the DLL).
+preview = []
+
 [dependencies]
 
 [target.'cfg(windows)'.dependencies]
