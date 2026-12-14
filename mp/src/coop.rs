@@ -416,3 +416,20 @@ mod pause_tests {
         assert!(pause_step(9_000 + HOLD_MAX_MS, 9_990, 0, 2, 9_000, 0).release.is_some());
     }
 }
+
+// ---- Story character picks (0.20.0 menu "Who do you play?") ---------------------------------
+
+/// One story character on the "Who do you play?" page: `who` 0 Jason, 1 Lucia, 2 your own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StoryPick { pub who: u8, pub players: Vec<String>, pub can_pick: bool, pub note: String }
+
+/// Who plays whom in this story (empty: nobody known, every card is free).
+pub fn story_picks() -> Vec<StoryPick> { Vec::new() } // filled by the co-op backend
+
+/// The player picked `who` on the "Who do you play?" page.
+pub fn request_pick(who: u8) {
+    // Filled by the co-op backend; for now the pick is only noted.
+    if let Some(log) = crate::runtime::try_logger() {
+        log.info(format!("[coop] story character picked: {}", ["Jason", "Lucia", "own character"].get(usize::from(who)).copied().unwrap_or("unknown")));
+    }
+}

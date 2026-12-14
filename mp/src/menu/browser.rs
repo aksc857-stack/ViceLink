@@ -1,15 +1,14 @@
-//! Server Browser (0.20.0): server cards with a compatibility badge and a real ping, filters and
-//! pages, and a server page with everything the list knows, Copy address, and Join (with a
-//! password field for a locked server). Server icons are not drawn: the mod has no image decoder
-//! (`docs/CONTENT-PACKS.md`), so each card shows the name's initial instead.
+//! Server Browser (0.20.0): two panes. The list on the left (one scrolling list, every server)
+//! with a compatibility badge and a real ping; on the right everything the list knows about the
+//! selected server, or the news. Sort and Filters sit in a toolbar. Enter joins (a locked server
+//! asks for its password first), Right copies the link or address. Server icons are not drawn:
+//! the mod has no image decoder (`docs/CONTENT-PACKS.md`), so each card shows the name's initial.
 
 use super::*;
 use crate::master::ListedServer;
 use crate::net::probe::{self, Ping};
 use vicelink_mp_proto::{PROTO_VERSION, caps, listing};
-
-/// Server cards per page (with Filters and the page switch it fits the list's 8 cards).
-pub const PAGE_SIZE: usize = 6;
+use vicelink_mp_ui::ServerDetails;
 
 /// How a server fits this game, worst first in [`Compat::level`] order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -243,16 +242,18 @@ pub fn ping_text(p: Option<&Ping>, tunnel: bool) -> String {
     }
 }
 
+/// Toolbar sort; servers without a measured ping go last in either ping order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Sort {
-    /// The list's order (most players first), friends' servers on top.
     #[default]
-    List,
-    LowestPing,
+    BestPing,
+    WorstPing,
     MostPlayers,
+    FewestPlayers,
 }
 
-const SORT_NAMES: [&str; 3] = ["List order", "Lowest ping", "Most players"];
+const SORTS: [Sort; 4] = [Sort::BestPing, Sort::WorstPing, Sort::MostPlayers, Sort::FewestPlayers];
+const SORT_NAMES: [&str; 4] = ["Best ping", "Worst ping", "Most players", "Fewest players"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filters {
@@ -280,20 +281,18 @@ pub fn visible(rows: &[BrowserRow], f: &Filters) -> Vec<usize> {
                 && (f.tag.is_empty() || r.tags.contains(&f.tag))
         })
         .collect();
+    let ms = |i: usize| match rows[i].ping {
+        Some(Ping::Ms(ms)) => Some(ms),
+        _ => None,
+    };
+    // Stable sorts: equal rows keep the list's order (friends first).
     match f.sort {
-        Sort::List => {}
-        Sort::LowestPing => v.sort_by_key(|&i| match rows[i].ping {
-            Some(Ping::Ms(ms)) => ms,
-            _ => u32::MAX,
-        }),
+        Sort::BestPing => v.sort_by_key(|&i| (ms(i).is_none(), ms(i))),
+        Sort::WorstPing => v.sort_by_key(|&i| (ms(i).is_none(), std::cmp::Reverse(ms(i)))),
         Sort::MostPlayers => v.sort_by_key(|&i| std::cmp::Reverse(rows[i].players)),
+        Sort::FewestPlayers => v.sort_by_key(|&i| rows[i].players),
     }
     v
-}
-
-/// Pages for `n` rows (at least one).
-pub fn page_count(n: usize) -> usize {
-    n.div_ceil(PAGE_SIZE).max(1)
 }
 
 /// Everything the Server Browser pages keep.
@@ -301,10 +300,11 @@ pub fn page_count(n: usize) -> usize {
 pub(super) struct BrowserState {
     pub(super) rows: Vec<BrowserRow>,
     pub(super) loading: bool,
+    /// A list came back at least once.
+    fetched: bool,
     pub(super) error: Option<String>,
     filters: Filters,
-    page: usize,
-    /// Row on the server page.
+    /// Row being joined (or whose password is being asked for).
     open: Option<usize>,
     /// A page above the list is open: coming back must not fetch the list again.
     sub_page: bool,
@@ -317,9 +317,17 @@ pub(super) struct BrowserState {
     joined: Option<String>,
     /// Password typed on the server page for this address (memory only, never saved).
     password: Option<(String, String)>,
+    /// When the news was last asked for (at most once a minute).
+    news_at: Option<std::time::Instant>,
+    /// The news item whose picture is being fetched or uploaded, and the feed it belongs to.
+    news_image_item: Option<(u32, usize)>,
+    news_seq: u32,
 }
 
-/// The Filters page and the server page.
+/// The news is asked for at most this often (opening the list or Refresh).
+pub const NEWS_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The Filters page and the password prompt of a locked server.
 pub(super) fn browser_pages() -> Vec<MenuPage> {
     let tags = std::iter::once("Any".to_owned()).chain(listing::TAGS.iter().map(|t| (*t).to_owned())).collect();
     vec![
@@ -328,7 +336,6 @@ pub(super) fn browser_pages() -> Vec<MenuPage> {
             "Filters",
             vec![
                 MenuItem::text_input("bf_search", "Search Name", TextInputField::new("Part of a server's name", 32)),
-                MenuItem::choice("bf_sort", "Sort", SORT_NAMES.iter().map(|s| (*s).to_owned()).collect(), 0),
                 MenuItem::choice("bf_tag", "Tag", tags, 0),
                 MenuItem::toggle("bf_hide_full", "Hide Full", false),
                 MenuItem::toggle("bf_hide_empty", "Hide Empty", false),
@@ -336,7 +343,7 @@ pub(super) fn browser_pages() -> Vec<MenuPage> {
             ],
         )
         .with_wide(true),
-        MenuPage::new("browser_server", "Server", vec![MenuItem::label("bs_none", "", "")]).with_wide(true).with_max_visible_rows(14),
+        MenuPage::new("browser_server", "Password", vec![MenuItem::label("bs_none", "", "")]).with_wide(true),
     ]
 }
 
@@ -345,6 +352,7 @@ impl MpMenuController {
     pub fn apply_browser_result(&mut self, result: Result<Vec<ListedServer>, String>) {
         let b = &mut self.browser;
         b.loading = false;
+        b.fetched = true;
         b.ping_round = b.ping_round.wrapping_add(1);
         b.ping_targets = None;
         match result {
@@ -376,6 +384,53 @@ impl MpMenuController {
         }
         b.open = None;
         self.sync_browser_page();
+        self.sync_home_pages(); // the server count chips
+    }
+
+    /// `"6 servers"` for the Online cards, from the last list fetched (none before one or after an error).
+    pub(super) fn server_count_chip(&self) -> Option<(String, u8)> {
+        let b = &self.browser;
+        (b.fetched && b.error.is_none()).then(|| (if b.rows.len() == 1 { "1 server".to_owned() } else { format!("{} servers", b.rows.len()) }, 4))
+    }
+
+    /// The news panel: the fetched feed, or this version's built-in text with why the fetch
+    /// failed. Returns the feed's number and the picture to fetch (first item that has one).
+    pub fn apply_news(&mut self, result: Result<crate::news::Feed, String>) -> Option<(u32, String)> {
+        self.browser.news_seq = self.browser.news_seq.wrapping_add(1);
+        let seq = self.browser.news_seq;
+        self.browser.news_image_item = None;
+        let mut want = None;
+        let feed = match result {
+            Ok(feed) if !feed.items.is_empty() => {
+                if let Some((i, id)) = feed.items.iter().enumerate().find_map(|(i, (_, id))| id.clone().map(|id| (i, id))) {
+                    self.browser.news_image_item = Some((seq, i));
+                    want = Some((seq, id));
+                }
+                vicelink_mp_ui::NewsFeed { installed: MP_VERSION.into(), latest: feed.latest, items: feed.items.into_iter().map(|(item, _)| item).collect(), error: String::new() }
+            }
+            Ok(feed) => vicelink_mp_ui::NewsFeed { installed: MP_VERSION.into(), latest: feed.latest, items: crate::news::builtin(), error: String::new() },
+            Err(why) => vicelink_mp_ui::NewsFeed { installed: MP_VERSION.into(), latest: String::new(), items: crate::news::builtin(), error: sanitize_display_text(&why, 96) },
+        };
+        self.ui.with_menu_mut(|m| m.news = feed);
+        want
+    }
+
+    /// The picture of feed `seq` is on the GPU: its item shows it.
+    pub fn news_image_ready(&mut self, seq: u32) {
+        let Some((s, i)) = self.browser.news_image_item else { return };
+        if s != seq {
+            return;
+        }
+        self.ui.with_menu_mut(|m| {
+            if let Some(item) = m.news.items.get_mut(i) {
+                item.image = Some(vicelink_mp_ui::icons::NEWS_IMAGE_KEY);
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn browser_news_asked_long_ago(&mut self) {
+        self.browser.news_at = None;
     }
 
     /// Servers to ping for the list just shown, with its round (once per list).
@@ -392,12 +447,9 @@ impl MpMenuController {
         let Some(r) = self.browser.rows.get_mut(row) else { return };
         r.ping = Some(ping);
         self.sync_browser_page();
-        if self.browser.open == Some(row) {
-            self.sync_server_page();
-        }
     }
 
-    /// Current formatted rows (all of them; the page shows [`PAGE_SIZE`] at a time).
+    /// Current formatted rows (all of them, in fetch order).
     pub fn browser_rows(&self) -> &[BrowserRow] {
         &self.browser.rows
     }
@@ -410,9 +462,10 @@ impl MpMenuController {
         }
     }
 
-    /// Result of Copy address, shown on the server page.
+    /// A short note (Copy result, why a join did not start): in the toolbar and on the password page.
     pub fn set_browser_note(&mut self, msg: &str) {
         self.set_label_value("browser_server", "bs_note", msg);
+        self.set_item_label("browser", "browser_status", msg);
     }
 
     /// Remembers a "Banned ..." refusal from a server joined from the list (this game run only).
@@ -431,6 +484,10 @@ impl MpMenuController {
     }
 
     pub(super) fn begin_browser_refresh(&mut self, fx: &mut MenuSideEffects) {
+        if self.browser.news_at.is_none_or(|t| t.elapsed() >= NEWS_EVERY) {
+            self.browser.news_at = Some(std::time::Instant::now());
+            fx.refresh_news = true;
+        }
         self.browser.loading = true;
         self.browser.error = None;
         self.sync_browser_page();
@@ -456,21 +513,33 @@ impl MpMenuController {
     }
 
     pub(super) fn sync_browser_page(&mut self) {
+        use vicelink_mp_ui::icons::ui;
         let shown = visible(&self.browser.rows, &self.browser.filters);
-        let pages = page_count(shown.len());
-        self.browser.page = self.browser.page.min(pages - 1);
+        let sort = SORTS.iter().position(|&s| s == self.browser.filters.sort).unwrap_or(0);
         let mut items = vec![
-            MenuItem::action("browser_refresh", "Refresh"),
+            MenuItem::action("browser_refresh", format!("{}Refresh", ic(ui::PROGRESS))),
+            MenuItem::choice("browser_sort", format!("{}Sort", ic(ui::ARROW)), SORT_NAMES.iter().map(|s| (*s).to_owned()).collect(), sort),
+            MenuItem::submenu("browser_filters", format!("{}Filters", ic(ui::SETTINGS)), "browser_filters").with_detail(self.filter_summary()),
             MenuItem::label("browser_status", self.browser_status_text(shown.len()), ""),
         ];
-        if !self.browser.rows.is_empty() {
-            items.push(MenuItem::submenu("browser_filters", format!("Filters: {}", self.filter_summary()), "browser_filters"));
-        }
-        for &idx in shown.iter().skip(self.browser.page * PAGE_SIZE).take(PAGE_SIZE) {
+        for &idx in &shown {
             let row = &self.browser.rows[idx];
             let ping_ms = match row.ping {
                 Some(Ping::Ms(ms)) => ms,
                 _ => 0,
+            };
+            let details = ServerDetails {
+                coop: row.coop,
+                description: row.description.clone(),
+                tags: row.tags.clone(),
+                reason: row.compat.reason.clone(),
+                uptime: row.uptime_s.map(uptime_text).unwrap_or_default(),
+                ping_note: if ping_ms == 0 { ping_text(row.ping.as_ref(), row.uses_tunnel) } else { String::new() },
+                mods_count: u16::try_from(row.mods_count).unwrap_or(u16::MAX),
+                website: row.website.clone(),
+                password: row.password,
+                requires_account: row.requires_account,
+                cannot_join: !row.compat.can_join,
             };
             let ui_entry = UiServerEntry::new(&row.name, &row.address, row.players, row.max_players, ping_ms)
                 .with_host_name(&row.host_name)
@@ -479,11 +548,9 @@ impl MpMenuController {
                 .with_mp_version(&row.mp_version)
                 .with_is_full(row.is_full)
                 .with_version_mismatch(row.version_mismatch)
-                .with_badge(&row.compat.badge, row.compat.level as u8);
+                .with_badge(&row.compat.badge, row.compat.level as u8)
+                .with_details(details);
             items.push(MenuItem::server_row_with_label(browser_server_item_id(idx), &row.label, ui_entry));
-        }
-        if pages > 1 {
-            items.push(MenuItem::action("browser_page", format!("Page {} of {pages}: next page", self.browser.page + 1)));
         }
 
         self.ui.with_menu_mut(|m| {
@@ -502,96 +569,63 @@ impl MpMenuController {
         });
     }
 
+    /// What the Filters button shows next to its name (empty: none).
     fn filter_summary(&self) -> String {
         let f = &self.browser.filters;
         let mut parts: Vec<String> = Vec::new();
         if !f.search.is_empty() {
             parts.push(format!("\"{}\"", f.search));
         }
-        if f.sort != Sort::List {
-            parts.push(SORT_NAMES[f.sort as usize].to_owned());
-        }
         if !f.tag.is_empty() {
             parts.push(f.tag.clone());
         }
-        for (on, name) in [(f.hide_full, "no full"), (f.hide_empty, "no empty"), (f.compatible_only, "joinable only")] {
+        for (on, name) in [(f.hide_full, "Hide full"), (f.hide_empty, "Hide empty"), (f.compatible_only, "Joinable only")] {
             if on {
                 parts.push(name.to_owned());
             }
         }
-        if parts.is_empty() { "none".to_owned() } else { parts.join(", ") }
+        parts.join(", ")
     }
 
-    /// Rebuilds the server page for the open row.
-    fn sync_server_page(&mut self) {
+    /// The password prompt for the open row.
+    fn sync_password_page(&mut self) {
         let Some(row) = self.browser.open.and_then(|i| self.browser.rows.get(i)).cloned() else { return };
-        let c = &row.compat;
-        let state = match c.level {
-            Level::Green => "Can join",
-            Level::Yellow => "Joins, but",
-            Level::Red if c.can_join => "Can't join as is",
-            Level::Red => "Can't join",
-        };
-        // Long text gets whole rows (wrapped like the rules page); short facts are label + value.
-        let mut items = vec![MenuItem::label("bs_compat", state, "")];
-        if c.level != Level::Green {
-            items.extend(super::gate::wrap(&c.reason).into_iter().enumerate().map(|(i, l)| MenuItem::label(format!("bs_reason_{i}"), l, "")));
+        let mut join = MenuItem::action("bs_join", "Join");
+        if row.requires_account {
+            join = join.with_detail("The server asks you to sign in after you join");
         }
-        for (i, line) in super::gate::wrap(&row.description).into_iter().filter(|l| !l.is_empty()).enumerate() {
-            items.push(MenuItem::label(format!("bs_desc_{i}"), line, ""));
-        }
-        let mut facts = vec![
-            ("Version", if row.mp_version.is_empty() { "unknown".to_owned() } else { format!("v{}", row.mp_version.trim_start_matches(['v', 'V'])) }),
-            ("Players", format!("{} / {}", row.players, row.max_players)),
-            ("Ping", ping_text(row.ping.as_ref(), row.uses_tunnel)),
-            ("Connection", if row.uses_tunnel { "Cloudflare tunnel (IP hidden)".to_owned() } else { "Direct (the owner published this address)".to_owned() }),
+        let items = vec![
+            MenuItem::text_input("bs_pw", "Password", TextInputField::new("This server is locked", 64).masked()),
+            join,
+            MenuItem::label("bs_note", "", ""),
         ];
-        if !row.host_name.is_empty() {
-            facts.push(("Host", row.host_name.clone()));
-        }
-        if !row.tags.is_empty() || row.coop {
-            let mut tags = row.tags.clone();
-            if row.coop && !tags.iter().any(|t| t == "coop") {
-                tags.push("coop".into());
-            }
-            facts.push(("Tags", tags.join(", ")));
-        }
-        if let Some(s) = row.uptime_s {
-            facts.push(("Up For", uptime_text(s)));
-        }
-        if !row.region.is_empty() {
-            facts.push(("Region", row.region.clone()));
-        }
-        if row.mods_count > 0 {
-            facts.push(("Mods Needed", format!("{}: see the server's page", row.mods_count)));
-        }
-        if !row.website.is_empty() {
-            facts.push(("Website", row.website.clone()));
-        }
-        items.extend(facts.into_iter().map(|(k, v)| MenuItem::label(format!("bs_{}", k.to_ascii_lowercase().replace(' ', "_")), k, v)));
-        let copy = if row.uses_tunnel { "Copy Link" } else { "Copy Address" };
-        items.push(MenuItem::action("bs_copy", copy));
-        if row.password && c.can_join {
-            items.push(MenuItem::text_input("bs_pw", "Password", TextInputField::new("This server is locked", 64).masked()));
-        }
-        let join = MenuItem::action("bs_join", "Join").with_enabled(c.can_join);
-        items.push(if row.requires_account && c.can_join { join.with_detail("The server asks you to sign in after you join") } else { join });
-        items.push(MenuItem::label("bs_note", "", ""));
-        let name = row.name.clone();
         self.ui.with_menu_mut(|m| {
             if let Some(page) = m.page_mut("browser_server") {
-                page.title = name;
+                page.title = row.name;
                 page.items = items;
                 page.selected = 0;
-                // Land on Join (or the password field) when there is one.
-                if let Some(i) = page.items.iter().position(|i| (i.id == "bs_pw" || i.id == "bs_join") && i.is_selectable()) {
-                    page.selected = i;
-                } else {
-                    page.select_first_selectable();
-                }
                 page.sync_scroll();
             }
         });
+    }
+
+    /// Enter on a list row: join it, or ask for a locked server's password first.
+    fn enter_row(&mut self, idx: usize, fx: &mut MenuSideEffects) {
+        let Some(row) = self.browser.rows.get(idx) else { return };
+        if !row.compat.can_join {
+            // The detail panel already says why; nothing to do.
+            return;
+        }
+        self.browser.open = Some(idx);
+        if row.password {
+            self.browser.sub_page = true;
+            self.sync_password_page();
+            self.ui.with_menu_mut(|m| {
+                m.push_page("browser_server");
+            });
+        } else {
+            self.join_open_row(fx);
+        }
     }
 
     fn join_open_row(&mut self, fx: &mut MenuSideEffects) {
@@ -641,32 +675,24 @@ impl MpMenuController {
                 self.browser.sub_page = false;
                 false
             }
-            UiAction::ServerSelected(_) if self.ui.menu.current_page_id() == "browser" => {
+            UiAction::ServerSelected(_) | UiAction::ServerCopy(_) if self.ui.menu.current_page_id() == "browser" => {
                 let idx = self.ui.menu.page("browser").and_then(|p| p.selected_item()).and_then(|i| parse_browser_server_item_id(&i.id));
-                if let Some(idx) = idx.filter(|&i| i < self.browser.rows.len()) {
-                    self.browser.open = Some(idx);
-                    self.browser.sub_page = true;
-                    self.sync_server_page();
-                    self.ui.with_menu_mut(|m| {
-                        m.push_page("browser_server");
-                    });
+                let Some(idx) = idx.filter(|&i| i < self.browser.rows.len()) else { return true };
+                if matches!(action, UiAction::ServerCopy(_)) {
+                    // The tunnel link or the address the owner published; never logged.
+                    fx.session_action = Some(MenuSessionAction::CopyAddress(self.browser.rows[idx].address.clone()));
+                } else {
+                    self.enter_row(idx, fx);
                 }
                 true
             }
-            UiAction::Triggered(id) if id == "browser_page" => {
-                let pages = page_count(visible(&self.browser.rows, &self.browser.filters).len());
-                self.browser.page = (self.browser.page + 1) % pages;
+            UiAction::ChoiceChanged { id, index, .. } if id == "browser_sort" => {
+                self.browser.filters.sort = SORTS[(*index).min(SORTS.len() - 1)];
                 self.sync_browser_page();
                 true
             }
             UiAction::Triggered(id) if id == "bs_join" => {
                 self.join_open_row(fx);
-                true
-            }
-            UiAction::Triggered(id) if id == "bs_copy" => {
-                if let Some(row) = self.browser.open.and_then(|i| self.browser.rows.get(i)) {
-                    fx.session_action = Some(MenuSessionAction::CopyAddress(row.address.clone()));
-                }
                 true
             }
             // Enter in the password field joins.
@@ -679,12 +705,8 @@ impl MpMenuController {
                 self.filters_changed();
                 true
             }
-            UiAction::ChoiceChanged { id, index, value } if id == "bf_sort" || id == "bf_tag" => {
-                if id == "bf_sort" {
-                    self.browser.filters.sort = [Sort::List, Sort::LowestPing, Sort::MostPlayers][(*index).min(2)];
-                } else {
-                    self.browser.filters.tag = if *index == 0 { String::new() } else { value.clone() };
-                }
+            UiAction::ChoiceChanged { id, index, value } if id == "bf_tag" => {
+                self.browser.filters.tag = if *index == 0 { String::new() } else { value.clone() };
                 self.filters_changed();
                 true
             }
@@ -704,7 +726,6 @@ impl MpMenuController {
     }
 
     fn filters_changed(&mut self) {
-        self.browser.page = 0;
         self.sync_browser_page();
     }
 }
@@ -809,18 +830,20 @@ mod tests {
     #[test]
     fn filters_search_hide_tag_and_sort() {
         let r = rows();
-        assert_eq!(visible(&r, &Filters::default()), vec![0, 1, 2, 3]);
+        let list = Filters { sort: Sort::MostPlayers, ..Default::default() };
+        assert_eq!(visible(&r, &list), vec![2, 0, 3, 1]);
         assert_eq!(visible(&r, &Filters { search: " BETA ".into(), ..Default::default() }), vec![1]);
-        assert_eq!(visible(&r, &Filters { hide_full: true, hide_empty: true, ..Default::default() }), vec![0, 3]);
-        assert_eq!(visible(&r, &Filters { compatible_only: true, ..Default::default() }), vec![0, 1, 3], "full is red");
+        assert_eq!(visible(&r, &Filters { hide_full: true, hide_empty: true, ..Default::default() }), vec![3, 0]);
+        assert_eq!(visible(&r, &Filters { compatible_only: true, ..Default::default() }), vec![3, 0, 1], "full is red");
         assert_eq!(visible(&r, &Filters { tag: "roleplay".into(), ..Default::default() }), vec![0]);
-        assert_eq!(visible(&r, &Filters { sort: Sort::LowestPing, ..Default::default() }), vec![3, 0, 1, 2], "no ping last, list order kept");
+        assert_eq!(visible(&r, &Filters::default()), vec![3, 0, 1, 2], "best ping first; no ping last, list order kept");
+        assert_eq!(visible(&r, &Filters { sort: Sort::WorstPing, ..Default::default() }), vec![0, 3, 1, 2], "no ping still last");
         assert_eq!(visible(&r, &Filters { sort: Sort::MostPlayers, ..Default::default() }), vec![2, 0, 3, 1]);
+        assert_eq!(visible(&r, &Filters { sort: Sort::FewestPlayers, ..Default::default() }), vec![1, 3, 0, 2]);
     }
 
     #[test]
-    fn pages_cover_every_row() {
-        assert_eq!((page_count(0), page_count(1), page_count(PAGE_SIZE), page_count(PAGE_SIZE + 1)), (1, 1, 1, 2));
+    fn uptime_and_ping_text() {
         assert_eq!(uptime_text(30), "1 min");
         assert_eq!(uptime_text(2 * 3600 + 5 * 60), "2 h 5 min");
         assert_eq!(uptime_text(3 * 86_400 + 4 * 3600), "3 d 4 h");

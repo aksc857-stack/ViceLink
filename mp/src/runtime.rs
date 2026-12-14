@@ -47,6 +47,13 @@ pub static DLL_HMODULE: AtomicUsize = AtomicUsize::new(0);
 
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 static RENDERER: OnceLock<OverlayRenderer> = OnceLock::new();
+
+/// What the news thread sends back (0.20.0).
+enum NewsMsg {
+    Feed(Result<crate::news::Feed, String>),
+    /// The picture for feed number `.0` (raw RGBA of exactly `news::IMAGE_BYTES`).
+    Image(u32, Result<Vec<u8>, String>),
+}
 static PROFILER: OnceLock<MpProfiler> = OnceLock::new();
 static SESSION_BRIDGE: OnceLock<SharedSessionBridge> = OnceLock::new();
 static RUNTIME: OnceLock<Mutex<RuntimeHandles>> = OnceLock::new();
@@ -282,7 +289,10 @@ fn init_main() {
         }
     };
     // The Vice Link menu banner is built in; it shares the icon texture.
-    vicelink_mp_ui::icons::set_icon_atlas(vicelink_mp_ui::icons::IconAtlas::with_banner(icons));
+    // The news picture's place is kept blank from the start (filled when one is fetched).
+    let atlas = vicelink_mp_ui::icons::IconAtlas::with_banner(icons);
+    let blank = vec![0u8; crate::news::IMAGE_BYTES];
+    vicelink_mp_ui::icons::set_icon_atlas(atlas.with_news_image(&blank).expect("blank news picture has its exact size"));
 
     // 3. Load or create `mp.ini`.
     let (config, created_ini) = MpConfig::load_or_create(&paths.ini_path);
@@ -560,6 +570,12 @@ fn run_ui_input_loop(
     let (browser_tx, browser_rx) =
         std::sync::mpsc::channel::<(u64, Result<Vec<crate::master::ListedServer>, String>)>();
     let mut browser_fetch_seq: u64 = 0;
+    // News (0.20.0): the feed, then its picture, from one bounded thread at a time.
+    let (news_tx, news_rx) = std::sync::mpsc::channel::<NewsMsg>();
+    let mut news_in_flight = false;
+    // Picture handed to the renderer: (feed number, generation); shown once the GPU has it.
+    let mut news_upload: Option<(u32, u32)> = None;
+    let mut news_gen: u32 = 0;
     // Server Browser pings (0.20.0): answers by round, and the switch that stops an older round.
     let (ping_tx, ping_rx) = std::sync::mpsc::channel::<(u32, usize, crate::net::probe::Ping)>();
     let mut ping_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = None;
@@ -800,6 +816,7 @@ fn run_ui_input_loop(
                 combined.menu_closed |= step_fx.menu_closed;
                 combined.text_edit_ended |= step_fx.text_edit_ended;
                 combined.refresh_browser |= step_fx.refresh_browser;
+                combined.refresh_news |= step_fx.refresh_news;
             }
             combined
         } else {
@@ -821,6 +838,7 @@ fn run_ui_input_loop(
                 let pfx = ctrl.handle_event(paste_ev);
                 step_fx.save_config |= pfx.save_config;
                 step_fx.refresh_browser |= pfx.refresh_browser;
+                step_fx.refresh_news |= pfx.refresh_news;
                 if pfx.session_action.is_some() {
                     step_fx.session_action = pfx.session_action;
                 }
@@ -985,6 +1003,62 @@ fn run_ui_input_loop(
                 ctrl.apply_browser_result(res);
             }
         }
+        // News: the feed (16 KiB at most), then the first picture it names (exact size), each with
+        // the list's HTTP timeout; one thread at a time, so a slow Worker never piles them up.
+        if fx.refresh_news && !news_in_flight {
+            let master_url = ctrl.config.master_url.clone();
+            let tx = news_tx.clone();
+            let spawned = std::thread::Builder::new().name("mp-news".into()).spawn(move || {
+                let feed = crate::news::fetch(&master_url);
+                let _ = tx.send(NewsMsg::Feed(feed));
+            });
+            match spawned {
+                Ok(_) => news_in_flight = true,
+                Err(e) => {
+                    ctrl.apply_news(Err(format!("news thread failed: {e}")));
+                }
+            }
+        }
+        while let Ok(msg) = news_rx.try_recv() {
+            match msg {
+                NewsMsg::Feed(res) => {
+                    news_in_flight = false;
+                    if let Err(ref e) = res {
+                        logger.warn(format!("[news] not loaded, showing this version's notes: {e}"));
+                    }
+                    if let Some((seq, id)) = ctrl.apply_news(res) {
+                        let master_url = ctrl.config.master_url.clone();
+                        let tx = news_tx.clone();
+                        news_in_flight = std::thread::Builder::new()
+                            .name("mp-news-image".into())
+                            .spawn(move || {
+                                let _ = tx.send(NewsMsg::Image(seq, crate::news::fetch_image(&master_url, &id)));
+                            })
+                            .is_ok();
+                    }
+                }
+                NewsMsg::Image(seq, res) => {
+                    news_in_flight = false;
+                    match res {
+                        Ok(rgba) => {
+                            news_gen = news_gen.wrapping_add(1).max(1);
+                            if renderer().set_news_image(news_gen, rgba) {
+                                news_upload = Some((seq, news_gen));
+                            }
+                        }
+                        Err(e) => logger.warn(format!("[news] picture not loaded, text only: {e}")),
+                    }
+                }
+            }
+        }
+        // The picture is drawn only once the renderer copied it (the slot is blank before).
+        if let Some((seq, generation)) = news_upload
+            && renderer().news_image_uploaded() == generation
+        {
+            ctrl.news_image_ready(seq);
+            news_upload = None;
+        }
+
         // Ping the list just shown (bounded in `net::probe`); a newer list stops the older round.
         if let Some((round, targets)) = ctrl.take_ping_targets() {
             if let Some(old) = ping_cancel.take() {
@@ -1090,6 +1164,7 @@ fn run_ui_input_loop(
                         }
                     }
                 }
+                MenuSessionAction::PickStory(who) => crate::coop::request_pick(who),
                 MenuSessionAction::Join(raw, listed_key) => {
                     host_error = None;
                     match parse_join_target(&raw) {

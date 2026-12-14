@@ -11,6 +11,7 @@ use vicelink_mp_proto::MP_VERSION;
 mod browser; // Server Browser filters, pages, ping and the server page (0.20.0)
 mod console;
 mod gate; // server rules and account prompt (0.20.0)
+mod home; // root, Online, Co-op Story, Me and "Who do you play?" (0.20.0)
 mod tools;
 
 /// Release tag shown after the version in the HUD corner and About (change it with every release;
@@ -30,7 +31,7 @@ use crate::host::HostStatusSnapshot;
 use crate::master::{MAX_DISPLAY_CHARS, sanitize_display_text};
 use crate::session::{RosterPlayer, SessionSnapshot, SessionState, parse_join_target};
 
-pub use browser::{BrowserRow, Compat, Level as CompatLevel, PAGE_SIZE as BROWSER_PAGE_SIZE, format_browser_row};
+pub use browser::{BrowserRow, Compat, Level as CompatLevel, format_browser_row};
 
 /// Confirm dialog ID shown when turning `Public` on while `Cloudflare Tunnel` is off.
 pub const CONFIRM_PUBLIC_NO_TUNNEL_ID: &str = "confirm_public_no_tunnel";
@@ -100,6 +101,8 @@ pub enum MenuSessionAction {
     SendLogs(String),
     /// Copy a listed server's address or tunnel link (Server Browser, 0.20.0).
     CopyAddress(String),
+    /// "Who do you play?": 0 Jason, 1 Lucia, 2 your own character (0.20.0).
+    PickStory(u8),
 }
 
 /// Side effects requested by [`MpMenuController`] after processing input events.
@@ -121,6 +124,8 @@ pub struct MenuSideEffects {
     pub keybinds_changed: bool,
     /// Server Browser opened or Refresh pressed: fetch `/v1/servers` on a background thread.
     pub refresh_browser: bool,
+    /// Fetch the news (`/news`) too: at most once a minute (0.20.0).
+    pub refresh_news: bool,
     /// Account page: sign in, cancel or sign out (0.5.0).
     pub account_action: Option<AccountAction>,
 }
@@ -228,6 +233,8 @@ pub struct MpMenuController {
     rejoin_tried_ms: Option<u64>,
     /// Console tabs (0.20.0).
     console: console::ConsoleState,
+    /// What the home pages show now (0.20.0).
+    home: home::HomeView,
 }
 
 impl MpMenuController {
@@ -266,7 +273,11 @@ impl MpMenuController {
             server_notice: None,
             rejoin_tried_ms: None,
             console: console::ConsoleState::default(),
+            home: Default::default(),
         };
+        // This version's own news until the feed answers.
+        ctrl.ui.menu.news = vicelink_mp_ui::NewsFeed { installed: MP_VERSION.into(), items: crate::news::builtin(), ..Default::default() };
+        ctrl.sync_home_pages();
         ctrl.sync_console();
         ctrl.sync_character_pages();
         ctrl.sync_account_page();
@@ -352,6 +363,7 @@ impl MpMenuController {
         }
 
         if !session_changed && !host_changed && !notice_changed && !board_changed {
+            self.sync_home_pages(); // co-op, story picks and free tools change on their own
             return;
         }
 
@@ -374,14 +386,16 @@ impl MpMenuController {
 
         let now_connected = self.session.is_connected();
         if prev_connected != now_connected {
-            self.sync_root_session_items(now_connected);
+            if !now_connected {
+                self.selected_player_id = None;
+            }
             if now_connected {
                 self.force_picker_if_needed();
             }
         }
-        // Host Rules: shown while hosting or before joining anyone, hidden as a guest (0.19.0);
-        // Tools: shown where the server allows them.
-        self.sync_root_extras();
+        // Root cards follow the session; Host Rules only while hosting or before joining anyone
+        // (0.19.0), Tools where the server allows them.
+        self.sync_home_pages();
 
         if players_changed {
             self.sync_players_page();
@@ -917,7 +931,12 @@ impl MpMenuController {
 
     fn apply_action(&mut self, action: UiAction, fx: &mut MenuSideEffects) {
         // The join gate first: while the server holds us nothing else takes the input.
-        if self.gate_action(&action, fx) || self.tools_action(&action) || self.console_action(&action, fx) || self.browser_action(&action, fx) {
+        if self.gate_action(&action, fx)
+            || self.tools_action(&action)
+            || self.console_action(&action, fx)
+            || self.browser_action(&action, fx)
+            || self.home_action(&action, fx)
+        {
             return;
         }
         match action {
@@ -1456,7 +1475,7 @@ impl MpMenuController {
                 }
             }
             // Server rows open their page (`browser_action`).
-            UiAction::ServerSelected(_) => {}
+            UiAction::ServerSelected(_) | UiAction::ServerCopy(_) => {}
         }
     }
 
@@ -1506,83 +1525,8 @@ impl MpMenuController {
             && self.session.roster.iter().any(|p| p.id == player_id)
     }
 
-    fn sync_root_session_items(&mut self, connected: bool) {
-        if !connected {
-            self.selected_player_id = None;
-        }
-        self.ui.with_menu_mut(|m| {
-            if let Some(root) = m.page_mut("root") {
-                let prev_selected_id = root.selected_item().map(|i| i.id.clone());
-                let has_players = root.items.iter().any(|i| i.id == "players");
-                let has_leave = root.items.iter().any(|i| i.id == "leave");
-                let has_chat = root.items.iter().any(|i| i.id == "chat");
-
-                if connected {
-                    if !has_players {
-                        let insert_at = root
-                            .items
-                            .iter()
-                            .position(|i| i.id == "settings")
-                            .unwrap_or(root.items.len());
-                        root.items.insert(
-                            insert_at,
-                            MenuItem::submenu("players", format!("{}Players", ic(vicelink_mp_ui::icons::ui::GANGS)), "players").with_detail("Who's here"),
-                        );
-                        root.items.insert(
-                            insert_at + 1,
-                            MenuItem::submenu("scoreboard", format!("{}Scoreboard", ic(vicelink_mp_ui::icons::ui::PROGRESS)), "scoreboard").with_detail("Kills and deaths"),
-                        );
-                    }
-                    if !has_chat {
-                        let insert_at = root
-                            .items
-                            .iter()
-                            .position(|i| i.id == "settings")
-                            .unwrap_or(root.items.len());
-                        root.items
-                            .insert(insert_at, MenuItem::submenu("chat", format!("{}Chat", ic(vicelink_mp_ui::icons::ui::BRIEF)), "chat").with_detail("Talk to everyone"));
-                    }
-                    if !has_leave {
-                        root.items.push(MenuItem::action("leave", format!("{}Leave", ic(vicelink_mp_ui::icons::ui::QUIT))).with_detail("Back to story mode"));
-                    }
-                } else {
-                    if has_players || has_leave || has_chat {
-                        root.items.retain(|i| {
-                            !matches!(i.id.as_str(), "players" | "scoreboard" | "leave" | "chat")
-                        });
-                    }
-                }
-
-                if let Some(prev_id) = prev_selected_id
-                    && let Some(idx) = root
-                        .items
-                        .iter()
-                        .position(|i| i.id == prev_id && i.is_selectable())
-                {
-                    root.selected = idx;
-                } else if root.selected >= root.items.len()
-                    || !root
-                        .items
-                        .get(root.selected)
-                        .is_some_and(MenuItem::is_selectable)
-                {
-                    root.select_first_selectable();
-                }
-                root.sync_scroll();
-            }
-
-            if !connected {
-                while m.page_stack.len() > 1
-                    && matches!(m.current_page_id(), "players" | "player_action" | "chat" | "con_player")
-                {
-                    m.pop_page();
-                }
-            }
-        });
-    }
-
     fn sync_players_page(&mut self) {
-        let items: Vec<MenuItem> = if !self.session.is_connected() || self.session.roster.is_empty()
+        let mut items: Vec<MenuItem> = if !self.session.is_connected() || self.session.roster.is_empty()
         {
             vec![MenuItem::label("players_empty", "No players in session", "")]
         } else {
@@ -1622,6 +1566,12 @@ impl MpMenuController {
                 })
                 .collect()
         };
+        // The console and the scoreboard live here since the 0.20.0 home cards.
+        if self.session.is_connected() {
+            use vicelink_mp_ui::icons::ui;
+            items.push(MenuItem::submenu("chat", format!("{}Console", ic(ui::BRIEF)), "chat").with_detail("Chat with everyone"));
+            items.push(MenuItem::submenu("scoreboard", format!("{}Scoreboard", ic(ui::PROGRESS)), "scoreboard").with_detail("Kills and deaths"));
+        }
 
         self.ui.with_menu_mut(|m| {
             if let Some(page) = m.page_mut("players") {
@@ -2195,36 +2145,10 @@ fn build_mp_menu(
     host_status: &HostStatusSnapshot,
 ) -> Menu {
     use vicelink_mp_ui::icons::ui;
-    let tile = |id: &str, icon: u8, label: &str, target: &str, detail: &str| {
-        MenuItem::submenu(id, format!("{}{label}", ic(icon)), target).with_detail(detail)
-    };
-    let root = MenuPage::new(
-        "root",
-        "Main Menu",
-        vec![
-            tile("server_browser", ui::MAP, "Play Online", "browser", "Find a server"),
-            tile("host", ui::FLAG, "Host a Game", "host", "Friends join you"),
-            tile("host_settings", ui::RACING, "Host Rules", "host_settings", "PvP, duels, world"),
-            tile("join", ui::LOCATION, "Join by Link", "join", "Link or address"),
-            tile("friends", ui::STAR, "Friends", "friends", "Your crew"),
-            tile("settings", ui::SETTINGS, "Settings", "settings", "Keys, sound, voice"),
-            tile("profile", ui::PERSON, "Character", "profile", "Who you play as"),
-            tile("account", ui::SHIELD, "Account", "account", "Sign in with Fluxer"),
-            tile("about", ui::HELP, "About", "about", "Version and credits"),
-        ],
-    )
-    .with_tiles();
-
-    let browser = MenuPage::new(
-        "browser",
-        "Server Browser",
-        vec![
-            MenuItem::action("browser_refresh", "Refresh"),
-            MenuItem::label("browser_status", "Loading", ""),
-        ],
-    )
-    .with_max_visible_rows(12)
-    .with_wide(true);
+    // Rows are filled by `sync_browser_page` (toolbar first) once the page opens.
+    let browser = MenuPage::new("browser", "Server Browser", vec![MenuItem::label("browser_status", "Loading", "")])
+        .with_max_visible_rows(8)
+        .with_split();
 
     let mut host_items = vec![
         MenuItem::action("host_start", "Start Hosting").with_enabled(!host_status.active),
@@ -2232,6 +2156,7 @@ fn build_mp_menu(
         MenuItem::action("host_copy_link", "Copy Link")
             .with_enabled(host_status.active && host_status.share_link.is_some()),
         MenuItem::action("host_stop", "Stop Hosting").with_enabled(host_status.active),
+        MenuItem::submenu("host_rules", "Host Rules", "host_settings").with_detail("PvP, duels, world"),
         MenuItem::label("host_status", "Status", &host_status.status_line),
         MenuItem::label("host_note", "Network", &host_status.note_line),
     ];
@@ -2581,8 +2506,8 @@ fn build_mp_menu(
     )
     .with_wide(true);
 
-    let mut pages = vec![
-        root,
+    let mut pages = home::home_pages();
+    pages.extend([
         profile,
         account,
         character,
@@ -2598,7 +2523,7 @@ fn build_mp_menu(
         chat,
         settings,
         about_page,
-    ];
+    ]);
     pages.extend(tools::tools_pages());
     pages.extend(browser::browser_pages());
     pages.push(console::detail_page());
@@ -2735,7 +2660,7 @@ mod tests {
             ..SessionSnapshot::default()
         };
         ctrl.sync_session(&connected, &HostStatusSnapshot::idle(true), None);
-        assert!(ctrl.ui.menu.page("root").unwrap().items.iter().any(|i| i.id == "chat"));
+        assert!(ctrl.ui.menu.page("players").unwrap().items.iter().any(|i| i.id == "chat"), "the console is on the Players page");
 
         assert!(ctrl.open_chat());
         assert!(ctrl.ui.menu.is_open());
@@ -2890,12 +2815,9 @@ mod tests {
         assert_eq!(ctrl.ui.hud.top_left, "");
         assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.20.0-pre");
 
-        // Navigate to Settings -> Preview HUD -> turn On.
-        ctrl.handle_event(InputEvent::Right); // Host
-        ctrl.handle_event(InputEvent::Right); // Host Settings
-        ctrl.handle_event(InputEvent::Right); // Join
-        ctrl.handle_event(InputEvent::Right); // Friends
-        ctrl.handle_event(InputEvent::Right); // Settings
+        // Navigate to Settings (first small card, under Online) -> Preview HUD -> turn On.
+        ctrl.handle_event(InputEvent::Down);
+        assert_eq!(ctrl.ui.menu.current_page().unwrap().selected_item().unwrap().id, "settings");
         ctrl.handle_event(InputEvent::Select);
         assert_eq!(ctrl.ui.menu.current_page_id(), "settings");
 
@@ -3219,24 +3141,16 @@ mod tests {
         let mut ctrl = test_controller_with_tunnel(false);
         ctrl.handle_event(InputEvent::ToggleOpen);
 
-        // Server Browser opens with Refresh on top and requests a background fetch.
-        let fx_browser = ctrl.handle_event(InputEvent::Select);
-        assert!(fx_browser.refresh_browser);
-        assert_eq!(ctrl.ui.menu.current_page_id(), "browser");
-        assert_eq!(
-            ctrl.ui.menu.current_page().unwrap().items[0].label,
-            "Refresh"
-        );
-        assert_eq!(
-            ctrl.ui.menu.current_page().unwrap().items[1].label,
-            "Loading"
-        );
-        ctrl.handle_event(InputEvent::Back);
-
-        // Host page: Start Hosting action + direct UPnP note when tunnel is off.
-        ctrl.handle_event(InputEvent::Right);
+        // Online -> Host a Free Roam Game: the host page with Co-op off.
+        assert_eq!(ctrl.ui.menu.current_page().unwrap().selected_item().unwrap().id, "online");
         ctrl.handle_event(InputEvent::Select);
+        assert_eq!(ctrl.ui.menu.current_page_id(), "online");
+        select_row(&mut ctrl, "host_online");
+        ctrl.config.coop = true;
+        let fx = ctrl.handle_event(InputEvent::Select);
+        assert!(fx.save_config && !ctrl.config.coop, "a free roam game");
         assert_eq!(ctrl.ui.menu.current_page_id(), "host");
+        assert_eq!(ctrl.ui.menu.current_page().unwrap().title, "Host a Free Roam Game");
         let host_page = ctrl.ui.menu.current_page().unwrap();
         assert_eq!(host_page.items[0].id, "host_start");
         assert_eq!(
@@ -3322,10 +3236,7 @@ mod tests {
         };
 
         // Idle -> Players hidden.
-        assert_eq!(
-            root_ids(&ctrl),
-            vec!["server_browser", "host", "host_settings", "join", "friends", "settings", "profile", "account", "about"]
-        );
+        assert_eq!(root_ids(&ctrl), vec!["online", "coop", "me", "settings", "about"]);
 
         // Connecting -> Players still hidden.
         let connecting = SessionSnapshot {
@@ -3364,24 +3275,13 @@ mod tests {
             ],
         };
         ctrl.sync_session(&connected, &HostStatusSnapshot::idle(true), None);
+        // An Online session's own cards; the console and scoreboard are on the Players page.
+        assert_eq!(root_ids(&ctrl), vec!["players", "me", "switch_coop", "settings", "leave"]);
+        assert_eq!(ctrl.ui.menu.page("root").unwrap().title, "Tide's game");
+        let players: Vec<String> = ctrl.ui.menu.page("players").unwrap().items.iter().map(|i| i.id.clone()).collect();
+        assert_eq!(&players[2..], ["chat", "scoreboard"]);
         // A guest: Host Rules is hidden (it changes nothing on someone else's server, 0.19.0).
-        assert_eq!(
-            root_ids(&ctrl),
-            vec![
-                "server_browser",
-                "host",
-                "join",
-                "friends",
-                "players",
-                "scoreboard",
-                "chat",
-                "settings",
-                "profile",
-                "account",
-                "about",
-                "leave"
-            ]
-        );
+        assert!(!ctrl.ui.menu.page("online").unwrap().items.iter().any(|i| i.id == "host_settings"));
 
         // Navigate into Players page, then simulate getting kicked by the host.
         ctrl.handle_event(InputEvent::ToggleOpen);
@@ -3401,10 +3301,8 @@ mod tests {
         );
 
         // Players and Leave removed; menu popped out of Players back to root.
-        assert_eq!(
-            root_ids(&ctrl),
-            vec!["server_browser", "host", "host_settings", "join", "friends", "settings", "profile", "account", "about"]
-        );
+        assert_eq!(root_ids(&ctrl), vec!["online", "coop", "me", "settings", "about"]);
+        assert!(ctrl.ui.menu.page("online").unwrap().items.iter().any(|i| i.id == "host_settings"));
         assert_eq!(ctrl.ui.menu.current_page_id(), "root");
 
         // Join status and HUD notice both show the exact kick reason.
@@ -3477,18 +3375,15 @@ mod tests {
         };
         host_ctrl.sync_session(&host_session, &host_snap, None);
 
-        // Open menu and navigate to Players via root submenu.
+        // Open menu: Players is the first card of an Online session (no Tools here).
         host_ctrl.handle_event(InputEvent::ToggleOpen);
-        host_ctrl.handle_event(InputEvent::Right); // host
-        host_ctrl.handle_event(InputEvent::Right); // host settings
-        host_ctrl.handle_event(InputEvent::Right); // join
-        host_ctrl.handle_event(InputEvent::Right); // friends
-        host_ctrl.handle_event(InputEvent::Right); // players
+        let root: Vec<&str> = host_ctrl.ui.menu.page("root").unwrap().items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(root, ["players", "me", "switch_coop", "host", "settings", "leave"], "hosting: Your Server too");
         host_ctrl.handle_event(InputEvent::Select);
         assert_eq!(host_ctrl.ui.menu.current_page_id(), "players");
 
         let players_page = host_ctrl.ui.menu.page("players").unwrap();
-        assert_eq!(players_page.items.len(), 3);
+        assert_eq!(players_page.items.len(), 3 + 2, "3 players, the console and the scoreboard");
         assert_eq!(players_page.items[0].label, "Tide (you) (host) · 1 ms");
         assert!(
             !players_page.items[0].is_selectable(),
@@ -3540,8 +3435,9 @@ mod tests {
         host_session.roster.retain(|p| p.id == 1);
         host_session.player_count = 1;
         host_ctrl.sync_session(&host_session, &host_snap, None);
-        let fx_self = host_ctrl.handle_event(InputEvent::Select);
-        assert_eq!(fx_self.session_action, None);
+        let page = host_ctrl.ui.menu.page("players").unwrap();
+        assert_eq!(page.selected_item().unwrap().id, "chat", "the cursor skips self");
+        assert!(!page.items[0].is_selectable());
         assert_eq!(host_ctrl.ui.menu.current_page_id(), "players");
 
         // 2. Non-host view: read-only list with (host), (you), and ping; Select does nothing.
@@ -3581,7 +3477,7 @@ mod tests {
         assert!(guest_ctrl.ui.menu.push_page("players"));
 
         let gpage = guest_ctrl.ui.menu.page("players").unwrap();
-        assert_eq!(gpage.items.len(), 3);
+        assert_eq!(gpage.items.len(), 3 + 2, "3 players, the console and the scoreboard");
         // Others open a Player page (friend actions) for guests too; the guest's own row stays a label.
         assert_eq!(gpage.items[0].label, "Tide (host) \u{00B7} 12 ms");
         assert_eq!(gpage.items[1].label, "Alex (you)");
@@ -3595,6 +3491,91 @@ mod tests {
         assert_eq!(guest_ctrl.ui.menu.current_page_id(), "player_action");
         let apage = guest_ctrl.ui.menu.page("player_action").unwrap();
         assert!(apage.items.iter().all(|i| i.id != "player_kick"), "guest must not see Kick");
+    }
+
+    #[test]
+    fn home_switch_host_and_story_cards() {
+        let mut ctrl = test_controller();
+        ctrl.handle_event(InputEvent::ToggleOpen);
+
+        // Co-op Story -> Host a Co-op Game: the host page with Co-op on.
+        select_row(&mut ctrl, "coop");
+        ctrl.handle_event(InputEvent::Select);
+        assert_eq!(ctrl.ui.menu.current_page_id(), "coop");
+        let ids: Vec<&str> = ctrl.ui.menu.current_page().unwrap().items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["story_char", "browser", "join", "host_coop_game"]);
+        select_row(&mut ctrl, "host_coop_game");
+        ctrl.config.coop = false;
+        let fx = ctrl.handle_event(InputEvent::Select);
+        assert!(fx.save_config && ctrl.config.coop);
+        assert_eq!(ctrl.ui.menu.current_page_id(), "host");
+        let toggle = ctrl.ui.menu.page("host").unwrap().items.iter().find(|i| i.id == "host_coop").unwrap().kind.clone();
+        assert!(matches!(toggle, MenuItemKind::Toggle { value: true, .. }));
+        assert!(ctrl.ui.menu.page("host").unwrap().items.iter().any(|i| i.id == "host_rules"));
+        ctrl.handle_event(InputEvent::Back);
+
+        // Story Character: every card free and pickable while nothing is known.
+        select_row(&mut ctrl, "story_char");
+        ctrl.handle_event(InputEvent::Select);
+        assert_eq!(ctrl.ui.menu.current_page_id(), "story_char");
+        assert_eq!(ctrl.ui.menu.current_page().unwrap().enter_hint.as_deref(), Some("Play as"));
+        ctrl.handle_event(InputEvent::Right);
+        assert_eq!(ctrl.handle_event(InputEvent::Select).session_action, Some(MenuSessionAction::PickStory(1)));
+
+        // In an Online session, Switch to Co-op leaves first and lands on the Co-op page.
+        let connected = SessionSnapshot {
+            state: SessionState::Connected,
+            local_player_id: 1,
+            local_player_name: "Tide".into(),
+            server_name: "Sunset".into(),
+            roster: vec![RosterPlayer { id: 1, name: "Tide".into(), ping_ms: 1 }],
+            ..SessionSnapshot::default()
+        };
+        ctrl.sync_session(&connected, &HostStatusSnapshot::idle(true), None);
+        assert_eq!(item(&ctrl, "root", "players").chip, Some(("1 here".into(), 4)));
+        ctrl.ui.with_menu_mut(|m| m.page_stack = vec!["root".into()]);
+        select_row(&mut ctrl, "switch_coop");
+        let fx = ctrl.handle_event(InputEvent::Select);
+        assert_eq!(fx.session_action, Some(MenuSessionAction::Leave));
+        assert_eq!(ctrl.ui.menu.page_stack, ["root", "coop"]);
+        ctrl.sync_session(&SessionSnapshot::default(), &HostStatusSnapshot::idle(true), None);
+        assert_eq!(ctrl.ui.menu.current_page_id(), "coop", "still there once the session ended");
+    }
+
+    #[test]
+    fn news_panel_feed_fallback_picture_and_once_a_minute() {
+        let mut ctrl = test_controller();
+        assert!(!ctrl.ui.menu.news.items.is_empty(), "this version's notes before any fetch");
+        assert_eq!(ctrl.ui.menu.news.installed, MP_VERSION);
+
+        // Opening the list asks for the news; Refresh within a minute does not.
+        assert!(open_browser(&mut ctrl).refresh_news);
+        select_row(&mut ctrl, "browser_refresh");
+        let fx = ctrl.handle_event(InputEvent::Select);
+        assert!(fx.refresh_browser && !fx.refresh_news);
+        ctrl.browser_news_asked_long_ago();
+        assert!(ctrl.handle_event(InputEvent::Select).refresh_news);
+
+        // A feed with a picture: the text shows now, the picture only once it is on the GPU.
+        let feed = crate::news::parse(200, br#"{"version_latest":"0.21.0","items":[{"date":"2026-12-14","title":"New menus","lines":["Online, Co-op Story, Me"],"image":"menus"},{"date":"2026-12-01","title":"Older","lines":[]}]}"#).unwrap();
+        let (seq, id) = ctrl.apply_news(Ok(feed)).expect("a picture to fetch");
+        assert_eq!(id, "menus");
+        let news = &ctrl.ui.menu.news;
+        assert_eq!((news.latest.as_str(), news.items.len(), news.error.as_str()), ("0.21.0", 2, ""));
+        assert!(news.update_available());
+        assert_eq!(news.items[0].image, None);
+        ctrl.news_image_ready(seq.wrapping_add(1));
+        assert_eq!(ctrl.ui.menu.news.items[0].image, None, "an older feed's picture is not used");
+        ctrl.news_image_ready(seq);
+        assert_eq!(ctrl.ui.menu.news.items[0].image, Some(vicelink_mp_ui::icons::NEWS_IMAGE_KEY));
+
+        // Failed: this version's notes, and why.
+        assert_eq!(ctrl.apply_news(Err("timed out".into())), None);
+        let news = &ctrl.ui.menu.news;
+        assert_eq!(news.error, "timed out");
+        assert_eq!(news.items, crate::news::builtin());
+        ctrl.news_image_ready(seq);
+        assert!(ctrl.ui.menu.news.items.iter().all(|i| i.image.is_none()));
     }
 
     #[test]
@@ -3637,29 +3618,50 @@ mod tests {
         }
     }
 
-    #[test]
-    fn browser_rows_status_server_page_copy_and_join() {
-        let mut ctrl = test_controller();
+    /// Home -> Online -> Server Browser.
+    fn open_browser(ctrl: &mut MpMenuController) -> MenuSideEffects {
         ctrl.handle_event(InputEvent::ToggleOpen);
+        select_row(ctrl, "online");
+        ctrl.handle_event(InputEvent::Select);
+        select_row(ctrl, "browser");
+        ctrl.handle_event(InputEvent::Select)
+    }
 
+    fn item<'a>(ctrl: &'a MpMenuController, page: &str, id: &str) -> &'a MenuItem {
+        ctrl.ui.menu.page(page).unwrap().items.iter().find(|i| i.id == id).unwrap_or_else(|| panic!("{id} on {page}"))
+    }
+
+    fn status(ctrl: &MpMenuController) -> String {
+        item(ctrl, "browser", "browser_status").label.clone()
+    }
+
+    #[test]
+    fn browser_rows_status_details_copy_and_join() {
+        let mut ctrl = test_controller();
         // Open Server Browser -> triggers refresh_browser & shows Loading.
-        let fx_open = ctrl.handle_event(InputEvent::Select);
+        let fx_open = open_browser(&mut ctrl);
         assert!(fx_open.refresh_browser);
         assert_eq!(ctrl.ui.menu.current_page_id(), "browser");
-        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[0].label, "Refresh");
-        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[1].label, "Loading");
+        let page = ctrl.ui.menu.page("browser").unwrap();
+        assert!(page.split);
+        let ids: Vec<&str> = page.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["browser_refresh", "browser_sort", "browser_filters", "browser_status"], "toolbar, then the status");
+        assert_eq!(status(&ctrl), "Loading");
+        assert!(item(&ctrl, "root", "online").chip.is_none(), "no count before a list");
 
         ctrl.apply_browser_result(Ok(vec![]));
-        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[1].label, "No public servers right now");
+        assert_eq!(status(&ctrl), "No public servers right now");
         assert!(ctrl.take_ping_targets().unwrap().1.is_empty());
         ctrl.apply_browser_result(Err("timed out".into()));
-        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[1].label, "Couldn't reach the server list: timed out");
+        assert_eq!(status(&ctrl), "Couldn't reach the server list: timed out");
         assert!(ctrl.take_ping_targets().is_none(), "nothing to ping after an error");
+        assert!(item(&ctrl, "online", "browser").chip.is_none(), "no count after an error");
 
         // Pressing Refresh triggers another fetch.
+        select_row(&mut ctrl, "browser_refresh");
         let fx_ref = ctrl.handle_event(InputEvent::Select);
         assert!(fx_ref.refresh_browser);
-        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[1].label, "Loading");
+        assert_eq!(status(&ctrl), "Loading");
 
         let older = "0.1.0"; // same major as ours: it joins, with a reason
         let mut servers = vec![
@@ -3668,20 +3670,28 @@ mod tests {
             make_entry("03", "Older Build", "Bob", 2, 8, older, "203.0.113.5:27460"),
         ];
         servers[1].entry.server_key = Some("ab".repeat(32));
+        servers[1].listing.description = Some("Chill drives".into());
+        servers[1].listing.uptime_s = Some(2 * 3600 + 300);
         ctrl.apply_browser_result(Ok(servers));
+        assert_eq!(item(&ctrl, "root", "online").chip, Some(("3 servers".into(), 4)), "home card counts the list");
+        assert_eq!(item(&ctrl, "online", "browser").chip, Some(("3 servers".into(), 4)));
 
         let page = ctrl.ui.menu.page("browser").unwrap();
-        assert_eq!(page.items[1].label, "3 servers");
-        assert_eq!(page.items[2].label, "Filters: none");
-        assert_eq!(page.items[3].label, "Full Lobby   8/8   Alice (full)");
-        assert_eq!(page.items[4].label, "Tide's session   3/8   Tide");
-        assert_eq!(page.items[5].label, format!("Older Build   2/8   Bob (v{older})"));
-        assert!(page.items[3..].iter().all(MenuItem::is_selectable), "every server opens its page, a full one too");
-        assert_eq!(page.items.len(), 6, "one page: no page switch");
+        assert_eq!(status(&ctrl), "3 servers");
+        assert_eq!(item(&ctrl, "browser", "browser_filters").detail, "", "no filters on");
+        let rows: Vec<&str> = page.items[4..].iter().map(|i| i.label.as_str()).collect();
+        // Best ping first; nothing is measured yet, so the list's order stays.
+        assert_eq!(rows, ["Full Lobby   8/8   Alice (full)", "Tide's session   3/8   Tide", &format!("Older Build   2/8   Bob (v{older})")]);
+        assert!(page.items[4..].iter().all(MenuItem::is_selectable), "every server shows its details, a full one too");
         let full = browser_entry(&ctrl, 0);
         assert_eq!((full.badge.as_str(), full.badge_level), ("Full", 2));
+        assert!(full.details.cannot_join);
+        assert_eq!(full.details.reason, "Server is full (8/8)");
         assert_eq!((browser_entry(&ctrl, 2).badge.as_str(), browser_entry(&ctrl, 2).badge_level), ("Older server", 1));
-        assert_eq!(browser_entry(&ctrl, 1).ping_ms, 0, "not measured yet");
+        let tide = browser_entry(&ctrl, 1);
+        assert_eq!(tide.ping_ms, 0, "not measured yet");
+        assert_eq!(tide.details.ping_note, "measuring...");
+        assert_eq!((tide.details.description.as_str(), tide.details.uptime.as_str()), ("Chill drives", "2 h 5 min"));
 
         // Every listed server is pinged once per list.
         let (round, targets) = ctrl.take_ping_targets().expect("ping round");
@@ -3690,24 +3700,16 @@ mod tests {
         ctrl.apply_ping(round, 1, crate::net::probe::Ping::Ms(42));
         ctrl.apply_ping(round.wrapping_sub(1), 2, crate::net::probe::Ping::Ms(9));
         assert_eq!(browser_entry(&ctrl, 1).ping_ms, 42);
+        assert_eq!(browser_entry(&ctrl, 1).details.ping_note, "", "the panel shows the number");
         assert_eq!(ctrl.browser_rows()[2].ping, None, "an older round's answer is dropped");
+        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[4].id, "browser_server_1", "measured first");
 
-        // Selecting Tide's session opens its page; Join there joins with the listed key.
+        // Right on a row copies its link (the tunnel link here), Enter joins with the listed key.
         select_row(&mut ctrl, "browser_server_1");
-        let fx = ctrl.handle_event(InputEvent::Select);
-        assert_eq!(fx.session_action, None);
-        assert_eq!(ctrl.ui.menu.current_page_id(), "browser_server");
-        let sp = ctrl.ui.menu.page("browser_server").unwrap();
-        assert_eq!(sp.title, "Tide's session");
-        let value = |id: &str| match &sp.items.iter().find(|i| i.id == id).unwrap().kind {
-            MenuItemKind::Label { value } => value.clone(),
-            _ => panic!("{id} is not a label"),
-        };
-        assert_eq!(sp.items[0].label, "Can join");
-        assert_eq!(value("bs_ping"), "42 ms");
-        assert_eq!(value("bs_connection"), "Cloudflare tunnel (IP hidden)");
-        assert_eq!(sp.items.iter().find(|i| i.id == "bs_copy").unwrap().label, "Copy Link");
-        assert_eq!(sp.selected_item().unwrap().id, "bs_join");
+        let fx_copy = ctrl.handle_event(InputEvent::Right);
+        assert_eq!(fx_copy.session_action, Some(MenuSessionAction::CopyAddress("https://tide-room.trycloudflare.com".into())));
+        ctrl.set_browser_note("Copied");
+        assert_eq!(status(&ctrl), "Copied");
         let fx_join = ctrl.handle_event(InputEvent::Select);
         assert_eq!(
             fx_join.session_action,
@@ -3716,106 +3718,94 @@ mod tests {
         assert!(fx_join.save_config && fx_join.menu_closed && !ctrl.ui.menu.is_open());
         assert_eq!(ctrl.config.last_server, "https://tide-room.trycloudflare.com");
 
-        // Back from a server page keeps the list (no new fetch, pings kept).
-        ctrl.handle_event(InputEvent::ToggleOpen);
-        let fx_back = ctrl.handle_event(InputEvent::Back);
+        // Reopened on the list: fetched again, the rows (and pings) stay until the answer.
+        let fx_back = ctrl.handle_event(InputEvent::ToggleOpen);
         assert_eq!(ctrl.ui.menu.current_page_id(), "browser");
-        assert!(!fx_back.refresh_browser);
+        assert!(fx_back.refresh_browser);
         assert_eq!(browser_entry(&ctrl, 1).ping_ms, 42);
 
-        // A full server: its page says why, no Join; Copy Address still works.
+        // A full server: Enter does nothing (the panel says why); Copy still works.
         select_row(&mut ctrl, "browser_server_0");
-        ctrl.handle_event(InputEvent::Select);
-        let sp = ctrl.ui.menu.page("browser_server").unwrap();
-        assert_eq!((sp.items[0].label.as_str(), sp.items[1].label.as_str()), ("Can't join", "Server is full (8/8)"));
-        assert!(!sp.items.iter().find(|i| i.id == "bs_join").unwrap().is_selectable());
-        select_row(&mut ctrl, "bs_copy");
-        let fx_copy = ctrl.handle_event(InputEvent::Select);
+        assert_eq!(ctrl.handle_event(InputEvent::Select).session_action, None);
+        assert_eq!(ctrl.ui.menu.current_page_id(), "browser");
+        let fx_copy = ctrl.handle_event(InputEvent::Right);
         assert_eq!(fx_copy.session_action, Some(MenuSessionAction::CopyAddress("https://full-room.trycloudflare.com".into())));
-        ctrl.set_browser_note("Copied");
 
-        // The older direct server joins without a listed key (trust on first use).
-        ctrl.handle_event(InputEvent::Back);
+        // The older direct server joins without a listed key (trust on first use); Copy gives
+        // the address its owner published.
         select_row(&mut ctrl, "browser_server_2");
-        ctrl.handle_event(InputEvent::Select);
-        let sp = ctrl.ui.menu.page("browser_server").unwrap();
-        assert_eq!(sp.items[0].label, "Joins, but");
-        assert_eq!(sp.items.iter().find(|i| i.id == "bs_copy").unwrap().label, "Copy Address");
+        assert_eq!(ctrl.handle_event(InputEvent::Right).session_action, Some(MenuSessionAction::CopyAddress("203.0.113.5:27460".into())));
         let fx_direct = ctrl.handle_event(InputEvent::Select);
         assert_eq!(fx_direct.session_action, Some(MenuSessionAction::Join("203.0.113.5:27460".into(), None)));
 
         // Leaving the list another way: the next visit fetches it again.
         ctrl.handle_event(InputEvent::ToggleOpen);
         ctrl.handle_event(InputEvent::Back);
-        ctrl.handle_event(InputEvent::Back);
-        assert_eq!(ctrl.ui.menu.current_page_id(), "root");
-        select_row(&mut ctrl, "server_browser");
+        assert_eq!(ctrl.ui.menu.current_page_id(), "online");
+        select_row(&mut ctrl, "browser");
         assert!(ctrl.handle_event(InputEvent::Select).refresh_browser);
     }
 
     #[test]
-    fn browser_pages_filters_and_sort() {
+    fn browser_one_list_sort_and_filters() {
         let mut ctrl = test_controller();
-        ctrl.handle_event(InputEvent::ToggleOpen);
-        ctrl.handle_event(InputEvent::Select);
+        open_browser(&mut ctrl);
         let many: Vec<ListedServer> = (0..45)
             .map(|i| make_entry(&format!("{i:032x}"), &format!("Room #{i:02}"), "Host", (i % 5) as u16, 8, MP_VERSION, "203.0.113.10:27460"))
             .collect();
         ctrl.apply_browser_result(Ok(many));
-        assert_eq!(ctrl.browser_rows().len(), 45, "no cap: pages instead");
+        assert_eq!(ctrl.browser_rows().len(), 45, "no cap");
         let ids = |ctrl: &MpMenuController| ctrl.ui.menu.page("browser").unwrap().items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
         let page = ctrl.ui.menu.page("browser").unwrap();
-        assert_eq!(page.items.len(), 3 + BROWSER_PAGE_SIZE + 1);
-        assert!(page.items[3].label.starts_with("Room #00"));
-        assert_eq!(page.items.last().unwrap().label, "Page 1 of 8: next page");
-
-        // The page switch steps through every page and wraps.
-        select_row(&mut ctrl, "browser_page");
-        ctrl.handle_event(InputEvent::Select);
-        assert_eq!(ids(&ctrl)[3], "browser_server_6");
-        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items.last().unwrap().label, "Page 2 of 8: next page");
-        for _ in 0..7 {
-            ctrl.handle_event(InputEvent::Select);
-        }
-        assert_eq!(ids(&ctrl)[3], "browser_server_0");
+        assert_eq!(page.items.len(), 4 + 45, "one scrolling list, no pages");
+        assert!(page.items[4].label.starts_with("Room #00"));
 
         // Pinged: only the first MAX_TARGETS; the rest say why.
         let (round, targets) = ctrl.take_ping_targets().unwrap();
         assert_eq!(targets.len(), 45.min(crate::net::probe::MAX_TARGETS));
         ctrl.apply_ping(round, 4, crate::net::probe::Ping::Ms(15));
         ctrl.apply_ping(round, 9, crate::net::probe::Ping::Ms(30));
+        assert_eq!(&ids(&ctrl)[4..6], ["browser_server_4", "browser_server_9"], "best ping is the default sort");
 
-        // Filters page: search, sort, hide, joinable only, tag.
+        // The toolbar's Sort: Left/Right on it.
+        select_row(&mut ctrl, "browser_sort");
+        ctrl.handle_event(InputEvent::Right);
+        assert_eq!(&ids(&ctrl)[4..6], ["browser_server_9", "browser_server_4"], "worst ping; unmeasured still last");
+        ctrl.handle_event(InputEvent::Right);
+        assert!(ctrl.browser_rows()[usize::from(ids(&ctrl)[4]["browser_server_".len()..].parse::<u8>().unwrap())].players == 4, "most players");
         let mut fx = MenuSideEffects::default();
+        ctrl.apply_action(UiAction::ChoiceChanged { id: "browser_sort".into(), index: 0, value: "Best ping".into() }, &mut fx);
+
+        // Filters page: search, hide, joinable only, tag; summed up next to Filters.
         ctrl.apply_action(UiAction::TextSubmitted { id: "bf_search".into(), value: "room #4".into() }, &mut fx);
-        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[1].label, "5 of 45 servers match the filters");
-        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[2].label, "Filters: \"room #4\"");
-        assert!(!ids(&ctrl).contains(&"browser_page".to_owned()), "one page left");
+        assert_eq!(status(&ctrl), "5 of 45 servers match the filters");
+        assert_eq!(item(&ctrl, "browser", "browser_filters").detail, "\"room #4\"");
         ctrl.apply_action(UiAction::TextSubmitted { id: "bf_search".into(), value: String::new() }, &mut fx);
-        ctrl.apply_action(UiAction::ChoiceChanged { id: "bf_sort".into(), index: 1, value: "Lowest ping".into() }, &mut fx);
-        assert_eq!(&ids(&ctrl)[3..5], ["browser_server_4", "browser_server_9"]);
         ctrl.apply_action(UiAction::ToggleChanged { id: "bf_hide_empty".into(), value: true }, &mut fx);
-        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[1].label, "36 of 45 servers match the filters");
+        assert_eq!(status(&ctrl), "36 of 45 servers match the filters");
         ctrl.apply_action(UiAction::ChoiceChanged { id: "bf_tag".into(), index: 1, value: "roleplay".into() }, &mut fx);
-        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[1].label, "0 of 45 servers match the filters");
-        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[2].label, "Filters: Lowest ping, roleplay, no empty");
+        assert_eq!(status(&ctrl), "0 of 45 servers match the filters");
+        assert_eq!(item(&ctrl, "browser", "browser_filters").detail, "roleplay, Hide empty");
+        assert!(!ctrl.ui.menu.page("browser_filters").unwrap().items.iter().any(|i| i.id == "bf_sort"), "sort lives in the toolbar");
         assert!(fx.session_action.is_none() && !fx.refresh_browser);
     }
 
     #[test]
     fn locked_server_asks_for_the_password_and_a_ban_is_remembered() {
         let mut ctrl = test_controller();
-        ctrl.handle_event(InputEvent::ToggleOpen);
-        ctrl.handle_event(InputEvent::Select);
+        open_browser(&mut ctrl);
         let mut locked = make_entry("01", "Locked", "Kim", 1, 8, MP_VERSION, "203.0.113.7:27460");
         locked.listing.password = true;
         ctrl.apply_browser_result(Ok(vec![locked.clone()]));
         assert_eq!(browser_entry(&ctrl, 0).badge, "Password");
+        assert!(browser_entry(&ctrl, 0).details.password);
 
+        // Enter on a locked server opens the small password page.
         select_row(&mut ctrl, "browser_server_0");
-        ctrl.handle_event(InputEvent::Select);
+        assert_eq!(ctrl.handle_event(InputEvent::Select).session_action, None);
+        assert_eq!(ctrl.ui.menu.current_page_id(), "browser_server");
         let sp = ctrl.ui.menu.page("browser_server").unwrap();
-        assert_eq!(sp.items[0].label, "Can't join as is");
+        assert_eq!(sp.title, "Locked");
         assert_eq!(sp.selected_item().unwrap().id, "bs_pw", "lands on the password field");
         assert!(matches!(&sp.selected_item().unwrap().kind, MenuItemKind::TextInput(f) if f.masked));
 
@@ -3823,7 +3813,7 @@ mod tests {
         select_row(&mut ctrl, "bs_join");
         let fx = ctrl.handle_event(InputEvent::Select);
         assert_eq!(fx.session_action, None);
-        let note = |ctrl: &MpMenuController| match &ctrl.ui.menu.page("browser_server").unwrap().items.iter().find(|i| i.id == "bs_note").unwrap().kind {
+        let note = |ctrl: &MpMenuController| match &item(ctrl, "browser_server", "bs_note").kind {
             MenuItemKind::Label { value } => value.clone(),
             _ => unreachable!(),
         };
@@ -3839,6 +3829,12 @@ mod tests {
         assert!(ctrl.config.join_password.is_empty(), "never saved");
         assert_eq!(ctrl.read_text_field("browser_server", "bs_pw").as_deref(), Some(""), "field cleared");
 
+        // Back from the password page keeps the list.
+        ctrl.handle_event(InputEvent::ToggleOpen);
+        let fx_back = ctrl.handle_event(InputEvent::Back);
+        assert_eq!(ctrl.ui.menu.current_page_id(), "browser");
+        assert!(!fx_back.refresh_browser);
+
         // The server refuses with a ban: the row turns red with what it said, this run only.
         let host = HostStatusSnapshot::idle(false);
         let reason = "Banned until 2026-12-21 14:00 UTC - cheating".to_owned();
@@ -3847,6 +3843,7 @@ mod tests {
         let row = &ctrl.browser_rows()[0];
         assert_eq!((row.compat.badge.as_str(), row.compat.can_join), ("Banned", false));
         assert!(row.compat.reason.starts_with("Banned until 2026-12-21 14:00 UTC - cheating"));
+        assert!(browser_entry(&ctrl, 0).details.cannot_join);
     }
 
     #[test]
@@ -3990,8 +3987,7 @@ mod tests {
     #[test]
     fn revamp_server_browser_renders_structured_rows_within_quad_cap() {
         let mut ctrl = test_controller();
-        ctrl.handle_event(InputEvent::ToggleOpen);
-        ctrl.handle_event(InputEvent::Select);
+        open_browser(&mut ctrl);
         assert_eq!(ctrl.ui.menu.current_page_id(), "browser");
 
         let mut rp = make_entry("01", "Vice City RP", "Tide", 14, 32, MP_VERSION, "https://vice-rp.trycloudflare.com");
@@ -4008,9 +4004,10 @@ mod tests {
         let panel = out.menu_panel.expect("browser panel");
         assert!(panel.w >= 700.0);
         assert!(out.quads.len() <= vicelink_mp_ui::MAX_QUADS);
-        // The server page and the Filters page draw too.
+        // The password page (Enter on the locked server) and the Filters page draw too.
         select_row(&mut ctrl, "browser_server_0");
         ctrl.handle_event(InputEvent::Select);
+        assert_eq!(ctrl.ui.menu.current_page_id(), "browser_server");
         assert!(build_layout(&ctrl.ui, &atlas, 1280, 720).quads.len() <= vicelink_mp_ui::MAX_QUADS);
         ctrl.handle_event(InputEvent::Back);
         select_row(&mut ctrl, "browser_filters");

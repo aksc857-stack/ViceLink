@@ -605,6 +605,13 @@ pub fn fetch_icon(
     Ok((kind, body))
 }
 
+/// `GET <list>/<endpoint>`, reading at most `max_body` bytes (the list's HTTP timeout applies).
+pub fn get_capped(master_url: &str, endpoint: &str, accept: &str, max_body: usize) -> Result<(u32, Vec<u8>), String> {
+    let parsed = parse_master_url(master_url)?;
+    let path = join_url_path(&parsed.base_path, endpoint);
+    winhttp_request_capped("GET", &parsed, &path, &[("Accept", accept)], None, max_body)
+}
+
 /// Sends a server heartbeat (`POST /v1/heartbeat`) to register or refresh a hosted session.
 pub fn send_heartbeat(master_url: &str, req: &HeartbeatRequest) -> Result<HeartbeatResponse, String> {
     let parsed = parse_master_url(master_url)?;
