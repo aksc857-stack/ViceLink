@@ -8,6 +8,7 @@
 
 use vicelink_mp_proto::MP_VERSION;
 
+mod console;
 mod tools;
 
 /// Release tag shown after the version in the HUD corner and About (change it with every release;
@@ -292,6 +293,8 @@ pub struct MpMenuController {
     server_notice: Option<vicelink_mp_ui::ServerNotice>,
     /// Last automatic rejoin attempt after an update restart (`monotonic_ms`).
     rejoin_tried_ms: Option<u64>,
+    /// Console tabs (0.20.0).
+    console: console::ConsoleState,
 }
 
 impl MpMenuController {
@@ -331,7 +334,9 @@ impl MpMenuController {
             clock_shown: None,
             server_notice: None,
             rejoin_tried_ms: None,
+            console: console::ConsoleState::default(),
         };
+        ctrl.sync_console();
         ctrl.sync_character_pages();
         ctrl.sync_account_page();
         ctrl.refresh_hud();
@@ -405,6 +410,12 @@ impl MpMenuController {
             self.tools_gen = tools_gen;
             self.sync_tools_pages();
         }
+        let staff_gen = crate::staff::generation();
+        if staff_gen != self.console.staff_gen {
+            self.console.staff_gen = staff_gen;
+            self.sync_console();
+            self.refresh_hud(); // the staff badge
+        }
 
         if !session_changed && !host_changed && !notice_changed && !board_changed {
             return;
@@ -440,6 +451,7 @@ impl MpMenuController {
 
         if players_changed {
             self.sync_players_page();
+            self.sync_console();
         }
 
         if host_changed {
@@ -514,10 +526,15 @@ impl MpMenuController {
     pub fn step_held(&mut self, input: InputState, now_ms: u64) -> MenuSideEffects {
         let was_open = self.ui.menu.is_open();
         let was_typing = self.ui.is_typing_text();
-        let actions = self.timer.step_ui(input, now_ms, &mut self.ui);
+        let events = self.timer.step(input, self.ui.menu.is_open(), now_ms);
         let mut fx = MenuSideEffects::default();
-        for act in actions {
-            self.apply_action(act, &mut fx);
+        for ev in events {
+            if self.console_up_from_box(&ev) {
+                continue;
+            }
+            if let Some(act) = handle_ui_input(&mut self.ui, ev) {
+                self.apply_action(act, &mut fx);
+            }
         }
         self.finish_quick_chat_if_done(was_typing);
         if was_open && !self.ui.menu.is_open() {
@@ -545,7 +562,7 @@ impl MpMenuController {
         let was_open = self.ui.menu.is_open();
         let was_typing = self.ui.is_typing_text();
         let is_paste = matches!(event, InputEvent::Paste(_));
-        let action = handle_ui_input(&mut self.ui, event);
+        let action = if self.console_up_from_box(&event) { None } else { handle_ui_input(&mut self.ui, event) };
         let mut fx = MenuSideEffects::default();
 
         if let Some(act) = action {
@@ -660,6 +677,7 @@ impl MpMenuController {
         if !self.session.is_connected() || self.ui.menu.is_open() {
             return false;
         }
+        self.console_home();
         let opened = self.ui.with_menu_mut(|m| {
             if m.page("chat").is_none() {
                 return false;
@@ -903,7 +921,11 @@ impl MpMenuController {
                     players: Some((players, u16::from(self.session.max_players.max(1)))),
                     hosting: Some(self.session.is_hosting),
                     elapsed_s: Some(secs),
-                    event: self.hud_notice.clone(),
+                    // The staff badge (Invisible, new reports) goes under the pill with any notice.
+                    event: match (self.hud_notice.clone().filter(|n| !n.is_empty()), crate::staff::badge()) {
+                        (Some(n), Some(b)) => Some(format!("{b} \u{00B7} {n}")),
+                        (n, b) => b.or(n),
+                    },
                 })
             }
             SessionState::Connecting { target } => Some(StatusPill {
@@ -940,7 +962,8 @@ impl MpMenuController {
                 host_display,
                 self.hud_notice.as_deref(),
             );
-            let chat_open = self.ui.menu.is_open() && self.ui.menu.current_page_id() == "chat";
+            // Command replies show while the console (or a player page from it) is open.
+            let chat_open = self.ui.menu.is_open() && matches!(self.ui.menu.current_page_id(), "chat" | "con_player");
             let chat = crate::chat::visible_lines(std::time::Instant::now(), chat_open);
             let now = std::time::Instant::now();
             let board = self.scoreboard_held.then(|| self.build_scoreboard());
@@ -987,7 +1010,7 @@ impl MpMenuController {
     }
 
     fn apply_action(&mut self, action: UiAction, fx: &mut MenuSideEffects) {
-        if self.tools_action(&action) {
+        if self.tools_action(&action) || self.console_action(&action, fx) {
             return;
         }
         match action {
@@ -1330,10 +1353,16 @@ impl MpMenuController {
                     }
                 }
                 "chat_input" => {
-                    if let Some(text) = crate::chat::sanitize_message(&value)
-                        && self.session.is_connected()
-                    {
-                        fx.session_action = Some(MenuSessionAction::SendChat(text));
+                    match crate::chat::local_command(&value) {
+                        Some(Ok(cmd)) => self.run_local_command(cmd, fx),
+                        Some(Err(usage)) => crate::chat::push_line("Console", &usage, std::time::Instant::now()),
+                        None => {
+                            if let Some(text) = crate::chat::sanitize_message(&value)
+                                && self.session.is_connected()
+                            {
+                                fx.session_action = Some(MenuSessionAction::SendChat(text));
+                            }
+                        }
                     }
                     self.set_text_field("chat", "chat_input", "");
                 }
@@ -1736,7 +1765,7 @@ impl MpMenuController {
 
             if !connected {
                 while m.page_stack.len() > 1
-                    && matches!(m.current_page_id(), "players" | "player_action" | "chat")
+                    && matches!(m.current_page_id(), "players" | "player_action" | "chat" | "con_player")
                 {
                     m.pop_page();
                 }
@@ -2464,8 +2493,10 @@ fn build_mp_menu(
         0,
     ));
     chat_items.push(MenuItem::action("chat_quick_send", "Send quick message"));
-    let chat = MenuPage::new("chat", "Chat", chat_items)
-    .with_wide(true);
+    // The console (0.20.0): `console.rs` puts its tab row and tabs on this page.
+    let chat = MenuPage::new("chat", "Console", chat_items)
+    .with_wide(true)
+    .with_max_visible_rows(12);
 
     let player_action = MenuPage::new(
         "player_action",
@@ -2761,6 +2792,7 @@ fn build_mp_menu(
         about_page,
     ];
     pages.extend(tools::tools_pages());
+    pages.push(console::detail_page());
     Menu::new(pages).with_placement(config.menu_placement())
 }
 
@@ -2916,12 +2948,112 @@ mod tests {
         // Quick message: pick the second one with Right, then Send (menu opened normally).
         ctrl.handle_event(InputEvent::ToggleOpen);
         assert!(ctrl.ui.menu.push_page("chat"));
-        assert_eq!(ctrl.ui.menu.page("chat").unwrap().items.len(), 3, "chat page is the box + 2 quick rows");
+        assert_eq!(ctrl.ui.menu.page("chat").unwrap().items.len(), 4, "the console is the tab row, the box and 2 quick rows");
         select_row(&mut ctrl, "chat_quick");
         ctrl.handle_event(InputEvent::Right);
         select_row(&mut ctrl, "chat_quick_send");
         let fx = ctrl.handle_event(InputEvent::Select);
         assert_eq!(fx.session_action, Some(MenuSessionAction::SendChat(QUICK_MESSAGES[1].into())));
+    }
+
+    #[test]
+    fn console_tabs_follow_the_role_and_buttons_send_checked_commands() {
+        use vicelink_mp_server::SessionEvent;
+        use vicelink_mp_server::session_events::{PlayerInfo, perm, role};
+        let _g = crate::staff::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::staff::reset();
+        let mut ctrl = test_controller();
+        let connected = SessionSnapshot {
+            state: SessionState::Connected,
+            local_player_id: 1,
+            local_player_name: "Tide".into(),
+            host_name: "Host".into(),
+            max_players: 8,
+            player_count: 3,
+            roster: vec![
+                RosterPlayer { id: 1, name: "Tide".into(), ping_ms: 20 },
+                RosterPlayer { id: 2, name: "Bob".into(), ping_ms: 40 },
+                RosterPlayer { id: 3, name: "Cid".into(), ping_ms: 60 },
+            ],
+            ..SessionSnapshot::default()
+        };
+        ctrl.sync_session(&connected, &HostStatusSnapshot::idle(true), None);
+        let tabs = |ctrl: &MpMenuController| match &ctrl.ui.menu.page("chat").unwrap().items[0].kind {
+            MenuItemKind::Choice { options, .. } => options.clone(),
+            _ => panic!("the tab row comes first"),
+        };
+        let ids = |ctrl: &MpMenuController, page: &str| ctrl.ui.menu.page(page).unwrap().items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        assert_eq!(tabs(&ctrl), ["Console", "Players", "Server", "Report"], "a player sees no staff tabs");
+
+        // The chat key opens on the box; Up goes to the tab row (and the menu stays open).
+        assert!(ctrl.open_chat());
+        ctrl.handle_event(InputEvent::Char('x'));
+        ctrl.handle_event(InputEvent::Up);
+        assert!(!ctrl.ui.is_typing_text());
+        assert_eq!(ctrl.ui.menu.current_page().unwrap().selected_item().unwrap().id, "con_tab");
+        assert_eq!(ctrl.read_text_field("chat", "chat_input").as_deref(), Some("x"), "what was typed stays");
+        ctrl.handle_event(InputEvent::Right);
+        assert!(ids(&ctrl, "chat").contains(&"con_p_2".to_owned()) && !ids(&ctrl, "chat").contains(&"con_p_1".to_owned()), "Players lists the others");
+
+        // Search narrows the list.
+        select_row(&mut ctrl, "con_search");
+        ctrl.handle_event(InputEvent::Select);
+        ctrl.handle_event(InputEvent::Char('c'));
+        ctrl.handle_event(InputEvent::Select);
+        assert!(ids(&ctrl, "chat").contains(&"con_p_3".to_owned()) && !ids(&ctrl, "chat").contains(&"con_p_2".to_owned()));
+
+        // A player opens Cid: a query goes out, and only Ask to go to shows.
+        select_row(&mut ctrl, "con_p_3");
+        let fx = ctrl.handle_event(InputEvent::Select);
+        assert_eq!(fx.session_action, Some(MenuSessionAction::SendChat("/pinfo #3".into())));
+        assert_eq!(ctrl.ui.menu.current_page_id(), "con_player");
+        let detail = ids(&ctrl, "con_player");
+        assert!(detail.contains(&"con_goto".to_owned()) && !detail.iter().any(|i| ["con_kick", "con_ban_reason", "con_mute", "con_bring", "con_spectate"].contains(&i.as_str())));
+
+        // The server makes us a moderator: staff tabs and buttons appear, info fills in.
+        let modp = perm::KICK | perm::BAN | perm::MUTE | perm::SPECTATE | perm::SEE_INVENTORY | perm::LOGS;
+        crate::staff::on_notice(&SessionEvent::Role { role: role::MODERATOR, perms: modp });
+        crate::staff::on_notice(&SessionEvent::PlayerInfo(PlayerInfo { id: 3, ping_ms: 60, secs: 125, kills: 2, deaths: 1, money: Some((5, 10)), weapons: Some((0, vec![])) }));
+        crate::staff::on_notice(&SessionEvent::StaffState { invisible: false, new_reports: 2 });
+        ctrl.sync_session(&connected, &HostStatusSnapshot::idle(true), None);
+        assert_eq!(tabs(&ctrl), ["Console", "Players", "Server", "Report", "Moderation", "Bans", "Staff", "Logs"]);
+        let detail = ids(&ctrl, "con_player");
+        for want in ["con_d_kd", "con_d_money", "con_d_weapons", "con_kick", "con_mute", "con_spectate", "con_ban_reason"] {
+            assert!(detail.contains(&want.to_owned()), "{want} missing: {detail:?}");
+        }
+        assert!(!detail.contains(&"con_bring".to_owned()), "no bring permission");
+        select_row(&mut ctrl, "con_kick");
+        assert_eq!(ctrl.handle_event(InputEvent::Select).session_action, Some(MenuSessionAction::SendChat("/kick #3".into())));
+        select_row(&mut ctrl, "con_mute_len");
+        ctrl.handle_event(InputEvent::Right);
+        select_row(&mut ctrl, "con_mute");
+        assert_eq!(ctrl.handle_event(InputEvent::Select).session_action, Some(MenuSessionAction::SendChat("/mute #3 1h".into())));
+        select_row(&mut ctrl, "con_ban_reason");
+        ctrl.handle_event(InputEvent::Select);
+        for ch in "griefing".chars() {
+            ctrl.handle_event(InputEvent::Char(ch));
+        }
+        assert_eq!(ctrl.handle_event(InputEvent::Select).session_action, Some(MenuSessionAction::SendChat("/ban #3 30m griefing".into())));
+        // The badge sits under the status pill.
+        assert!(matches!(ctrl.status_pill(), Some(StatusPill { event: Some(e), .. }) if e == "2 new reports"));
+
+        // Local console commands never reach the server.
+        ctrl.config.last_server = "1.2.3.4:7788".into();
+        ctrl.ui.with_menu_mut(|m| {
+            m.page_stack = vec!["root".to_owned()];
+            m.close_menu();
+        });
+        assert!(ctrl.open_chat());
+        for ch in "/reconnect".chars() {
+            ctrl.handle_event(InputEvent::Char(ch));
+        }
+        assert_eq!(ctrl.handle_event(InputEvent::Select).session_action, Some(MenuSessionAction::Join("1.2.3.4:7788".into(), None)));
+        assert!(ctrl.open_chat());
+        for ch in "/disconnect".chars() {
+            ctrl.handle_event(InputEvent::Char(ch));
+        }
+        assert_eq!(ctrl.handle_event(InputEvent::Select).session_action, Some(MenuSessionAction::Leave));
+        crate::staff::reset();
     }
 
     fn test_controller() -> MpMenuController {

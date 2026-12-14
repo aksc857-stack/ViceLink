@@ -357,6 +357,7 @@ impl SessionDriver {
                     if self.session.on_connected(&welcome) {
                         self.disconnect_notice = None;
                         crate::chat::clear();
+                        crate::staff::reset();
                         crate::toasts::on_local_alive();
                         crate::chat::set_server_commands(
                             welcome.negotiated_caps & vicelink_mp_proto::caps::SERVER_EXTRAS != 0,
@@ -406,6 +407,7 @@ impl SessionDriver {
                         crate::sync::character::set_spawn_points(Vec::new());
                         crate::duel::reset();
                         crate::economy::reset();
+                        crate::staff::reset();
                         let was_coop = crate::coop::active();
                         crate::coop::link(None);
                         crate::coop::set_active(false);
@@ -497,6 +499,12 @@ impl SessionDriver {
                             other => format!("{other:?}"),
                         };
                         l.coop(format!("[coop] server event: {what}"));
+                    }
+                    if crate::staff::on_notice(&notice) {
+                        if let (Sev::Role { role, perms }, Some(l)) = (&notice, self.logger.as_ref()) {
+                            l.info(format!("[staff] our role here: {} ({})", crate::staff::role_name(*role), vicelink_mp_server::perm::names(*perms)));
+                        }
+                        continue;
                     }
                     if crate::economy::on_notice(&notice) {
                         if let (Sev::DropGone { taker, .. }, Some(l)) = (&notice, self.logger.as_ref())

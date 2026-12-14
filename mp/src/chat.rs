@@ -142,6 +142,28 @@ pub fn prepare_outgoing(text: &str) -> Outgoing {
     Outgoing::Command(text)
 }
 
+/// Console commands run by the mod itself, never sent (0.20.0).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalCommand {
+    Connect(String),
+    Disconnect,
+    Reconnect,
+}
+
+/// `/connect <address>`, `/disconnect`, `/reconnect`; `Err` is the usage line. `None` for
+/// anything else (chat, or a command for the server).
+pub fn local_command(text: &str) -> Option<Result<LocalCommand, String>> {
+    let text = text.trim();
+    let (cmd, rest) = text.split_once(char::is_whitespace).map_or((text, ""), |(c, r)| (c, r.trim()));
+    match cmd.to_ascii_lowercase().as_str() {
+        "/connect" | "/join" if rest.is_empty() => Some(Err("Usage: /connect <address or link>".into())),
+        "/connect" | "/join" => Some(Ok(LocalCommand::Connect(rest.to_owned()))),
+        "/disconnect" | "/leave" | "/quit" => Some(Ok(LocalCommand::Disconnect)),
+        "/reconnect" => Some(Ok(LocalCommand::Reconnect)),
+        _ => None,
+    }
+}
+
 /// Forgets every line (new session).
 pub fn clear() {
     LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -178,6 +200,16 @@ mod tests {
         // Local even on a server without commands: the note never goes to the server.
         assert_eq!(prepare_outgoing("/SendLogs  car fell "), Outgoing::SendLogs("car fell".into()));
         assert_eq!(prepare_outgoing("/sendlogs"), Outgoing::SendLogs(String::new()));
+    }
+
+    #[test]
+    fn local_commands_are_never_sent() {
+        assert_eq!(local_command(" /Connect  1.2.3.4:7788 "), Some(Ok(LocalCommand::Connect("1.2.3.4:7788".into()))));
+        assert!(matches!(local_command("/connect"), Some(Err(_))));
+        assert_eq!(local_command("/disconnect"), Some(Ok(LocalCommand::Disconnect)));
+        assert_eq!(local_command("/RECONNECT"), Some(Ok(LocalCommand::Reconnect)));
+        assert_eq!(local_command("/rules"), None, "the server answers /rules");
+        assert_eq!(local_command("connect me"), None);
     }
 
     #[test]

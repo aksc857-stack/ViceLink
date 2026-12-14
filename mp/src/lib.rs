@@ -39,6 +39,7 @@ pub mod profiler;
 pub mod report;
 pub mod runtime;
 pub mod session;
+pub mod staff;
 pub mod sync;
 pub mod toasts;
 pub mod voice;

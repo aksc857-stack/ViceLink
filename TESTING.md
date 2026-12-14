@@ -88,6 +88,23 @@ We are studying whether a mission cutscene can be shown to a second player. The 
 
 If anything goes wrong, `/cutscene off` turns the study off until you join again.
 
+## 6c. The console (0.20.0)
+
+The chat key (`]`) opens the console on its text box, as before. Press **Up** to reach the tabs, then **Left/Right**:
+
+- **Console:** chat and commands. New: `/connect <address>`, `/disconnect`, `/reconnect` (run by the mod), `/report <player> <what happened>` and `/rules` (answered by the server).
+- **Players:** search, pick a player: ping and time here come from the server; kills/deaths, and weapons for staff, are marked "said by the player(s)" because the players' games report them.
+- **Server:** name, players, your ping and role, the rules, Reconnect, Disconnect.
+- **Report:** pick a player, type what happened, Enter.
+- Staff see more tabs (Moderation, Bans, Staff, Rules, Logs) and more buttons on a player.
+
+- [ ] Up from the text box reaches the tabs, and what you typed is still there.
+- [ ] Players: search finds a name; the numbers show after a moment.
+- [ ] `/reconnect` and `/disconnect` work; `/connect` joins the address you give.
+- [ ] Staff: `/invisible`: your friend no longer sees you (after a few seconds), and sees you again with `/invisible off`.
+- [ ] Staff: Spectate takes you next to the player; the line under the status panel says Invisible.
+- [ ] Staff: a report from another player shows "1 new report" under the status panel.
+
 ## 7. A good report
 
 ```

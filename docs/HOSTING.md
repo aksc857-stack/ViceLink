@@ -186,8 +186,8 @@ In the game (when you host from the Vice Link menu) `restart` stops your server 
 ### Staff, bans and reports
 
 - **Roles:** Owner > Admin > Moderator > Helper.
-  - Owner: everything. Admin: everything except changing the staff and server control (restart, shutdown, mods). Moderator: kick, ban (up to 30 days), unban, tp, bring, spectate, invisible, inventory, announce, logs. Helper: kick, tp, spectate, logs.
-  - Change one member: `staff perms <player> +ban_perm -kick`. Permissions: `kick ban ban_perm unban tp bring invisible noclip spectate economy see_inventory announce rules staff logs update server_control`.
+  - Owner: everything. Admin: everything except changing the staff and server control (restart, shutdown, mods). Moderator: kick, ban (up to 30 days), unban, tp, bring, spectate, invisible, inventory, announce, logs, mute. Helper: kick, tp, spectate, logs, mute.
+  - Change one member: `staff perms <player> +ban_perm -kick`. Permissions: `kick ban ban_perm unban tp bring invisible noclip spectate economy see_inventory announce rules staff logs update server_control mute`.
   - Nobody acts on someone of the same or a higher rank. Only the console acts on an owner.
 - **Owners** are set in `server.ini`: `owners = fluxer:123, fluxer:456`. A signed-in player sees their id with `/whoami`. Other staff: `staff add <player> admin|moderator|helper` (kept in `staff.txt`).
 - Staff are known by their Vice Link account. A server with no account checks knows them by name only: a name alone gives nothing, the saved role counts only after `/login` with the admin password, and anyone who has that password can reach Admin under another name. For real ranks keep account checks on.
@@ -195,6 +195,17 @@ In the game (when you host from the Vice Link menu) `restart` stops your server 
 - **Bans** hold the account, the name and the address. A banned player sees until when and why. Timed bans end by themselves.
 - **`audit.txt`** has one line per staff action. `undo <id>` reverses a ban, an unban or a staff change (a kick can't be undone).
 - **`/report <player> <what happened>`** (once a minute per player) goes to `reports.txt` and to staff online with the `logs` permission.
+
+### The in-game console (staff tools)
+
+- The chat key opens the console on its text box. **Up** goes to the tab row; **Left/Right** switch tabs. Everyone has **Console | Players | Server | Report**. Staff also get **Moderation | Bans | Staff | Rules | Logs**, each only with the permission for it. The tabs only show buttons: the server checks every action again.
+- **Players:** search, then pick a player: ping and time here (from the server), kills/deaths (said by the players), money (server) and weapons (said by the player) for staff with `see_inventory`. Buttons: go to, bring, spectate, kick, mute, ban with a time and reason.
+- **`/mute <player> [10m|1h|1d] [reason]`**, **`/unmute <player>`** (`mute` permission): no chat, whispers, `/me` or `/l`. Up to 7 days. Mutes live in memory: a rejoin keeps one, a server restart ends it.
+- **`/invisible [on|off]`** (`invisible`): the server stops sending your position, your car and your actions to everyone. You stay in the player list, and voice still carries if you talk. Your hits do nothing while hidden.
+- **`/spectate <player>` / `/spectate off`** (`spectate`): takes you next to them, hidden if you also have `invisible`. The camera stays on your own character (a camera that follows another player is not proven in this game build).
+- **Noclip** is not in this version: its game functions are not proven safe (see `docs/research/staff-tools/NOTES.md`).
+- A small line under the status panel shows **Invisible** and the number of **new reports** (cleared by `/reports`).
+- **`/rules`** shows `rules.txt` next to `server.ini` (one rule per line, `;` starts a comment). No file: "no rules text yet".
 
 ### Private server
 

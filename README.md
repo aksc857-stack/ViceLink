@@ -117,6 +117,8 @@ Every server keeps your **cash, bank and weapons**. They come back each time you
 ### 🎙️ Talk
 Chat, private messages, and **voice chat in stereo**: you hear your friends from where they stand.
 
+The chat key opens a **console** with tabs: Players (search, ping, time here), Server, Report, and for staff Moderation, Bans, Staff, Rules and Logs. `/connect`, `/disconnect`, `/reconnect`, `/report` and `/rules` work there.
+
 ### 🌐 Play your way
 - Find games in the in-game **Server Browser**, or host your own and share a link. Your IP stays private.
 - Add friends with a code like `Name#1234`, and jump to them with `/tp`, car and passengers included.
