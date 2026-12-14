@@ -36,7 +36,7 @@ pub(crate) fn draw(b: &mut QuadBuilder<'_>, hud: &Hud, vw: f32, vh: f32, scale: 
     if let Some(p) = &hud.prompt {
         crate::duel_overlay::prompt(b, p, vw, vh, scale);
     }
-    let below_money = hud.money.as_ref().map_or((16.0 * scale).round(), |m| money(b, m, vw, scale));
+    let below_money = hud.money.as_ref().map_or((16.0 * scale).round(), |m| money(b, m, vw, vh, scale));
     toasts(b, &hud.toasts, vw, scale, below_money);
     voice(b, &hud.voice, vw, vh, scale);
     let top = hud.announcement.as_ref().map_or(top, |a| announcement(b, a, vw, scale, top));
@@ -84,29 +84,42 @@ fn toasts(b: &mut QuadBuilder<'_>, list: &[Toast], vw: f32, scale: f32, top: f32
 /// Online money, top right, like the game's own: no card, only the game's `$` and the cash with a
 /// shadow, and the last change (green gain, red loss) under it, all fading out together.
 /// Returns the y under it (toasts go there).
-fn money(b: &mut QuadBuilder<'_>, m: &crate::model::MoneyView, vw: f32, scale: f32) -> f32 {
+fn money(b: &mut QuadBuilder<'_>, m: &crate::model::MoneyView, vw: f32, vh: f32, scale: f32) -> f32 {
     use crate::model::money_text;
     let s = |v: f32| (v * scale).round();
     let margin = s(20.0);
     if m.alpha == 0 {
         return s(16.0);
     }
-    let cash_px = s(28.0);
-    let cash = money_text(m.cash);
+    let cash_px = s(30.0);
+    let cash = money_text(m.cash).replacen('$', "", 1);
     let cash_ext = b.atlas().measure_text(cash_px, &cash);
-    let icon_h = s(26.0);
-    let gap = s(6.0);
+    let dollar_ext = b.atlas().measure_text(cash_px, "$");
+    let gap = s(4.0);
     let right = (vw - margin).round();
-    let y = margin;
+    // Under the game's own money and weapon icon (top right, about the top 15%), not over them.
+    let y = (vh * 0.17).round().max(margin);
     let cx = (right - cash_ext.width).round();
-    b.push_text(cx, y, cash_px, &cash, t::fade(t::TEXT, m.alpha), true);
-    let ix = cx - gap - icon_h;
-    let iy = y + ((cash_ext.height - icon_h) * 0.5).round();
-    if b.push_icon_alpha(ix, iy, icon_h, u32::from(crate::icons::ui::CASH), m.alpha) <= 0.0 {
-        let ext = b.atlas().measure_text(cash_px, "$");
-        b.push_text((cx - gap - ext.width).round(), y, cash_px, "$", t::fade(t::GOOD, m.alpha), true);
+    let dx = (cx - gap - dollar_ext.width).round();
+    // Vice Link neon: rose glow round warm white digits, a cyan `$`, a rose-to-cyan line under.
+    neon(b, cx, y, cash_px, &cash, Rgba::new(255, 236, 244, 255), t::ACCENT, m.alpha, scale);
+    neon(b, dx, y, cash_px, "$", t::CYAN, t::CYAN, m.alpha, scale);
+    let line_y = y + cash_ext.height + s(5.0);
+    let (lx, lw) = (dx, right - dx);
+    const STEPS: usize = 16;
+    for k in 0..STEPS {
+        let f = k as f32 / (STEPS - 1) as f32;
+        let c = Rgba::new(
+            (f32::from(t::ACCENT.r) + (f32::from(t::CYAN.r) - f32::from(t::ACCENT.r)) * f) as u8,
+            (f32::from(t::ACCENT.g) + (f32::from(t::CYAN.g) - f32::from(t::ACCENT.g)) * f) as u8,
+            (f32::from(t::ACCENT.b) + (f32::from(t::CYAN.b) - f32::from(t::ACCENT.b)) * f) as u8,
+            220,
+        );
+        let x0 = (lx + lw * k as f32 / STEPS as f32).round();
+        let x1 = (lx + lw * (k + 1) as f32 / STEPS as f32).round();
+        b.push_rect(x0, line_y, x1 - x0, s(2.0).max(1.0), fade(c, m.alpha));
     }
-    let mut bottom = y + cash_ext.height + s(8.0);
+    let mut bottom = line_y + s(8.0);
     if let Some((dc, db, a)) = m.change
         && a > 0
     {
@@ -116,11 +129,37 @@ fn money(b: &mut QuadBuilder<'_>, m: &crate::model::MoneyView, vw: f32, scale: f
         if !text.is_empty() {
             let col = if dc + db >= 0 { t::GOOD } else { t::BAD };
             let ext = b.atlas().measure_text(s(16.0), &text);
-            b.push_text((right - ext.width).round(), bottom, s(16.0), &text, fade(col, a), true);
+            outlined(b, (right - ext.width).round(), bottom, s(16.0), &text, fade(col, a), s(1.0));
             bottom += ext.height + s(10.0);
         }
     }
     bottom
+}
+
+/// Neon text: a soft `glow` halo (rings of faint copies), a thin dark edge, then the text.
+#[allow(clippy::too_many_arguments)]
+fn neon(b: &mut QuadBuilder<'_>, x: f32, y: f32, px: f32, text: &str, col: Rgba, glow: Rgba, alpha: u8, scale: f32) {
+    for (r, a) in [(4.0, 26u8), (2.5, 46), (1.2, 70)] {
+        let r = (r * scale).max(1.0);
+        for k in 0..12 {
+            let ang = k as f32 * std::f32::consts::TAU / 12.0;
+            b.push_text(x + r * ang.cos(), y + r * ang.sin(), px, text, fade(t::alpha(glow, a), alpha), false);
+        }
+    }
+    let e = scale.max(1.0);
+    for (dx, dy) in [(-e, 0.0), (e, 0.0), (0.0, -e), (0.0, e)] {
+        b.push_text(x + dx, y + dy, px, text, fade(Rgba::new(20, 6, 30, 160), alpha), false);
+    }
+    b.push_text(x, y, px, text, fade(col, alpha), false);
+}
+
+/// Text with a dark outline all round (`w` px), like the game's HUD numbers: readable on any sky.
+fn outlined(b: &mut QuadBuilder<'_>, x: f32, y: f32, px: f32, text: &str, col: Rgba, w: f32) {
+    let edge = Rgba::new(0, 0, 0, (u16::from(col.a) * 200 / 255) as u8);
+    for (dx, dy) in [(-w, 0.0), (w, 0.0), (0.0, -w), (0.0, w), (-w, -w), (w, -w), (-w, w), (w, w)] {
+        b.push_text(x + dx, y + dy, px, text, edge, false);
+    }
+    b.push_text(x, y, px, text, col, false);
 }
 
 /// Who is talking: right edge, a bit above the middle, one small pill per talker with a headset
