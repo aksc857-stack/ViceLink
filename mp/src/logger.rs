@@ -411,6 +411,13 @@ fn local_ymd() -> (u16, u16, u16) {
     (0, 0, 0)
 }
 
+/// Local date and time as `yyyyMMdd-HHmmss` (backup folder names).
+pub fn local_stamp() -> String {
+    let (y, mo, d) = local_ymd();
+    let (h, m, s, _) = local_hms_ms();
+    format!("{y:04}{mo:02}{d:02}-{h:02}{m:02}{s:02}")
+}
+
 /// Formats local wall-clock time as `HH:MM:SS` (for `profile.log` S5 §5.3 lines).
 pub fn format_local_hms() -> String {
     let (h, m, s, _) = local_hms_ms();

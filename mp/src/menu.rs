@@ -14,6 +14,7 @@ mod gate; // server rules and account prompt (0.20.0)
 mod home; // root, Online, Co-op Story, Me and "Who do you play?" (0.20.0)
 #[cfg(test)]
 mod previews; // the menus as built, drawn to PNG
+mod saves; // Story Saves and Sessions (0.20.0)
 mod tools;
 
 /// Release tag shown after the version in the HUD corner and About (change it with every release;
@@ -1062,6 +1063,7 @@ impl MpMenuController {
             || self.console_action(&action, fx)
             || self.browser_action(&action, fx)
             || self.home_action(&action, fx)
+            || self.saves_action(&action)
         {
             return;
         }
@@ -1099,6 +1101,10 @@ impl MpMenuController {
                     self.sync_host_page();
                 } else if page_id == "friends" {
                     self.sync_friends_page();
+                } else if page_id == "saves" {
+                    self.sync_saves_page();
+                } else if page_id == "sessions" {
+                    self.sync_sessions_page();
                 } else if page_id == "players" {
                     self.selected_player_id = None;
                 } else if page_id == "player_action" {
@@ -2695,6 +2701,7 @@ fn build_mp_menu(
         about_page,
     ]);
     pages.extend(tools::tools_pages());
+    pages.extend(saves::saves_pages());
     pages.extend(browser::browser_pages());
     pages.push(console::detail_page());
     pages.extend(gate::gate_pages());
@@ -3726,7 +3733,7 @@ mod tests {
         ctrl.handle_event(InputEvent::Select);
         assert_eq!(ctrl.ui.menu.current_page_id(), "coop");
         let ids: Vec<&str> = ctrl.ui.menu.current_page().unwrap().items.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, ["story_char", "browser", "join", "host_coop_game"]);
+        assert_eq!(ids, ["story_char", "browser", "join", "host_coop_game", "saves"]);
         select_row(&mut ctrl, "host_coop_game");
         ctrl.config.coop = false;
         let fx = ctrl.handle_event(InputEvent::Select);

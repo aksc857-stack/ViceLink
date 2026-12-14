@@ -60,6 +60,11 @@ impl RunTally {
         }
     }
 
+    /// Everyone seen in the session (the session history counts them).
+    pub fn players(&self) -> impl Iterator<Item = &str> {
+        self.players.iter().map(String::as_str)
+    }
+
     pub fn count(&self, key: &str) -> u64 {
         self.counts.get(key).copied().unwrap_or(0)
     }

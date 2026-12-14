@@ -118,8 +118,9 @@ pub fn write_breadcrumbs(out: &mut dyn fmt::Write) -> fmt::Result {
     Ok(())
 }
 
-/// A session began (connected).
-pub fn session_start() {
+/// A session began (connected) on `server`; `me` is our own name (the history leaves it out).
+pub fn session_start(server: &str, me: &str) {
+    crate::history::session_started(server, me);
     GAME.reset_worst();
     if let Ok(mut s) = SESSION.lock() {
         *s = Some(RunTally::new(Instant::now(), Some(&GAME)));
@@ -164,6 +165,7 @@ pub fn spawn_gave_up(kind: &str, reason: &str) {
 /// The session ended: writes its summary.
 pub fn session_end(reason: &str) {
     let Some(tally) = SESSION.lock().ok().and_then(|mut s| s.take()) else { return };
+    crate::history::session_ended(tally.players());
     let Some(log) = LOG.get() else { return };
     log.important(session_summary(&tally, reason, log.dropped_total()));
 }

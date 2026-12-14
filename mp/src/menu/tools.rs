@@ -44,7 +44,7 @@ pub(super) fn tools_pages() -> Vec<MenuPage> {
     vec![tools, empty("weapons", "Weapons"), empty("cars", "Spawn a Car"), empty("saved_cars", "My Saved Cars"), empty("tune", "Tune This Car")]
 }
 
-fn replace_items(m: &mut vicelink_mp_ui::Menu, id: &str, items: Vec<MenuItem>) {
+pub(super) fn replace_items(m: &mut vicelink_mp_ui::Menu, id: &str, items: Vec<MenuItem>) {
     if let Some(page) = m.page_mut(id) {
         let sel = page.selected;
         page.items = items;
