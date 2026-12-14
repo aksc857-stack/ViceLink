@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use vicelink_mp_proto::{MP_VERSION, PROTO_VERSION};
 use vicelink_mp_server::config::{self, Config};
 use vicelink_mp_server::heartbeat::{
-    Heartbeat, HeartbeatConfig, IDENTITY_FILE_NAME, Identity, ListingAddress, parse_master_url, parse_public_address,
+    Heartbeat, HeartbeatConfig, IDENTITY_FILE_NAME, Identity, ListingAddress, ListingDetails, parse_master_url,
+    parse_public_address, read_icon,
 };
 use vicelink_mp_server::logging::{DailyFileLog, unix_now, utc_parts};
 use vicelink_mp_server::server::CONSOLE_SERVER_COMMANDS;
@@ -73,6 +74,45 @@ Console (runs as the owner and can do everything, also to owners; no /login):
   save | backup
   update-notice <seconds> <reason>   (countdown for every player, then a clean stop)
   update-cancel | stop";
+
+/// The server-list page from `server.ini` (0.20.0). A direct server cannot hide its ip:port
+/// (players need it), so `show_address = false` without a tunnel stops the start.
+fn listing_details(cfg: &Config, data_dir: &Path, public_addr: Option<SocketAddr>, log: &Logger) -> ListingDetails {
+    let l = &cfg.listing;
+    let show = l.show_address.unwrap_or(!cfg.tunnel);
+    if !show && !cfg.tunnel {
+        eprintln!("show_address = false needs tunnel = true: without a tunnel the ip:port is how players join");
+        std::process::exit(2);
+    }
+    let direct_address = match (cfg.tunnel && show, public_addr) {
+        (true, Some(a)) => {
+            log.info(format!("Server list: also showing the direct address {a} (show_address = true)"));
+            Some(a)
+        }
+        (true, None) => {
+            log.warn("show_address = true with a tunnel needs --public-address <ip:port>: only the tunnel link is listed");
+            None
+        }
+        _ => None,
+    };
+    let icon = l.icon.as_ref().map(|p| if p.is_relative() { data_dir.join(p) } else { p.clone() });
+    if let Some(path) = &icon {
+        match read_icon(path) {
+            Ok((bytes, kind, _)) => log.info(format!("Server list: icon {} ({kind}, {} bytes)", path.display(), bytes.len())),
+            Err(e) => log.warn(format!("Server list: icon: {e} (fix the file; it is checked again with every heartbeat)")),
+        }
+    }
+    ListingDetails {
+        description: l.description.clone(),
+        tags: l.tags.clone(),
+        website: l.website.clone(),
+        mods: l.mods.clone(),
+        direct_address,
+        caps: cfg.advertised_caps(),
+        requires_account: false,
+        icon,
+    }
+}
 
 fn main() {
     let mut ini_path: Option<PathBuf> = None;
@@ -236,7 +276,8 @@ fn main() {
                     Identity::random()
                 }
             };
-            Some(HeartbeatConfig { master, address, identity })
+            let listing = listing_details(&cfg, &data_dir, public_addr, &log);
+            Some(HeartbeatConfig { master, address, identity, listing })
         }
         (true, None) => {
             log.info("public = true but no master URL: not listed in the server browser");

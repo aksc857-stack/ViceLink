@@ -34,6 +34,21 @@ pub struct HeartbeatRequest {
     pub uses_tunnel: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub region: Option<String>,
+    /// Co-op session (0.17.0; sent since 0.20.0).
+    #[serde(default)]
+    pub coop: bool,
+    /// 0.20.0 listing fields (see `cloud/README.md`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub uptime_s: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub caps: Option<u32>,
+    /// Only the flag: the password never leaves the host.
+    #[serde(default)]
+    pub password: bool,
+    #[serde(default)]
+    pub requires_account: bool,
 }
 
 /// JSON response for `POST /v1/heartbeat` (mirrors `master/src/model.rs`).
@@ -47,7 +62,7 @@ pub struct HeartbeatResponse {
 }
 
 /// Public server entry returned by `GET /v1/servers` (mirrors `PublicServerEntry`).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ServerEntry {
     pub server_id: String,
     pub name: String,
@@ -67,10 +82,73 @@ pub struct ServerEntry {
     pub last_seen: u64,
 }
 
+/// A list entry with its 0.20.0 listing fields ([`fetch_listed_servers`], [`fetch_server`]).
+/// Kept apart from [`ServerEntry`] so code built on the older shape stays as it is.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ListedServer {
+    #[serde(flatten)]
+    pub entry: ServerEntry,
+    #[serde(flatten)]
+    pub listing: ServerListing,
+}
+
+/// 0.20.0 listing fields: absent from older lists and from servers that send none. Untrusted
+/// text: clean it with [`sanitize_display_text`] before showing it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServerListing {
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Seconds the server had been up at `last_seen`.
+    #[serde(default)]
+    pub uptime_s: Option<u64>,
+    /// How many mods the server asks for; the list itself is in [`fetch_server`].
+    #[serde(default)]
+    pub mods_count: usize,
+    /// Only filled by [`fetch_server`].
+    #[serde(default)]
+    pub mods: Vec<ModEntry>,
+    #[serde(default)]
+    pub website: Option<String>,
+    /// A tunnel server's direct `ip:port`, only when its owner chose `show_address = true`.
+    #[serde(default)]
+    pub direct_address: Option<String>,
+    #[serde(default)]
+    pub requires_account: bool,
+    /// A join password is needed.
+    #[serde(default)]
+    pub password: bool,
+    /// The server's capability bits (`vicelink_mp_proto::caps`); `None` = older server.
+    #[serde(default)]
+    pub caps: Option<u32>,
+    #[serde(default)]
+    pub encrypted: bool,
+    /// SHA-256 (hex) of the server's icon; [`fetch_icon`] gets it.
+    #[serde(default)]
+    pub icon_hash: Option<String>,
+}
+
+/// One mod a server asks for (0.20.0): download it from `url` (github.com or git.gtahub.st) and
+/// check the file's SHA-256 against `sha256`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModEntry {
+    pub name: String,
+    pub version: String,
+    pub url: String,
+    pub sha256: String,
+}
+
+/// JSON response for `GET /v1/servers/{server_id}` (0.20.0).
+#[derive(Clone, Debug, Deserialize)]
+struct ServerDetailResponse {
+    server: ListedServer,
+}
+
 /// JSON response for `GET /v1/servers` (mirrors `master/src/model.rs`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ServerListResponse {
-    pub servers: Vec<ServerEntry>,
+    pub servers: Vec<ListedServer>,
     #[serde(default)]
     pub server_time: u64,
     #[serde(default)]
@@ -194,6 +272,15 @@ pub fn servers_endpoint_path(proto_version: u32) -> String {
     format!("/v1/servers?proto={proto_version}")
 }
 
+/// Path for `GET /v1/servers/{server_id}` and `GET /v1/icon/{server_id}` (0.20.0). Only a
+/// 32-hex id is put in a path.
+fn server_path(kind: &str, server_id: &str) -> Result<String, String> {
+    if server_id.len() != 32 || !server_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("server id must be 32 hex characters".to_owned());
+    }
+    Ok(format!("/v1/{kind}/{server_id}"))
+}
+
 /// Path for `POST /v1/heartbeat`.
 pub const fn heartbeat_endpoint_path() -> &'static str {
     "/v1/heartbeat"
@@ -257,6 +344,12 @@ pub struct HeartbeatParams<'a> {
     pub uses_tunnel: bool,
     pub tunnel_url: Option<&'a str>,
     pub server_port: u16,
+    pub coop: bool,
+    /// Host's own words for the list (`server_description` in `mp.ini`); empty = none.
+    pub description: &'a str,
+    pub uptime_s: u64,
+    pub caps: u32,
+    pub password: bool,
 }
 
 /// Builds a validated [`HeartbeatRequest`] ready to serialize as JSON.
@@ -296,6 +389,13 @@ pub fn build_heartbeat_request(params: HeartbeatParams<'_>) -> Result<HeartbeatR
         port,
         uses_tunnel: params.uses_tunnel,
         region: None,
+        coop: params.coop,
+        description: Some(sanitize_display_text(params.description, vicelink_mp_proto::listing::MAX_DESCRIPTION_CHARS))
+            .filter(|d| !d.is_empty()),
+        uptime_s: Some(params.uptime_s.min(vicelink_mp_proto::listing::MAX_UPTIME_S)),
+        caps: Some(params.caps),
+        password: params.password,
+        requires_account: false,
     })
 }
 
@@ -319,6 +419,11 @@ fn extract_http_error(status: u32, body: &[u8]) -> String {
 
 /// Parses an HTTP response from `GET /v1/servers`. Never panics on garbage or oversized bodies.
 pub fn parse_server_list_response(status: u32, body: &[u8]) -> Result<Vec<ServerEntry>, String> {
+    Ok(parse_listed_servers(status, body)?.into_iter().map(|s| s.entry).collect())
+}
+
+/// [`parse_server_list_response`] keeping the 0.20.0 listing fields.
+pub fn parse_listed_servers(status: u32, body: &[u8]) -> Result<Vec<ListedServer>, String> {
     if body.len() > MAX_RESPONSE_BODY_BYTES {
         return Err("response exceeded 256 KiB limit".to_owned());
     }
@@ -427,6 +532,66 @@ pub fn fetch_servers(master_url: &str) -> Result<Vec<ServerEntry>, String> {
     let path = join_url_path(&parsed.base_path, &servers_endpoint_path(u32::from(PROTO_VERSION)));
     let (status, body) = http_get(&parsed, &path)?;
     parse_server_list_response(status, &body)
+}
+
+/// [`fetch_servers`] with the 0.20.0 listing fields (description, tags, icon hash, ...).
+pub fn fetch_listed_servers(master_url: &str) -> Result<Vec<ListedServer>, String> {
+    let parsed = parse_master_url(master_url)?;
+    let path = join_url_path(&parsed.base_path, &servers_endpoint_path(u32::from(PROTO_VERSION)));
+    let (status, body) = http_get(&parsed, &path)?;
+    parse_listed_servers(status, &body)
+}
+
+/// One server with its full mod list (`GET /v1/servers/{server_id}`, 0.20.0).
+pub fn fetch_server(master_url: &str, server_id: &str) -> Result<ListedServer, String> {
+    let parsed = parse_master_url(master_url)?;
+    let path = join_url_path(&parsed.base_path, &server_path("servers", server_id)?);
+    let (status, body) = http_get(&parsed, &path)?;
+    if status != 200 {
+        return Err(extract_http_error(status, &body));
+    }
+    let parsed: ServerDetailResponse = serde_json::from_slice(&body).map_err(|e| format!("invalid server JSON: {e}"))?;
+    Ok(parsed.server)
+}
+
+/// Checks a downloaded icon: PNG or GIF by its header (at most 64 KB and 256x256, never
+/// decoded here) and, when the list gave one, the same SHA-256 as `icon_hash`.
+pub fn check_icon(
+    status: u32,
+    body: &[u8],
+    expected_hash: Option<&str>,
+) -> Result<vicelink_mp_proto::listing::IconKind, String> {
+    if status != 200 {
+        return Err(extract_http_error(status, body));
+    }
+    let (kind, _, _) = vicelink_mp_proto::listing::icon_info(body)?;
+    if let Some(h) = expected_hash
+        && !vicelink_mp_proto::listing::sha256_hex(body).eq_ignore_ascii_case(h)
+    {
+        return Err("icon does not match the list's icon_hash".to_owned());
+    }
+    Ok(kind)
+}
+
+/// A server's icon (`GET /v1/icon/{server_id}`, 0.20.0), checked with [`check_icon`]. The
+/// download stops past 64 KB.
+pub fn fetch_icon(
+    master_url: &str,
+    server_id: &str,
+    expected_hash: Option<&str>,
+) -> Result<(vicelink_mp_proto::listing::IconKind, Vec<u8>), String> {
+    let parsed = parse_master_url(master_url)?;
+    let path = join_url_path(&parsed.base_path, &server_path("icon", server_id)?);
+    let (status, body) = winhttp_request_capped(
+        "GET",
+        &parsed,
+        &path,
+        &[("Accept", "image/png, image/gif")],
+        None,
+        vicelink_mp_proto::listing::ICON_MAX_BYTES,
+    )?;
+    let kind = check_icon(status, &body, expected_hash)?;
+    Ok((kind, body))
 }
 
 /// Sends a server heartbeat (`POST /v1/heartbeat`) to register or refresh a hosted session.
@@ -590,6 +755,17 @@ fn winhttp_request(
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
 ) -> Result<(u32, Vec<u8>), String> {
+    winhttp_request_capped(method, url, path, headers, body, MAX_RESPONSE_BODY_BYTES)
+}
+
+fn winhttp_request_capped(
+    method: &str,
+    url: &ParsedHttpUrl,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    max_body: usize,
+) -> Result<(u32, Vec<u8>), String> {
     vicelink_mp_server::winhttp::request(&vicelink_mp_server::winhttp::Request {
         secure: url.secure,
         host: &url.host,
@@ -600,7 +776,7 @@ fn winhttp_request(
         body,
         user_agent: &user_agent(),
         timeout_ms: HTTP_TIMEOUT_MS,
-        max_body: MAX_RESPONSE_BODY_BYTES,
+        max_body,
     })
 }
 
@@ -616,11 +792,23 @@ mod tests {
         let req = HeartbeatRequest {
             server_id: id.clone(), secret: secret.clone(), name: "Cross test".into(), host_name: "Tide".into(),
             players: 1, max_players: 8, mp_version: "1.0.2".into(), proto_version: u32::from(PROTO_VERSION),
-            address: None, port: Some(27460), uses_tunnel: false, region: None,
+            address: None, port: Some(27460), uses_tunnel: false, region: None, coop: true,
+            description: Some("Cross test server".into()), uptime_s: Some(5), caps: Some(1), password: false, requires_account: false,
         };
         let hb = send_heartbeat(&base, &req).expect("heartbeat");
         assert_eq!(hb.address, "127.0.0.1:27460");
         assert!(fetch_servers(&base).unwrap().iter().any(|s| s.server_id == id));
+        // 0.20.0: listing fields, the single-server reply and an icon round trip.
+        let listed = fetch_server(&base, &id).expect("one server");
+        assert_eq!((listed.entry.coop, listed.listing.description.as_deref(), listed.listing.uptime_s), (true, Some("Cross test server"), Some(5)));
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        png.extend_from_slice(&[0, 0, 0, 24, 0, 0, 0, 24, 8, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]);
+        let parsed = parse_master_url(&base).unwrap();
+        let (st, _) = winhttp_request("PUT", &parsed, &format!("/v1/icon/{id}"), &[(SERVER_SECRET_HEADER, &secret), ("Content-Type", "image/png")], Some(&png)).unwrap();
+        assert_eq!(st, 200);
+        let hash = fetch_listed_servers(&base).unwrap().into_iter().find(|s| s.entry.server_id == id).and_then(|s| s.listing.icon_hash).expect("icon_hash");
+        let (kind, bytes) = fetch_icon(&base, &id, Some(&hash)).expect("icon");
+        assert_eq!((kind, bytes), (vicelink_mp_proto::listing::IconKind::Png, png));
         delete_heartbeat(&base, &id, &secret).expect("delete");
         assert!(!fetch_servers(&base).unwrap().iter().any(|s| s.server_id == id));
 
@@ -639,6 +827,104 @@ mod tests {
     }
 
     use super::*;
+
+    /// The 0.20.0 fields with plain values, for `..params_extra()`.
+    fn params_extra() -> HeartbeatParams<'static> {
+        HeartbeatParams {
+            server_id: "",
+            secret: "",
+            player_name: "",
+            players: 0,
+            max_players: 1,
+            mp_version: "",
+            proto_version: 1,
+            uses_tunnel: false,
+            tunnel_url: None,
+            server_port: 1,
+            coop: false,
+            description: "",
+            uptime_s: 0,
+            caps: 0,
+            password: false,
+        }
+    }
+
+    #[test]
+    fn heartbeat_sends_coop_description_and_flags() {
+        let req = build_heartbeat_request(HeartbeatParams {
+            server_id: "0123456789abcdef0123456789abcdef",
+            secret: "0123456789abcdef0123456789abcdef",
+            player_name: "Tide",
+            players: 1,
+            max_players: 6,
+            mp_version: MP_VERSION,
+            proto_version: u32::from(PROTO_VERSION),
+            uses_tunnel: false,
+            tunnel_url: None,
+            server_port: 27460,
+            coop: true,
+            description: "  Story missions\u{202E} together  ",
+            uptime_s: 90,
+            caps: vicelink_mp_proto::caps::ALL_V3,
+            password: true,
+        })
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&serialize_heartbeat_request(&req).unwrap()).unwrap();
+        assert_eq!(v["coop"], true);
+        assert_eq!(v["description"], "Story missions together");
+        assert_eq!((v["uptime_s"].clone(), v["caps"].clone()), (serde_json::json!(90), serde_json::json!(vicelink_mp_proto::caps::ALL_V3)));
+        assert_eq!((v["password"].clone(), v["requires_account"].clone()), (serde_json::json!(true), serde_json::json!(false)));
+        let none = build_heartbeat_request(HeartbeatParams { description: " \n ", ..params_extra() }).unwrap();
+        assert!(serde_json::to_value(&none).unwrap().get("description").is_none());
+    }
+
+    #[test]
+    fn parses_listing_fields_and_ignores_unknown_ones() {
+        let body = br#"{"servers":[{"server_id":"0123456789abcdef0123456789abcdef","name":"RP","host_name":"Tide",
+            "players":150,"max_players":200,"mp_version":"0.20.0","proto_version":4,"address":"https://a.trycloudflare.com",
+            "uses_tunnel":true,"coop":false,"last_seen":1,"description":"Jobs and cars","tags":["roleplay","events"],
+            "uptime_s":3600,"mods_count":2,"website":"https://example.org","direct_address":"198.51.100.4:27460",
+            "requires_account":true,"password":true,"caps":524287,"encrypted":true,"icon_hash":"ab","future_field":{"x":1}},
+            {"server_id":"fedcba9876543210fedcba9876543210","name":"Old","host_name":"Kim","players":1,"max_players":8,
+            "mp_version":"0.17.1","proto_version":4,"address":"203.0.113.9:27460","uses_tunnel":false}]}"#;
+        let list = parse_listed_servers(200, body).unwrap();
+        assert_eq!(list[0].entry.max_players, 200);
+        let a = &list[0].listing;
+        assert_eq!((a.description.as_deref(), a.tags.len(), a.mods_count), (Some("Jobs and cars"), 2, 2));
+        assert_eq!((a.uptime_s, a.caps, a.direct_address.as_deref()), (Some(3600), Some(524_287), Some("198.51.100.4:27460")));
+        assert!(a.requires_account && a.password && a.encrypted && a.mods.is_empty());
+        let old = &list[1].listing;
+        assert_eq!(list[1].entry.name, "Old");
+        assert_eq!((old.description.clone(), old.caps, old.icon_hash.clone(), old.password), (None, None, None, false));
+
+        let one: ServerDetailResponse = serde_json::from_slice(
+            br#"{"server":{"server_id":"0123456789abcdef0123456789abcdef","name":"RP","host_name":"Tide","players":1,
+            "max_players":8,"mp_version":"0.20.0","proto_version":4,"address":"203.0.113.9:27460","uses_tunnel":false,
+            "mods_count":1,"mods":[{"name":"Menu","version":"1.2","url":"https://github.com/a/menu","sha256":"00"}]},"server_time":2}"#,
+        )
+        .unwrap();
+        assert_eq!(one.server.listing.mods[0].url, "https://github.com/a/menu");
+        assert_eq!(parse_server_list_response(200, body).unwrap()[0].name, "RP", "the old entry shape still parses");
+        assert!(server_path("icon", "../../v1/profile").is_err(), "only a 32-hex id goes in a path");
+        assert_eq!(server_path("icon", "0123456789abcdef0123456789abcdef").unwrap(), "/v1/icon/0123456789abcdef0123456789abcdef");
+    }
+
+    #[test]
+    fn icons_are_checked_by_header_size_and_hash() {
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        png.extend_from_slice(&[0, 0, 0, 48, 0, 0, 0, 48, 8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        png.extend_from_slice(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]);
+        let hash = vicelink_mp_proto::listing::sha256_hex(&png);
+        assert_eq!(check_icon(200, &png, Some(&hash.to_uppercase())), Ok(vicelink_mp_proto::listing::IconKind::Png));
+        assert_eq!(check_icon(200, &png, None), Ok(vicelink_mp_proto::listing::IconKind::Png));
+        assert!(check_icon(200, &png, Some(&"0".repeat(64))).unwrap_err().contains("icon_hash"));
+        assert!(check_icon(200, b"<html><script>", None).is_err());
+        assert!(check_icon(404, br#"{"error":"no icon"}"#, None).unwrap_err().contains("404"));
+        let mut huge = png.clone();
+        huge.splice(33..33, std::iter::repeat_n(0u8, vicelink_mp_proto::listing::ICON_MAX_BYTES));
+        assert!(check_icon(200, &huge, None).is_err());
+        assert!(fetch_icon("https://list.example", "not-an-id", None).is_err());
+    }
 
     #[test]
     fn parses_master_urls_and_joins_paths() {
@@ -706,6 +992,7 @@ mod tests {
             uses_tunnel: true,
             tunnel_url: Some("https://apple-demo.trycloudflare.com"),
             server_port: 27460,
+            ..params_extra()
         })
         .unwrap();
 
@@ -735,6 +1022,7 @@ mod tests {
                 uses_tunnel: true,
                 tunnel_url: None,
                 server_port: 27460,
+                ..params_extra()
             })
             .is_err()
         );
@@ -751,6 +1039,7 @@ mod tests {
             uses_tunnel: false,
             tunnel_url: None,
             server_port: 27460,
+            ..params_extra()
         })
         .unwrap();
         let direct_bytes = serialize_heartbeat_request(&direct_req).unwrap();
@@ -918,6 +1207,7 @@ mod tests {
             uses_tunnel: true,
             tunnel_url: Some("https://swift-apple-99.trycloudflare.com"),
             server_port: 27460,
+            ..params_extra()
         })
         .unwrap();
         let hb1 = send_heartbeat(&master_url, &req1).expect("POST tunnel heartbeat");
@@ -936,6 +1226,7 @@ mod tests {
             uses_tunnel: false,
             tunnel_url: None,
             server_port: 27461,
+            ..params_extra()
         })
         .unwrap();
         let hb2 = send_heartbeat(&master_url, &req2).expect("POST direct heartbeat");

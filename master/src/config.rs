@@ -19,7 +19,9 @@ pub const DEFAULT_LIST_RATE_PER_MIN: u32 = 60;
 /// Default burst allowance for `GET /v1/servers` per IP.
 pub const DEFAULT_LIST_BURST: u32 = 20;
 /// Default maximum allowed `max_players` value in a heartbeat.
-pub const DEFAULT_MAX_PLAYERS_LIMIT: u16 = 64;
+pub const DEFAULT_MAX_PLAYERS_LIMIT: u16 = MAX_PLAYERS_CEILING;
+/// Highest `MAX_PLAYERS_LIMIT` allowed (0.20.0: 200, same as the Cloudflare list service).
+pub const MAX_PLAYERS_CEILING: u16 = 200;
 
 /// Runtime configuration for `vicelink-master`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -421,8 +423,9 @@ fn parse_max_players(name: &str, s: &str) -> Result<u16, String> {
         .trim()
         .parse::<u16>()
         .map_err(|_| format!("invalid integer for {name}: '{s}'"))?;
-    if n == 0 || n > 64 {
-        return Err(format!("{name} must be between 1 and 64"));
+    let max = MAX_PLAYERS_CEILING;
+    if n == 0 || n > max {
+        return Err(format!("{name} must be between 1 and {max}"));
     }
     Ok(n)
 }
@@ -449,7 +452,7 @@ pub fn usage_text() -> String {
             "    --list-rate-per-min <N>             GET /v1/servers sustained requests/min/IP\n",
             "                                        [env: LIST_RATE_PER_MIN, default: {list_rpm}]\n",
             "    --list-burst <N>                    GET /v1/servers burst per IP [env: LIST_BURST, default: {list_burst}]\n",
-            "    --max-players-limit <N>             Upper bound on max_players (1..=64)\n",
+            "    --max-players-limit <N>             Upper bound on max_players (1..=200)\n",
             "                                        [env: MAX_PLAYERS_LIMIT, default: {max_players}]\n",
             "    -h, --help                          Show this help message\n",
             "    -V, --version                       Show version\n",

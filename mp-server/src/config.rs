@@ -205,6 +205,19 @@ impl fmt::Debug for RelayFilterSlot {
 /// Wortham W-10, Duke 556, Girardi AZ1200.
 pub const DEFAULT_DUEL_LOADOUT: [u32; 4] = [0x362c_337e, 0x241c_85a2, 0x298d_4e30, 0x2e40_179c];
 
+/// Server-list page settings from `server.ini` (0.20.0), checked with the list service's rules.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListingSettings {
+    pub description: String,
+    pub tags: Vec<String>,
+    pub website: String,
+    /// `None`: the default for the hosting mode (shown without a tunnel, hidden with one).
+    pub show_address: Option<bool>,
+    /// As written in the INI; relative paths are next to the INI.
+    pub icon: Option<PathBuf>,
+    pub mods: Vec<vicelink_mp_proto::listing::ModInfo>,
+}
+
 /// Who may teleport to whom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TeleportMode {
@@ -291,6 +304,8 @@ pub struct Config {
     /// Owners (0.20.0): account ids (`fluxer:<sub>`), or `name:<name>` keys on a server without
     /// account checks. Owners can do everything and only the console can act on them.
     pub owners: Vec<String>,
+    /// What the public server list shows besides the name (0.20.0).
+    pub listing: ListingSettings,
     /// When `true`, `HELLO::mp_version` must exactly match [`vicelink_mp_proto::MP_VERSION`].
     /// When `false` (default), non-empty versions only need to match the major version number.
     pub strict_mp_version: bool,
@@ -374,6 +389,7 @@ impl Default for Config {
             audit_file: None,
             reports_file: None,
             owners: Vec::new(),
+            listing: ListingSettings::default(),
             strict_mp_version: false,
             password: String::new(),
             private: false,
@@ -485,6 +501,25 @@ teleport = ask
 ; Dedicated server: keep a log file per day in logs/ next to this file, for this many days
 ; (0 = no log files, only the console).
 log_days = 14
+
+; Server list page (only when public = true and a master URL is set). All optional.
+; description: one line, up to 200 characters (no ; in it, that starts a comment).
+; description = Real-life roleplay: jobs, cars and police. Rules on the website.
+; tags: up to 5 of roleplay, coop, pvp, freeroam, racing, drift, duel, chill, hardcore, events
+; tags = roleplay, events
+; website: an https:// page (rules, Discord invite, ...).
+; website = https://example.org/rules
+; icon: PNG (transparent is fine) or GIF, at most 64 KB and 256x256 pixels. A path next to this
+; file or a full path. It is uploaded when the server starts and again when the file changes.
+; icon = icon.png
+; show_address: with tunnel = true, also list this machine's ip:port (from --public-address)
+; so players can join directly. false (default with a tunnel) shows only the tunnel link.
+; Without a tunnel the ip:port is how players join, so it is always shown.
+; show_address = false
+; Mods players need, one line each: name | version | public page | SHA-256 of the file.
+; The page must be on github.com or git.gtahub.st; players download it from there and check
+; the SHA-256 (Get-FileHash on Windows, sha256sum on Linux). Up to 20.
+; mod = Example Menu | 1.2.0 | https://github.com/someone/example-menu/releases | <64 hex characters>
 
 [network]
 ; Host through a bundled Cloudflare Tunnel (cloudflared) so friends join a trycloudflare.com URL
@@ -707,6 +742,38 @@ impl Config {
             "upnp" => {
                 self.upnp = parse_bool(v).ok_or_else(|| format!("upnp: true or false, not {v}"))?;
             }
+            "description" => {
+                self.listing.description = vicelink_mp_proto::listing::validate_description(v)?.unwrap_or_default();
+            }
+            "tags" => {
+                let list: Vec<&str> = v.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
+                self.listing.tags = vicelink_mp_proto::listing::validate_tags(&list)?;
+            }
+            "website" => {
+                self.listing.website = if v.trim().is_empty() {
+                    String::new()
+                } else {
+                    vicelink_mp_proto::listing::validate_https_url("website", v, &[])?
+                };
+            }
+            "show_address" => {
+                self.listing.show_address =
+                    Some(parse_bool(v).ok_or_else(|| format!("show_address: true or false, not {v}"))?);
+            }
+            "icon" => {
+                let t = v.trim();
+                self.listing.icon = (!t.is_empty()).then(|| PathBuf::from(t));
+            }
+            "mod" => {
+                let parts: Vec<&str> = v.split('|').collect();
+                let [name, version, url, sha] = parts[..] else {
+                    return Err("mod: expected name | version | https page | sha256".into());
+                };
+                if self.listing.mods.len() >= vicelink_mp_proto::listing::MAX_MODS {
+                    return Err(format!("mod: at most {}", vicelink_mp_proto::listing::MAX_MODS));
+                }
+                self.listing.mods.push(vicelink_mp_proto::listing::validate_mod(name, version, url, sha)?);
+            }
             "log_days" => {
                 self.log_days = v.trim().parse().ok().filter(|d| *d <= 3650).ok_or_else(|| format!("log_days: 0 to 3650, not {v}"))?;
             }
@@ -753,6 +820,19 @@ impl Config {
             return Err("private = true needs a join password: set password = <something> in server.ini (or private = false)".into());
         }
         Ok(())
+    }
+
+    /// Capability bits a joining mod gets from this server (what `server.rs` negotiates against):
+    /// shared people only with `shared_npcs` or `coop`, co-op only with `coop`.
+    pub fn advertised_caps(&self) -> u32 {
+        let mut c = self.server_caps;
+        if !(self.npc_sync || self.coop) {
+            c &= !caps::NPC_SYNC;
+        }
+        if !self.coop {
+            c &= !caps::COOP;
+        }
+        c
     }
 
     /// Co-op sessions hold [`COOP_MAX_PLAYERS`] at most (the story world is shared with each of them).
@@ -918,5 +998,42 @@ mod tests {
         assert!(cfg.should_relay(1, 2, [0.0, 0.0, 0.0], Some([400.0, 0.0, 0.0])));
         assert!(!cfg.should_relay(1, 2, [0.0, 0.0, 0.0], Some([600.0, 0.0, 0.0])));
         assert!(cfg.should_relay(1, 2, [0.0, 0.0, 0.0], None));
+    }
+
+    #[test]
+    fn listing_settings_from_the_ini() {
+        let sha = "AB".repeat(32);
+        let mut cfg = Config::default();
+        let ini = format!(
+            "description =  Real-life RP, jobs and cars  \ntags = Roleplay, events\nwebsite = https://Example.org/rules\n\
+             icon = icon.png\nshow_address = true\nmod = Menu | 1.2.0 | https://github.com/someone/menu | {sha}\n\
+             mod = Radio | 2 | https://git.gtahub.st/a/radio | {sha}\n"
+        );
+        let problems = cfg.apply_ini(&ini);
+        assert!(problems.is_empty(), "{problems:?}");
+        let l = &cfg.listing;
+        assert_eq!(l.description, "Real-life RP, jobs and cars");
+        assert_eq!(l.tags, ["roleplay", "events"]);
+        assert_eq!(l.website, "https://example.org/rules");
+        assert_eq!((l.icon.as_deref(), l.show_address), (Some(Path::new("icon.png")), Some(true)));
+        assert_eq!(l.mods.len(), 2);
+        assert_eq!(l.mods[0].sha256, "ab".repeat(32));
+
+        let mut bad = Config::default();
+        let problems = bad.apply_ini(&format!(
+            "tags = pvp, nsfw\nwebsite = http://example.org\nmod = Menu | 1 | https://evil.org/x | {sha}\nmod = only two | parts\n\
+             description = bad\u{202E}text\nshow_address = maybe\n"
+        ));
+        assert_eq!(problems.len(), 6, "{problems:?}");
+        assert_eq!(bad.listing, ListingSettings::default(), "nothing invalid is kept");
+    }
+
+    #[test]
+    fn advertised_caps_match_what_a_mod_is_granted() {
+        let plain = Config::default().advertised_caps();
+        assert_eq!(plain & (caps::COOP | caps::NPC_SYNC), 0);
+        let shared = Config { npc_sync: true, ..Config::default() }.advertised_caps();
+        assert_eq!(shared & (caps::COOP | caps::NPC_SYNC), caps::NPC_SYNC);
+        assert_eq!(Config { coop: true, ..Config::default() }.advertised_caps(), caps::ALL_V3);
     }
 }

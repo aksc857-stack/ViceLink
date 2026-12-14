@@ -11,8 +11,13 @@ export const LIMITS = {
   maxServers: 2_000,
   maxPerIp: 20,
   minIntervalMs: 10_000,
-  maxPlayersLimit: 64,
+  maxPlayersLimit: 200,
   maxBody: 8 * 1024,
+  // 0.20.0: a heartbeat with 20 mods and a description is up to about 9 KB.
+  maxHeartbeatBody: 16 * 1024,
+  iconMaxBytes: 64 * 1024,
+  iconMaxSide: 256,
+  iconMinIntervalMs: 60_000,
   loginTtlMs: 10 * 60_000,
   tokenTtlMs: 30 * 24 * 3600_000,
   ticketTtlMs: 120_000,
@@ -123,6 +128,99 @@ export function resolveDirect(address, port, clientIp) {
 
 const u16 = (v) => Number.isInteger(v) && v >= 0 && v <= 65535;
 
+// ---------- listing fields (0.20.0; mirrors crates/vicelink-mp-proto/src/listing.rs) ----------
+
+export const TAGS = ["roleplay", "coop", "pvp", "freeroam", "racing", "drift", "duel", "chill", "hardcore", "events"];
+const MOD_HOSTS = ["github.com", "git.gtahub.st"];
+const MAX_UPTIME_S = 10 * 365 * 86_400;
+const URL_MAX = 200;
+
+export function validDescription(raw) {
+  if (raw == null) return null;
+  if (typeof raw !== "string") throw new Error("description must be a string");
+  if (BAD_CHARS.test(raw)) throw new Error("description contains non-printable or control characters");
+  const t = raw.trim();
+  if ([...t].length > 200) throw new Error("description must be at most 200 characters");
+  return t || null;
+}
+
+export function validTags(raw) {
+  if (raw == null) return [];
+  if (!Array.isArray(raw)) throw new Error("tags must be a list");
+  const out = [];
+  for (const v of raw) {
+    const t = typeof v === "string" ? v.trim().toLowerCase() : "";
+    if (!TAGS.includes(t)) throw new Error(`tags must be from: ${TAGS.join(", ")}`);
+    if (!out.includes(t)) out.push(t);
+  }
+  if (out.length > 5) throw new Error("tags: at most 5");
+  return out;
+}
+
+// A plain https://host/path: no user name, no port, no IP host, printable ASCII only.
+export function validHttpsUrl(field, raw, hosts = []) {
+  const t = typeof raw === "string" ? raw.trim() : "";
+  if (!t || t.length > URL_MAX) throw new Error(`${field} must be 1 to ${URL_MAX} characters`);
+  if (!t.startsWith("https://") || !/^[\x21-\x7E]+$/.test(t) || /["<>\\^`{|}]/.test(t)) throw new Error(`${field} must be a plain https:// address`);
+  const rest = t.slice(8);
+  const m = /[/?#]/.exec(rest);
+  const end = m ? m.index : rest.length;
+  const rawHost = rest.slice(0, end);
+  if (/[@:]/.test(rawHost)) throw new Error(`${field} must not contain a user name or port`);
+  const host = rawHost.toLowerCase();
+  const labels = host.split(".");
+  const labelOk = (l) => l.length >= 1 && l.length <= 63 && !l.startsWith("-") && !l.endsWith("-") && /^[a-z0-9-]+$/.test(l);
+  if (host.length > 253 || labels.length < 2 || !labels.every(labelOk) || /^[0-9]+$/.test(labels[labels.length - 1]))
+    throw new Error(`${field} must use a domain name`);
+  if (hosts.length && !hosts.includes(host)) throw new Error(`${field} host must be ${hosts.join(" or ")}`);
+  return `https://${host}${rest.slice(end)}`;
+}
+
+export function validMods(raw) {
+  if (raw == null) return [];
+  if (!Array.isArray(raw)) throw new Error("mods must be a list");
+  if (raw.length > 20) throw new Error("mods: at most 20");
+  return raw.map((m) => {
+    if (!m || typeof m !== "object") throw new Error("each mod must be an object");
+    const name = typeof m.name === "string" ? m.name : "";
+    const n = name.trim();
+    if (BAD_CHARS.test(name) || !n || [...n].length > 40) throw new Error("mod name must be 1 to 40 printable characters");
+    const v = typeof m.version === "string" ? m.version.trim() : "";
+    if (!v || v.length > 16 || !graphicAscii(v)) throw new Error("mod version must be 1 to 16 printable ASCII characters");
+    const url = validHttpsUrl("mod url", m.url, MOD_HOSTS);
+    const h = typeof m.sha256 === "string" ? m.sha256.trim() : "";
+    if (!/^[0-9a-fA-F]{64}$/.test(h)) throw new Error("mod sha256 must be 64 hex characters");
+    return { name: n, version: v, url, sha256: h.toLowerCase() };
+  });
+}
+
+const optBool = (r, k) => {
+  if (r[k] != null && typeof r[k] !== "boolean") throw new Error(`${k} must be true or false`);
+  return r[k] === true;
+};
+
+// PNG or GIF, from the header only (magic, size, end marker); pixels are never decoded.
+export function iconInfo(b) {
+  if (b.length > LIMITS.iconMaxBytes) throw new Error(`icon must be at most ${LIMITS.iconMaxBytes / 1024} KB`);
+  const starts = (sig) => sig.every((x, i) => b[i] === x);
+  const PNG_IEND = [0, 0, 0, 0, 73, 69, 78, 68, 0xae, 0x42, 0x60, 0x82];
+  let type, w, h;
+  if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    const ihdr = [0, 0, 0, 13, 73, 72, 68, 82].every((x, i) => b[8 + i] === x);
+    if (b.length < 45 || !ihdr || !PNG_IEND.every((x, i) => b[b.length - 12 + i] === x)) throw new Error("icon is not a complete PNG");
+    const be = (i) => ((b[i] << 24) >>> 0) + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3];
+    [type, w, h] = ["image/png", be(16), be(20)];
+  } else if (starts([71, 73, 70, 56, 55, 97]) || starts([71, 73, 70, 56, 57, 97])) {
+    if (b.length < 14 || b[b.length - 1] !== 0x3b) throw new Error("icon is not a complete GIF");
+    [type, w, h] = ["image/gif", b[6] | (b[7] << 8), b[8] | (b[9] << 8)];
+  } else {
+    throw new Error("icon must be a PNG or GIF file");
+  }
+  if (!w || !h || w > LIMITS.iconMaxSide || h > LIMITS.iconMaxSide)
+    throw new Error(`icon must be at most ${LIMITS.iconMaxSide}x${LIMITS.iconMaxSide} pixels`);
+  return { type, w, h };
+}
+
 export function validateHeartbeat(r, clientIp) {
   if (!r || typeof r !== "object") throw new Error("body must be a JSON object");
   const id = String(r.server_id ?? "");
@@ -157,9 +255,27 @@ export function validateHeartbeat(r, clientIp) {
       region = t;
     }
   }
+  // show_address = false: the list never shows an ip:port, so only a tunnel server can hide it.
+  if (r.show_address != null && typeof r.show_address !== "boolean") throw new Error("show_address must be true or false");
+  const show = r.show_address !== false;
+  if (!show && !r.uses_tunnel) throw new Error("show_address = false needs uses_tunnel = true (players have no other way in)");
+  let direct_address = null;
+  if (r.direct_address != null) {
+    if (!r.uses_tunnel) throw new Error("direct_address is only for tunnel servers (address is the direct one)");
+    const s = parseSocket(String(r.direct_address).trim());
+    if (!s || s.port < 1 || s.port > 65535 || unspecified(s.ip)) throw new Error("direct_address must be a plain public ip:port");
+    if (show) direct_address = fmtSock(s.ip, s.port);
+  }
+  if (r.uptime_s != null && (!Number.isInteger(r.uptime_s) || r.uptime_s < 0 || r.uptime_s > MAX_UPTIME_S))
+    throw new Error(`uptime_s must be between 0 and ${MAX_UPTIME_S}`);
+  if (r.caps != null && (!Number.isInteger(r.caps) || r.caps < 0 || r.caps > 0xffffffff)) throw new Error("caps must be a 32-bit unsigned number");
   return {
     server_id: id.toLowerCase(), secret, name, host_name, players: r.players, max_players: r.max_players,
     mp_version: v, proto_version: r.proto_version, address, uses_tunnel: r.uses_tunnel, coop: r.coop === true, region,
+    description: validDescription(r.description), tags: validTags(r.tags), uptime_s: r.uptime_s ?? null, mods: validMods(r.mods),
+    website: r.website == null || r.website === "" ? null : validHttpsUrl("website", r.website), direct_address,
+    requires_account: optBool(r, "requires_account"), password: optBool(r, "password"), caps: r.caps ?? null,
+    encrypted: optBool(r, "encrypted"),
   };
 }
 
@@ -172,16 +288,21 @@ export function clientIp(req) {
 
 // ---------- list service ----------
 
+// Expired servers go, and their icons with them.
+async function dropExpired(env, now) {
+  await env.DB.prepare("DELETE FROM servers WHERE last_seen_ms < ?").bind(now - LIMITS.ttlMs).run();
+  await env.DB.prepare("DELETE FROM icons WHERE server_id NOT IN (SELECT server_id FROM servers)").run();
+}
+
 async function postHeartbeat(req, env, now) {
   const ip = clientIp(req);
   let hb;
   try {
-    hb = validateHeartbeat(await readJson(req), ip);
+    hb = validateHeartbeat(await readJson(req, LIMITS.maxHeartbeatBody), ip);
   } catch (e) {
     return err(400, e.message);
   }
-  const cutoff = now - LIMITS.ttlMs;
-  await env.DB.prepare("DELETE FROM servers WHERE last_seen_ms < ?").bind(cutoff).run();
+  await dropExpired(env, now);
   const existing = await env.DB.prepare("SELECT secret, owner_ip, last_seen_ms FROM servers WHERE server_id = ?").bind(hb.server_id).first();
   if (existing) {
     if (!ctEq(existing.secret, hb.secret)) return err(403, "server secret mismatch");
@@ -199,18 +320,26 @@ async function postHeartbeat(req, env, now) {
   }
   await env.DB.prepare(
     `INSERT INTO servers (server_id, secret, name, host_name, players, max_players, mp_version, proto_version,
-       address, uses_tunnel, coop, region, owner_ip, last_seen_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       address, uses_tunnel, coop, region, owner_ip, last_seen_ms, description, tags, uptime_s, mods, website,
+       direct_address, requires_account, has_password, caps, encrypted)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(server_id) DO UPDATE SET name=excluded.name, host_name=excluded.host_name, players=excluded.players,
        max_players=excluded.max_players, mp_version=excluded.mp_version, proto_version=excluded.proto_version,
        address=excluded.address, uses_tunnel=excluded.uses_tunnel, coop=excluded.coop, region=excluded.region,
-       owner_ip=excluded.owner_ip, last_seen_ms=excluded.last_seen_ms`,
+       owner_ip=excluded.owner_ip, last_seen_ms=excluded.last_seen_ms, description=excluded.description,
+       tags=excluded.tags, uptime_s=excluded.uptime_s, mods=excluded.mods, website=excluded.website,
+       direct_address=excluded.direct_address, requires_account=excluded.requires_account,
+       has_password=excluded.has_password, caps=excluded.caps, encrypted=excluded.encrypted`,
   )
     .bind(hb.server_id, hb.secret, hb.name, hb.host_name, hb.players, hb.max_players, hb.mp_version, hb.proto_version,
-      hb.address, hb.uses_tunnel ? 1 : 0, hb.coop ? 1 : 0, hb.region, ip, now)
+      hb.address, hb.uses_tunnel ? 1 : 0, hb.coop ? 1 : 0, hb.region, ip, now, hb.description,
+      hb.tags.length ? JSON.stringify(hb.tags) : null, hb.uptime_s, hb.mods.length ? JSON.stringify(hb.mods) : null,
+      hb.website, hb.direct_address, hb.requires_account ? 1 : 0, hb.password ? 1 : 0, hb.caps, hb.encrypted ? 1 : 0)
     .run();
+  const icon = await env.DB.prepare("SELECT hash FROM icons WHERE server_id = ?").bind(hb.server_id).first();
   return json(200, {
     server_id: hb.server_id, address: hb.address, last_seen: Math.floor(now / 1000),
-    expires_in_secs: LIMITS.ttlMs / 1000, created: !existing,
+    expires_in_secs: LIMITS.ttlMs / 1000, created: !existing, icon_hash: icon ? icon.hash : null,
   });
 }
 
@@ -222,16 +351,57 @@ function requestSecret(req) {
   return null;
 }
 
-async function deleteHeartbeat(req, env, now, rawId) {
-  if (rawId.length !== 32 || !/^[0-9a-fA-F]+$/.test(rawId)) return err(400, "server_id must be exactly 32 hex characters (128-bit hex)");
+const validId = (rawId) => rawId.length === 32 && /^[0-9a-fA-F]+$/.test(rawId);
+const BAD_ID = "server_id must be exactly 32 hex characters (128-bit hex)";
+
+// The listed server whose secret is in the request, or an error Response.
+async function ownedServer(req, env, now, rawId) {
+  if (!validId(rawId)) return err(400, BAD_ID);
   const secret = requestSecret(req);
   if (!secret) return err(401, "missing X-Server-Secret header");
   const id = rawId.toLowerCase();
   const row = await env.DB.prepare("SELECT secret FROM servers WHERE server_id = ? AND last_seen_ms >= ?").bind(id, now - LIMITS.ttlMs).first();
   if (!row) return err(404, "server not found");
   if (!ctEq(row.secret, secret)) return err(403, "server secret mismatch");
+  return id;
+}
+
+async function deleteHeartbeat(req, env, now, rawId) {
+  const id = await ownedServer(req, env, now, rawId);
+  if (id instanceof Response) return id;
   await env.DB.prepare("DELETE FROM servers WHERE server_id = ?").bind(id).run();
+  await env.DB.prepare("DELETE FROM icons WHERE server_id = ?").bind(id).run();
   return new Response(null, { status: 204 });
+}
+
+const LIST_COLUMNS = `s.server_id, s.name, s.host_name, s.players, s.max_players, s.mp_version, s.proto_version, s.address,
+  s.uses_tunnel, s.coop, s.region, s.last_seen_ms, s.description, s.tags, s.uptime_s, s.mods, s.website, s.direct_address,
+  s.requires_account, s.has_password, s.caps, s.encrypted, i.hash AS icon_hash`;
+
+// One public entry. New fields only appear when set, so old clients see the same shape as before.
+// `mods` only in the single-server reply; the list has `mods_count` (keeps the list small).
+function publicEntry(r, withMods) {
+  const e = {
+    server_id: r.server_id, name: r.name, host_name: r.host_name, players: r.players, max_players: r.max_players,
+    mp_version: r.mp_version, proto_version: r.proto_version, address: r.address, uses_tunnel: !!r.uses_tunnel,
+    coop: !!r.coop,
+  };
+  if (r.region) e.region = r.region;
+  e.last_seen = Math.floor(r.last_seen_ms / 1000);
+  if (r.description) e.description = r.description;
+  if (r.tags) e.tags = JSON.parse(r.tags);
+  if (r.uptime_s != null) e.uptime_s = r.uptime_s;
+  const mods = r.mods ? JSON.parse(r.mods) : [];
+  if (mods.length) e.mods_count = mods.length;
+  if (withMods) e.mods = mods;
+  if (r.website) e.website = r.website;
+  if (r.direct_address) e.direct_address = r.direct_address;
+  if (r.requires_account) e.requires_account = true;
+  if (r.has_password) e.password = true;
+  if (r.caps != null) e.caps = r.caps;
+  if (r.encrypted) e.encrypted = true;
+  if (r.icon_hash) e.icon_hash = r.icon_hash;
+  return e;
 }
 
 async function getServers(url, env, now) {
@@ -242,21 +412,101 @@ async function getServers(url, env, now) {
     proto = +p;
   }
   const { results } = await env.DB.prepare(
-    `SELECT server_id, name, host_name, players, max_players, mp_version, proto_version, address, uses_tunnel, coop, region, last_seen_ms
-     FROM servers WHERE last_seen_ms >= ?1 AND (?2 IS NULL OR proto_version = ?2)
-     ORDER BY players DESC, lower(name) ASC, name ASC, server_id ASC LIMIT 2000`,
+    `SELECT ${LIST_COLUMNS} FROM servers s LEFT JOIN icons i ON i.server_id = s.server_id
+     WHERE s.last_seen_ms >= ?1 AND (?2 IS NULL OR s.proto_version = ?2)
+     ORDER BY s.players DESC, lower(s.name) ASC, s.name ASC, s.server_id ASC LIMIT 2000`,
   ).bind(now - LIMITS.ttlMs, proto).all();
-  const servers = results.map((r) => {
-    const e = {
-      server_id: r.server_id, name: r.name, host_name: r.host_name, players: r.players, max_players: r.max_players,
-      mp_version: r.mp_version, proto_version: r.proto_version, address: r.address, uses_tunnel: !!r.uses_tunnel,
-      coop: !!r.coop,
-    };
-    if (r.region) e.region = r.region;
-    e.last_seen = Math.floor(r.last_seen_ms / 1000);
-    return e;
-  });
+  const servers = results.map((r) => publicEntry(r, false));
   return json(200, { servers, server_time: Math.floor(now / 1000), count: servers.length });
+}
+
+async function getServer(env, now, rawId) {
+  if (!validId(rawId)) return err(400, BAD_ID);
+  const r = await env.DB.prepare(
+    `SELECT ${LIST_COLUMNS} FROM servers s LEFT JOIN icons i ON i.server_id = s.server_id
+     WHERE s.server_id = ? AND s.last_seen_ms >= ?`,
+  ).bind(rawId.toLowerCase(), now - LIMITS.ttlMs).first();
+  if (!r) return err(404, "server not found");
+  return json(200, { server: publicEntry(r, true), server_time: Math.floor(now / 1000) });
+}
+
+// ---------- server icons (0.20.0) ----------
+
+// The body, or null as soon as it passes `max` bytes (never buffers a huge upload).
+async function readCapped(req, max) {
+  if (!req.body) return new Uint8Array(0);
+  const reader = req.body.getReader();
+  const parts = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > max) {
+      await reader.cancel();
+      return null;
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+// PUT /v1/icon/{id}: the raw PNG or GIF, with the server's own secret. Same file again is a no-op;
+// a new file at most once a minute.
+async function putIcon(req, env, now, rawId) {
+  const id = await ownedServer(req, env, now, rawId);
+  if (id instanceof Response) return id;
+  const tooBig = () => err(413, `icon must be at most ${LIMITS.iconMaxBytes / 1024} KB`);
+  if (Number(req.headers.get("content-length") || 0) > LIMITS.iconMaxBytes) return tooBig();
+  const bytes = await readCapped(req, LIMITS.iconMaxBytes);
+  if (!bytes) return tooBig();
+  let info;
+  try {
+    info = iconInfo(bytes);
+  } catch (e) {
+    return err(400, e.message);
+  }
+  const hash = hex(await crypto.subtle.digest("SHA-256", bytes));
+  const old = await env.DB.prepare("SELECT hash, updated_ms FROM icons WHERE server_id = ?").bind(id).first();
+  if (old && old.hash === hash) return json(200, { icon_hash: hash, changed: false });
+  if (old && now - old.updated_ms < LIMITS.iconMinIntervalMs)
+    return limited("icon changed too soon, try again later", Math.max(1, Math.ceil((LIMITS.iconMinIntervalMs - (now - old.updated_ms)) / 1000)));
+  await env.DB.prepare(
+    `INSERT INTO icons (server_id, hash, content_type, width, height, data, updated_ms) VALUES (?,?,?,?,?,?,?)
+     ON CONFLICT(server_id) DO UPDATE SET hash=excluded.hash, content_type=excluded.content_type, width=excluded.width,
+       height=excluded.height, data=excluded.data, updated_ms=excluded.updated_ms`,
+  ).bind(id, hash, info.type, info.w, info.h, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length), now).run();
+  return json(200, { icon_hash: hash, changed: true });
+}
+
+async function getIcon(env, now, rawId) {
+  if (!validId(rawId)) return err(400, BAD_ID);
+  const r = await env.DB.prepare(
+    `SELECT i.hash, i.content_type, i.data FROM icons i JOIN servers s ON s.server_id = i.server_id
+     WHERE i.server_id = ? AND s.last_seen_ms >= ?`,
+  ).bind(rawId.toLowerCase(), now - LIMITS.ttlMs).first();
+  if (!r) return err(404, "no icon");
+  // Only the two types iconInfo let in; never sniffed, never run as a page.
+  const type = r.content_type === "image/gif" ? "image/gif" : "image/png";
+  return new Response(new Uint8Array(r.data), {
+    status: 200,
+    headers: {
+      "content-type": type,
+      "cache-control": "public, max-age=300",
+      etag: `"${r.hash}"`,
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+      "cross-origin-resource-policy": "cross-origin",
+    },
+  });
 }
 
 // ---------- accounts ----------
@@ -477,6 +727,11 @@ export async function handle(req, env, { now = Date.now(), fetchImpl = fetch } =
     let mm = /^\/v1\/heartbeat\/([^/]+)$/.exec(path);
     if (mm && m === "DELETE") return await deleteHeartbeat(req, env, now, mm[1]);
     if (path === "/v1/servers" && m === "GET") return await getServers(url, env, now);
+    mm = /^\/v1\/servers\/([^/]+)$/.exec(path);
+    if (mm && m === "GET") return await getServer(env, now, mm[1]);
+    mm = /^\/v1\/icon\/([^/]+)$/.exec(path);
+    if (mm && m === "PUT") return await putIcon(req, env, now, mm[1]);
+    if (mm && m === "GET") return await getIcon(env, now, mm[1]);
     if (path === "/healthz" && m === "GET") {
       const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM servers WHERE last_seen_ms >= ?").bind(now - LIMITS.ttlMs).first();
       return json(200, { status: "ok", active_servers: n, uptime_secs: 0, accounts: !!fluxerConfigured(env) });
@@ -502,6 +757,7 @@ export default {
     const now = Date.now();
     await env.DB.batch([
       env.DB.prepare("DELETE FROM servers WHERE last_seen_ms < ?").bind(now - LIMITS.ttlMs),
+      env.DB.prepare("DELETE FROM icons WHERE server_id NOT IN (SELECT server_id FROM servers)"),
       env.DB.prepare("DELETE FROM logins WHERE created_ms < ?").bind(now - LIMITS.loginTtlMs),
       env.DB.prepare("DELETE FROM tickets WHERE exp_ms < ?").bind(now),
     ]);

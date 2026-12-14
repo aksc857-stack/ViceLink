@@ -6,7 +6,7 @@ use std::net::IpAddr;
 use std::sync::RwLock;
 
 use crate::clock::Clock;
-use crate::model::{PublicServerEntry, ValidatedHeartbeat};
+use crate::model::{Listing, PublicServerEntry, ValidatedHeartbeat};
 
 /// Configuration limits enforced by [`ServerStore`].
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +31,8 @@ struct StoredServer {
     address: String,
     uses_tunnel: bool,
     region: Option<String>,
+    coop: bool,
+    listing: Listing,
     owner_ip: IpAddr,
     last_seen_unix: u64,
     last_seen_mono_ms: u64,
@@ -41,7 +43,8 @@ impl StoredServer {
         now_mono_ms.saturating_sub(self.last_seen_mono_ms) >= ttl_ms
     }
 
-    fn to_public(&self) -> PublicServerEntry {
+    /// `with_mods`: the single-server reply; the list only says how many.
+    fn to_public(&self, with_mods: bool) -> PublicServerEntry {
         PublicServerEntry {
             server_id: self.server_id.clone(),
             name: self.name.clone(),
@@ -52,8 +55,13 @@ impl StoredServer {
             proto_version: self.proto_version,
             address: self.address.clone(),
             uses_tunnel: self.uses_tunnel,
+            coop: self.coop,
             region: self.region.clone(),
             last_seen: self.last_seen_unix,
+            listing: Listing {
+                mods: if with_mods { Some(self.listing.mods.clone().unwrap_or_default()) } else { None },
+                ..self.listing.clone()
+            },
         }
     }
 }
@@ -150,6 +158,8 @@ impl ServerStore {
             entry.address = hb.address.clone();
             entry.uses_tunnel = hb.uses_tunnel;
             entry.region = hb.region;
+            entry.coop = hb.coop;
+            entry.listing = hb.listing;
             entry.owner_ip = client_ip;
             entry.last_seen_unix = now_unix;
             entry.last_seen_mono_ms = now_mono;
@@ -198,6 +208,8 @@ impl ServerStore {
                     address: hb.address,
                     uses_tunnel: hb.uses_tunnel,
                     region: hb.region,
+                    coop: hb.coop,
+                    listing: hb.listing,
                     owner_ip: client_ip,
                     last_seen_unix: now_unix,
                     last_seen_mono_ms: now_mono,
@@ -239,7 +251,7 @@ impl ServerStore {
             .values()
             .filter(|entry| !entry.is_expired(now_mono, self.limits.entry_ttl_ms))
             .filter(|entry| proto.is_none_or(|p| entry.proto_version == p))
-            .map(StoredServer::to_public)
+            .map(|e| e.to_public(false))
             .collect();
 
         servers.sort_by(|a, b| {
@@ -255,6 +267,15 @@ impl ServerStore {
         });
 
         servers
+    }
+
+    /// One active server with its full mod list (`GET /v1/servers/{server_id}`).
+    pub fn get(&self, server_id: &str, clock: &dyn Clock) -> Option<PublicServerEntry> {
+        let now_mono = clock.monotonic_ms();
+        let map = self.entries.read().expect("store rwlock poisoned");
+        map.get(server_id)
+            .filter(|e| !e.is_expired(now_mono, self.limits.entry_ttl_ms))
+            .map(|e| e.to_public(true))
     }
 
     /// Count currently active (non-expired) server entries.

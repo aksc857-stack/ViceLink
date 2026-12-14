@@ -27,6 +27,21 @@ The server is one small program, `vicelink-server`. It does not need the game or
 - **Server Browser** (in the Vice Link menu): if the server is public and listed, it shows up there by itself.
 - **Join by Link**: players type `IP:27460` (or `play.example.com:27460`). The console command `invite` prints the exact line to send a friend.
 
+### Your page in the server list
+
+With `public = true` and a server list address, the browser shows more than the name. Everything below goes in `server.ini` and is optional. A wrong line is reported when the server starts and left out.
+
+| Setting | What it does |
+| --- | --- |
+| `description = ...` | One line, up to 200 characters. Do not use `;` in it: everything after `;` is a comment. |
+| `tags = roleplay, events` | Up to 5 of: `roleplay`, `coop`, `pvp`, `freeroam`, `racing`, `drift`, `duel`, `chill`, `hardcore`, `events`. |
+| `website = https://...` | Your rules page or Discord invite. Only `https://` addresses with a domain name. |
+| `icon = icon.png` | PNG (a transparent background is fine) or GIF, at most 64 KB and 256x256 pixels. Put it next to `server.ini` or give a full path. It is uploaded when the server starts, and again a few seconds after you replace the file (at most once a minute). |
+| `show_address = true` | Only with `tunnel = true`: also list this machine's `IP:port` (from `--public-address`) so players can join directly. The default with a tunnel is `false`: only the tunnel link is listed and your IP stays private. Without a tunnel the `IP:port` is how players join, so it is always listed and `false` stops the server with a message. |
+| `mod = name \| version \| page \| sha256` | A mod players need, one line each, up to 20. The page must be on `github.com` or `git.gtahub.st`; players download the mod from there, never from your server, and check its SHA-256. Get the SHA-256 of the file you tested with: `Get-FileHash file.asi` on Windows, `sha256sum file.asi` on Linux. |
+
+The list also shows by itself: how long the server has been up, whether it has a join password (only yes or no, never the password), and which game features it offers, so a player's mod can tell whether everything works with their version.
+
 ## 3. Linux VPS (recommended)
 
 A VPS gives a fixed address and plain UDP straight to the server, which is the smoothest way to play.

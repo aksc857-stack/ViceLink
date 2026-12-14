@@ -163,6 +163,11 @@ pub struct HeartbeatInput {
     pub port: u16,
     pub uses_tunnel: bool,
     pub tunnel_url: Option<String>,
+    /// Fixed for the hosting session (0.20.0 list fields).
+    pub coop: bool,
+    pub description: String,
+    pub caps: u32,
+    pub password: bool,
 }
 
 /// Deterministic heartbeat scheduler enforcing:
@@ -180,10 +185,13 @@ pub struct HeartbeatDriver<C, T> {
     last_logged_error: Option<String>,
     last_logged_delete_error: Option<String>,
     status: ListingStatus,
+    /// When this hosting session began (the driver is made per session): `uptime_s`.
+    started_ms: u64,
 }
 
 impl<C: HeartbeatClock, T: HeartbeatTransport> HeartbeatDriver<C, T> {
     pub fn new(clock: C, transport: T) -> Self {
+        let started_ms = clock.now_ms();
         Self {
             clock,
             transport,
@@ -193,6 +201,7 @@ impl<C: HeartbeatClock, T: HeartbeatTransport> HeartbeatDriver<C, T> {
             last_logged_error: None,
             last_logged_delete_error: None,
             status: ListingStatus::Off,
+            started_ms,
         }
     }
 
@@ -251,6 +260,11 @@ impl<C: HeartbeatClock, T: HeartbeatTransport> HeartbeatDriver<C, T> {
             uses_tunnel: input.uses_tunnel,
             tunnel_url: input.tunnel_url.as_deref(),
             server_port: input.port,
+            coop: input.coop,
+            description: &input.description,
+            uptime_s: now.saturating_sub(self.started_ms) / 1000,
+            caps: input.caps,
+            password: input.password,
         }) {
             Ok(r) => r,
             Err(err) => {
@@ -636,6 +650,8 @@ impl HostManager {
 
         // 0.19.1: through the tunnel friends never use the UDP port, so when something still
         // holds it (an old server closing, another program) any free port does. Thanks to LimeColobus.
+        let caps = server_cfg.advertised_caps();
+        let server_cfg_password = server_cfg.needs_password();
         let handle = match start_mp_server(server_cfg.clone()) {
             Err(e) if config.use_tunnel && e.kind() == std::io::ErrorKind::AddrInUse => {
                 if let Some(ref log) = logger {
@@ -685,6 +701,10 @@ impl HostManager {
             port,
             uses_tunnel: config.use_tunnel,
             tunnel_url: info.tunnel_url,
+            coop: config.coop,
+            description: config.server_description.clone(),
+            caps,
+            password: server_cfg_password,
         };
         let worker = HeartbeatWorker::spawn(hb_input, logger);
 
@@ -920,6 +940,10 @@ mod tests {
             port: 27460,
             uses_tunnel: false,
             tunnel_url: None,
+            coop: true,
+            description: "Story together".into(),
+            caps: 7,
+            password: false,
         }
     }
 
@@ -967,6 +991,10 @@ mod tests {
         let _ = driver.step(&input);
         assert_eq!(driver.transport().heartbeats.len(), 2);
         assert_eq!(driver.transport().heartbeats[1].1.players, 3);
+        // 0.20.0: the co-op flag, description, caps and uptime since hosting began go out too.
+        let sent = &driver.transport().heartbeats[1].1;
+        assert_eq!((sent.coop, sent.description.as_deref(), sent.caps), (true, Some("Story together"), Some(7)));
+        assert_eq!((sent.uptime_s, sent.password), (Some(11), false));
 
         // 6. No player change -> waits full 30 s interval.
         clock.advance_ms(29_999);

@@ -14,10 +14,33 @@ CREATE TABLE IF NOT EXISTS servers (
   coop          INTEGER NOT NULL DEFAULT 0,   -- 0.17.0; existing databases: migrate-0.17.0-coop.sql
   region        TEXT,
   owner_ip      TEXT NOT NULL,
-  last_seen_ms  INTEGER NOT NULL
+  last_seen_ms  INTEGER NOT NULL,
+  -- 0.20.0 listing fields; existing databases: migrate-0.20.0-listing.sql
+  description      TEXT,                      -- up to 200 characters
+  tags             TEXT,                      -- JSON list, up to 5 from the fixed list
+  uptime_s         INTEGER,
+  mods             TEXT,                      -- JSON list of {name, version, url, sha256}, up to 20
+  website          TEXT,                      -- https only
+  direct_address   TEXT,                      -- tunnel servers that chose show_address = true
+  requires_account INTEGER NOT NULL DEFAULT 0,
+  has_password     INTEGER NOT NULL DEFAULT 0, -- a flag only, never the password
+  caps             INTEGER,
+  encrypted        INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS servers_seen ON servers(last_seen_ms);
 CREATE INDEX IF NOT EXISTS servers_ip ON servers(owner_ip);
+
+-- 0.20.0: one icon per listed server (PNG or GIF, checked header, at most 64 KB and 256x256).
+-- Removed with the server's listing.
+CREATE TABLE IF NOT EXISTS icons (
+  server_id    TEXT PRIMARY KEY,
+  hash         TEXT NOT NULL,     -- SHA-256 of data, hex; the list shows it as icon_hash
+  content_type TEXT NOT NULL,     -- image/png or image/gif
+  width        INTEGER NOT NULL,
+  height       INTEGER NOT NULL,
+  data         BLOB NOT NULL,
+  updated_ms   INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS accounts (
   id              TEXT PRIMARY KEY,   -- "fluxer:<user id>"
