@@ -105,18 +105,23 @@ The chat key (`]`) opens the console on its text box, as before. Press **Up** to
 - [ ] Staff: Spectate takes you next to the player; the line under the status panel says Invisible.
 - [ ] Staff: a report from another player shows "1 new report" under the status panel.
 
-## 6d. The Server Browser (0.20.0)
+## 6d. The menus and the Server Browser (0.20.0)
 
-Play Online now shows a badge on each server (green, yellow, red), its real ping, filters and pages. Pick a server to see its page; Join is there.
+The first page has three big cards: **Online** (Server Browser, Join by Link, Host a Free Roam Game, Host Rules), **Co-op Story** (Story Character, Server Browser, Join by Link, Host a Co-op Game) and **Me** (Character, Friends, Account), then Settings and About. Inside a game the first page shows that game's cards instead: Tools (where the server allows them), Players, Me, Switch to Co-op or Switch to Online, Settings and Leave. The Console and the Scoreboard are at the top of the Players page.
 
-- [ ] Each card shows a coloured badge, the version and a ping (a number, or "—" until it arrives).
-- [ ] A server's page says why it is yellow or red, and the ping in ms or "n/a (...)".
+The Server Browser is one list of every server, with Refresh, Sort and Filters on top. The right side shows everything about the server you are on, or "What's new" while you are on the top row.
+
+- [ ] Online, Co-op Story and Me open, and Esc goes back. After the list loaded once, the Online card says how many servers there are.
+- [ ] Co-op Story → Host a Co-op Game opens the Host page with Co-op on; Online → Host a Free Roam Game with it off.
+- [ ] In a game: Switch to Co-op leaves the game and opens Co-op Story (Switch to Online the same way). The Console and Scoreboard rows on the Players page open them.
+- [ ] Each server shows a coloured badge, the version and a ping (a number, or "—" until it arrives).
+- [ ] The right side says why a server is yellow or red, and the ping in ms or "n/a (...)".
 - [ ] A tunnel server (link starting with `https://`): does it show a ping? Write it down, and the ping you see once you are in.
-- [ ] Copy Link / Copy Address, then paste it in Join by Link: same server.
-- [ ] A server with a password: the field shows `*`; a wrong password says so; the right one gets you in.
+- [ ] Right on a server copies its link or address; paste it in Join by Link: same server.
+- [ ] Enter on a server joins it. A server with a password asks for it on a small page first: the field shows `*`; a wrong password says so; the right one gets you in.
 - [ ] An account server: after Join, the Server Account page opens.
-- [ ] Filters: search, sort by ping, Hide Full, Joinable Only, a tag. Back from Filters or a server keeps the list (no reload).
-- [ ] More than 6 servers: the last row says "Page 1 of N" and goes to the next page.
+- [ ] Sort: Left/Right on Sort changes the order (Best ping, Worst ping, Most players, Fewest players). Filters: search, Hide Full, Hide Empty, Joinable Only, a tag. Back from Filters keeps the list (no reload).
+- [ ] "What's new" shows on the right while you are on Refresh, Sort or Filters. Without internet it says "Could not load the news" and shows what came with this version. If a post has a picture, it appears a moment after the text.
 
 ## 7. A good report
 

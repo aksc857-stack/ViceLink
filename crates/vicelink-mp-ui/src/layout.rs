@@ -807,7 +807,12 @@ fn draw_hero_card(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, item:
         t::chip(b, cx, by, ch, px, chip, if off { t::MUTED } else { chip_color(*level) }, scale);
     }
     let text_w = (w - pad * 2.0).max(40.0);
-    let title_px = (26.0 * scale).round();
+    // A long name ("Host a Free Roam Game") steps down a little before it is cut.
+    let mut title_px = (26.0 * scale).round();
+    let min_px = (20.0 * scale).round();
+    while title_px > min_px && b.atlas.measure_text(title_px, text).width > text_w {
+        title_px = (title_px - scale.max(1.0)).max(min_px);
+    }
     let title = b.atlas.truncate_to_width(title_px, text, text_w);
     let ty = by + badge + (22.0 * scale).round();
     b.push_text(bx, ty, title_px, &title, if off { t::DISABLED } else { t::TEXT }, false);

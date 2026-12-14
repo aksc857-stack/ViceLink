@@ -865,7 +865,8 @@ fn host_kicks_guest_end_to_end_shows_reason_removes_from_roster_and_allows_rejoi
     assert_eq!(alice.driver.session().roster.len(), 1);
     assert!(crate::toasts::player_event_seen("Bob was kicked"));
     alice_menu.sync_session(&alice.driver.session().snapshot(), &host_status, None);
-    assert_eq!(alice_menu.ui.menu.page("players").unwrap().items.len(), 1);
+    let player_rows = alice_menu.ui.menu.page("players").unwrap().items.iter().filter(|i| !matches!(i.id.as_str(), "chat" | "scoreboard")).count();
+    assert_eq!(player_rows, 1, "the console and scoreboard rows follow the players");
 
     // Kicked player can rejoin cleanly later (no ban list).
     drop(bob);

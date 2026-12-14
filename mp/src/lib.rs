@@ -31,6 +31,7 @@ pub mod logger;
 pub mod master;
 pub mod menu;
 pub mod net;
+pub mod news;
 pub mod paths;
 pub mod profile;
 pub mod online_profile;

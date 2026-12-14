@@ -57,6 +57,28 @@ They add the listing columns, the `icons` table and the `server_key` column. Row
 that send none of the new fields list exactly as before. A new database gets everything from
 `schema.sql`.
 
+## News in the Server Browser (0.20.0)
+
+The mod's Server Browser shows "What's new" from `GET /news` (at most 5 posts, newest first) and
+one picture from `GET /news/image/<id>` (raw RGBA, exactly 512 x 288). Without posts, or when the
+Worker cannot be reached, the mod shows the notes of its own version. You write posts with
+`tools/news.mjs` on your PC; it only writes SQL, it never talks to the network:
+
+1. Once: `npx wrangler d1 execute vicelink --remote --file=migrate-0.20.0-news.sql`
+   (a new database already has the tables from `schema.sql`).
+2. A picture (optional), from an 8-bit RGB or RGBA PNG of exactly 512 x 288:
+   `node tools/news.mjs image menus.png menus --out image.sql`, then
+   `npx wrangler d1 execute vicelink --remote --file=image.sql`
+3. The post (title up to 80 characters, up to 4 lines of 140, `--image` only if you did step 2):
+   `node tools/news.mjs post --date 2026-12-14 --title "New menus" --line "Online, Co-op Story and Me" --image menus --out post.sql`, then
+   `npx wrangler d1 execute vicelink --remote --file=post.sql`
+4. The newest version the panel names ("Up to date" or "vX available"):
+   `node tools/news.mjs latest 0.20.0 --out latest.sql`, then
+   `npx wrangler d1 execute vicelink --remote --file=latest.sql`
+
+To take a post down: `npx wrangler d1 execute vicelink --remote --command="DELETE FROM news WHERE title = 'New menus'"`.
+Players see changes within a minute or two (the answer is cached 60 s; the mod asks at most once a minute).
+
 ## Server list API (0.20.0 additions)
 
 Old servers and old mods keep working: every new heartbeat field is optional, and every new

@@ -8,6 +8,8 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 A test version: please play it and send your logs (`/sendlogs`) before the official release. Everyone in a session needs 0.20.0 (the connection is now encrypted; older versions are told to update).
 
+- **New menus:** Online, Co-op Story and Me on the first page, each game's own cards inside it, and a two-pane Server Browser (one list sorted from the toolbar, everything about a server on the right, Enter joins, Right copies) with a "What's new" panel.
+
 ### Crash fixes
 - **A refused car or person model no longer closes the game.** The game's own model request stops the game for good when its queue is full; Vice Link now asks the same way without that stop, and tries again later. *Thanks to csorby.*
 - **Two host crashes in Co-op are fixed:** reading a person or a car the game was in the middle of removing. Vice Link now checks the game's own records first and skips anything being removed. *Thanks to ydior1337.*
@@ -43,7 +45,7 @@ A test version: please play it and send your logs (`/sendlogs`) before the offic
 
 ### Server browser
 - Each server shows its description, tags, version, players, **real ping** (tunnel servers too), uptime and connection type, with a badge: **green** joins, **yellow** joins with what will not work, **red** cannot join and why (version, full, banned, password, account).
-- **Filters:** name search, lowest ping or most players, hide full or empty, joinable only, tag. Pages instead of the old 30-server limit.
+- **Sort** (best or worst ping, most or fewest players) and **Filters** (name search, hide full or empty, joinable only, tag). One list instead of the old 30-server limit.
 - A locked server asks for its password before joining (hidden as you type, never saved). **Copy Link / Copy Address** on every server.
 
 ### In-game console

@@ -25,6 +25,8 @@ export const LIMITS = {
   maxProfileBytes: 20 * 1024,
 };
 
+import { getNews, getNewsImage } from "./news.js";
+
 const TEXT_MAX = 32;
 
 // ---------- small helpers ----------
@@ -743,6 +745,9 @@ export async function handle(req, env, { now = Date.now(), fetchImpl = fetch } =
       const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM servers WHERE last_seen_ms >= ?").bind(now - LIMITS.ttlMs).first();
       return json(200, { status: "ok", active_servers: n, uptime_secs: 0, accounts: !!fluxerConfigured(env) });
     }
+    if (path === "/news" && m === "GET") return await getNews(env);
+    mm = /^\/news\/image\/([^/]+)$/.exec(path);
+    if (mm && m === "GET") return await getNewsImage(env, mm[1]);
     if (path === "/v1/auth/start" && m === "POST") return await authStart(env, now);
     mm = /^\/v1\/auth\/go\/([0-9a-f]{32})$/.exec(path);
     if (mm && m === "GET") return await authGo(env, now, mm[1]);

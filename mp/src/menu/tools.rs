@@ -57,47 +57,9 @@ fn replace_items(m: &mut vicelink_mp_ui::Menu, id: &str, items: Vec<MenuItem>) {
 }
 
 impl MpMenuController {
-    /// Root tiles that depend on the session: Host Rules (hidden for a guest: it changes nothing
-    /// on someone else's server) and Tools (only where the server allows them).
-    pub(super) fn sync_root_extras(&mut self) {
-        let connected = self.session.is_connected();
-        let host_rules = !connected || self.session.is_hosting;
-        let tools = connected && ft::allowed();
-        self.ui.with_menu_mut(|m| {
-            let Some(root) = m.page_mut("root") else { return };
-            let prev = root.selected_item().map(|i| i.id.clone());
-            let has = |r: &MenuPage, id: &str| r.items.iter().any(|i| i.id == id);
-            if host_rules && !has(root, "host_settings") {
-                let at = root.items.iter().position(|i| i.id == "host").map_or(root.items.len(), |p| p + 1);
-                root.items.insert(
-                    at,
-                    MenuItem::submenu("host_settings", format!("{}Host Rules", ic(vicelink_mp_ui::icons::ui::RACING)), "host_settings").with_detail("PvP, duels, world"),
-                );
-            } else if !host_rules {
-                root.items.retain(|i| i.id != "host_settings");
-            }
-            if tools && !has(root, "tools") {
-                let at = root.items.iter().position(|i| i.id == "players").unwrap_or(root.items.len());
-                root.items.insert(at, MenuItem::submenu("tools", format!("{}Tools", ic(vicelink_mp_ui::icons::ui::STAR)), "tools").with_detail("Weapons, cars, waypoint"));
-            } else if !tools {
-                root.items.retain(|i| i.id != "tools");
-            }
-            match prev.and_then(|p| root.items.iter().position(|i| i.id == p)) {
-                Some(i) => root.selected = i,
-                None => root.select_first_selectable(),
-            }
-            root.sync_scroll();
-            if !tools {
-                while m.page_stack.len() > 1 && matches!(m.current_page_id(), "tools" | "weapons" | "cars" | "saved_cars" | "tune") {
-                    m.pop_page();
-                }
-            }
-        });
-    }
-
     /// Rebuilds the weapon, car, saved-car and tune pages.
     pub(super) fn sync_tools_pages(&mut self) {
-        self.sync_root_extras();
+        self.sync_home_pages();
         let (class, class_name) = crate::weapons::MENU_CLASSES.get(self.weap_class).copied().unwrap_or(crate::weapons::MENU_CLASSES[0]);
         let mut weapons = vec![
             MenuItem::choice("weap_class", "Group", crate::weapons::MENU_CLASSES.iter().map(|c| c.1.to_owned()).collect(), self.weap_class),

@@ -18,9 +18,9 @@ Play the GTA VI story together on one server:
 ## How to start
 
 1. **Everyone** installs the same Vice Link version (0.17.0).
-2. The host ticks **Co-op** on the **Host** page (dedicated server: `coop = true` in `server.ini`).
-3. The others join from the **Server Browser**. A Co-op server shows **Co-op** next to its name.
-4. The story players: **Profile → Play My Story Character**. One takes Jason, the other Lucia. If your story has only Jason (chapter 1), you can both be Jason.
+2. The host picks **Co-op Story → Host a Co-op Game** (it opens the Host page with **Co-op** on; dedicated server: `coop = true` in `server.ini`).
+3. The others join from **Co-op Story → Server Browser**. A Co-op server shows **Co-op** next to its name.
+4. The story players: **Me → Character → Play My Story Character**. One takes Jason, the other Lucia. If your story has only Jason (chapter 1), you can both be Jason.
 
 ---
 
@@ -28,8 +28,8 @@ Play the GTA VI story together on one server:
 
 At the start of the story there is no Lucia yet: the game lets you play **only Jason**. Co-op still works:
 
-1. **One player is Jason.** They choose **Profile → Play My Story Character** and play the missions.
-2. **Everyone else can be Jason too, or help with their own character.** If you join as Jason too, the server tells you who already plays Jason; you stay Jason, so your own save can go on. Nobody is kicked (0.19.1). To help with your own character instead, choose it in **Profile**.
+1. **One player is Jason.** They choose **Me → Character → Play My Story Character** and play the missions.
+2. **Everyone else can be Jason too, or help with their own character.** If you join as Jason too, the server tells you who already plays Jason; you stay Jason, so your own save can go on. Nobody is kicked (0.19.1). To help with your own character instead, choose it in **Me → Character**.
 3. **Stay close to Jason.** You see the mission's enemies and fight next to them.
 4. **During a story cutscene you wait.** When it ends, you are brought next to Jason.
 
