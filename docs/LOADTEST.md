@@ -84,6 +84,8 @@ One desktop PC: a current 8-core desktop CPU (16 threads), 32 GB, Windows 11, lo
 
 ## To do before promising 200 players
 
+- **Big crowds (next after 0.20.0):** a crowd costs the square of its size (every pose to every near player, sealed one by one). Ideas to study: fewer poses to players farther inside a crowd, sending each pose once per sender thread batch, cheaper sealing per packet.
+
 - Run on the target VPS (Linux), with real players or bots on other machines.
 - 200 players in one group (`--clusters 1`): about 4 times the traffic of 4 groups.
 - The public server list accepts at most 64 players per server for now.
