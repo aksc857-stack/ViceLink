@@ -112,7 +112,16 @@ fn game_dir_candidates(larp_root: Option<&Path>) -> Vec<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         v.extend(exe.ancestors().skip(1).take(3).map(Path::to_path_buf));
     }
+    v.extend(arg_dirs(std::env::args_os().skip(1)));
     v
+}
+
+/// VODKA runs as `vodka.exe run <game folder or exe>`: the game is not near vodka.exe and there is
+/// no `game-dir.txt`, so look at the launch arguments too (a folder as is, a file's folder).
+fn arg_dirs(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<PathBuf> {
+    args.map(PathBuf::from)
+        .filter_map(|p| if p.is_dir() { Some(p) } else if p.is_file() { p.parent().map(Path::to_path_buf) } else { None })
+        .collect()
 }
 
 /// Reads `icons.rgba` from `data_dir`, building it first when it is missing or out of date.
@@ -179,6 +188,17 @@ mod tests {
         for (i, n) in CAUSE_ART.iter().enumerate() {
             assert!(crate::weapons::all().any(|(h, _, _)| key_for(h) == Some(CAUSE_KEY + i as u32)), "{n} unused");
         }
+    }
+
+    #[test]
+    fn launch_arguments_name_the_game_folder() {
+        let dir = std::env::temp_dir().join(format!("vicelink-argdirs-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("game_scarlett_master.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let args = ["run".into(), dir.clone().into_os_string(), exe.into_os_string(), "--no-such-path".into()];
+        assert_eq!(arg_dirs(args.into_iter()), vec![dir.clone(), dir.clone()], "a folder, and a file's folder; words are skipped");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Full first-run build from the game files in `VICELINK_GAME_DIR` (skipped when unset): every icon is in the
