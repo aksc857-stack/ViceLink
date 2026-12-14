@@ -125,10 +125,13 @@ mod tests {
         assert_eq!(opened.meta().kind, "server");
         assert_eq!(opened.meta().note, "lag at 20 players, pw=x");
 
-        // This build has no team key: nothing is written and the owner is told why.
+        // With the team key the report is written, sealed: no secret is readable in the file.
         let reply = sendlogs(&dir, &files, "sendlogs it broke");
-        assert!(reply[0].starts_with("No report made: this build has no Vice Link team key"), "{reply:?}");
-        assert!(!dir.join(REPORTS_DIR).exists());
+        assert!(reply[0].starts_with("Report saved: "), "{reply:?}");
+        let made: Vec<_> = std::fs::read_dir(dir.join(REPORTS_DIR)).unwrap().flatten().collect();
+        assert_eq!(made.len(), 1);
+        let raw = std::fs::read(made[0].path()).unwrap();
+        assert!(!raw.windows(6).any(|w| w == b"joinme"), "the saved report is sealed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

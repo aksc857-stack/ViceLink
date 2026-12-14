@@ -52,10 +52,9 @@ const HKDF_SALT: &[u8] = b"vicelink-report-v1";
 pub const PLACEHOLDER_PUBLIC_KEY: [u8; 32] = [0; 32];
 
 /// The Vice Link team's report public key, compiled into the mod and the server.
-// shortcut: placeholder until the owner runs `cargo run -p vicelink-report --example vlr -- keygen`
-// and pastes the printed public key here (docs/REPORTS.md "Team key"). With the placeholder,
-// `sendlogs` refuses to make a report. The private key never goes in the repository.
-pub const TEAM_PUBLIC_KEY: [u8; 32] = PLACEHOLDER_PUBLIC_KEY;
+// Made with `vlr keygen` (docs/REPORTS.md "Team key"); the private key is kept offline, never in
+// the repository.
+pub const TEAM_PUBLIC_KEY: [u8; 32] = [0xb3, 0xdb, 0x1b, 0x32, 0xcf, 0xa7, 0xbb, 0x7a, 0x69, 0x78, 0x42, 0x47, 0x08, 0x4f, 0x93, 0x7b, 0x13, 0xcf, 0xf4, 0x2d, 0x8a, 0x3f, 0x3f, 0x08, 0xb0, 0x8d, 0xb3, 0x56, 0x21, 0x26, 0x30, 0x03];
 
 /// `true` once [`TEAM_PUBLIC_KEY`] is a real key.
 pub fn team_key_is_set() -> bool {

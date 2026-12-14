@@ -63,9 +63,9 @@ fn size_cap_is_a_clear_error() {
 }
 
 #[test]
-fn placeholder_and_bad_keys_are_refused() {
-    assert!(!team_key_is_set(), "replace this test once the real team key is in");
-    assert_eq!(seal_for_team(&sample()), Err(ReportError::NoTeamKey));
+fn team_key_is_set_and_bad_keys_are_refused() {
+    assert!(team_key_is_set(), "the real team key is in");
+    assert!(seal_for_team(&sample()).is_ok());
     assert_eq!(seal(&sample(), &PLACEHOLDER_PUBLIC_KEY), Err(ReportError::BadKey));
 }
 

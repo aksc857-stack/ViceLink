@@ -144,8 +144,9 @@ mod tests {
         assert_eq!(opened.meta().kind, "client");
         assert_eq!(opened.meta().note, "car vanished");
 
-        // This build has no team key: nothing is written.
-        assert!(make(d, &log, "", "", 1).unwrap_err().contains("no Vice Link team key"));
-        assert!(!d.join(REPORTS_DIR).exists());
+        // With the team key the report is written, sealed: no secret is readable in the file.
+        let path = make(d, &log, "", "", 1).unwrap();
+        let raw = std::fs::read(&path).unwrap();
+        assert!(!raw.windows(7).any(|w| w == b"hunter2"), "the saved report is sealed");
     }
 }

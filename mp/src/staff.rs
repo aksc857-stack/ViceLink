@@ -19,6 +19,7 @@ struct State {
     info: Option<PlayerInfo>,
 }
 
+#[cfg_attr(test, allow(dead_code))]
 static STATE: Mutex<State> = Mutex::new(State { role: 0, perms: 0, invisible: false, new_reports: 0, info: None });
 /// Tests that change the shared state take this first.
 #[cfg(test)]
@@ -26,8 +27,20 @@ pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 /// Changes on every update, so the menu redraws only then.
 static GEN: AtomicU32 = AtomicU32::new(1);
 
+#[cfg(not(test))]
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+// Tests run sessions on other threads at the same time (their connect and leave reset this
+// state); each test thread gets its own copy so they cannot change one another's.
+#[cfg(test)]
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    thread_local! {
+        static LOCAL: std::cell::RefCell<State> =
+            const { std::cell::RefCell::new(State { role: 0, perms: 0, invisible: false, new_reports: 0, info: None }) };
+    }
+    LOCAL.with(|s| f(&mut s.borrow_mut()))
 }
 
 pub fn generation() -> u32 {
