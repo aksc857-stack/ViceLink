@@ -4080,6 +4080,14 @@ mod tests {
             make_entry("02", "Sunset", "Kai", 1, 8, MP_VERSION, "203.0.113.5:27460"),
         ]));
         assert_eq!(browser_entry(&ctrl, 0).badge, "You are here");
+        // Our own server answers the LAN broadcast on two of this PC's addresses: no new rows,
+        // the "You are here" row gets the LAN mark.
+        let rows_before = ctrl.browser_rows().len();
+        let own = |ip: &str| (format!("{ip}:{}", ctrl.config.server_port).parse::<std::net::SocketAddr>().unwrap(), crate::net::probe::Ping::Ms(1), vicelink_mp_proto::InfoResponse { server_name: "Tide's game".into(), max_players: 8, mp_version: MP_VERSION.into(), ..Default::default() });
+        let found = vec![own("127.0.0.1"), own("127.0.0.1")];
+        ctrl.apply_lan(Ok(found));
+        assert_eq!(ctrl.browser_rows().len(), rows_before, "our own server is not listed again");
+        assert!(ctrl.browser_rows()[0].lan, "the row we host is marked LAN");
         select_row(&mut ctrl, "browser_server_1");
         ctrl.handle_event(InputEvent::Select);
         let dlg = ctrl.ui.menu.confirm_dialog.as_ref().expect("asks first");

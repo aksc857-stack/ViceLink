@@ -734,7 +734,19 @@ impl MpMenuController {
     /// The broadcast's answers; `Err` (it could not be sent) drops the rows from the last one.
     pub fn apply_lan(&mut self, found: Result<Vec<(std::net::SocketAddr, Ping, InfoResponse)>, String>) {
         let keep = self.selected_browser_key();
-        self.browser.lan = found.unwrap_or_default().into_iter().map(|(a, p, r)| (sanitize_server_address(&a.to_string()), p, r)).collect();
+        // Our own hosted server answers the broadcast too: that is the "You are here" row.
+        let own = self.session.is_hosting.then(|| self.here_key()).flatten().filter(|k| self.browser.rows.iter().any(|r| r.key == *k));
+        let port = self.config.server_port;
+        self.browser.lan = found
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(a, p, r)| match &own {
+                Some(k) if a.port() == port && probe::is_this_pc(a.ip()) => (k.clone(), p, r),
+                _ => (sanitize_server_address(&a.to_string()), p, r),
+            })
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        self.browser.lan.retain(|x| seen.insert(x.0.clone()));
         self.browser.merge_lan();
         self.sync_browser_page();
         self.select_browser_key(keep.as_deref());

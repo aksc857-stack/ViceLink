@@ -263,6 +263,12 @@ pub fn lan_scan(ports: &[u16]) -> Result<Vec<(SocketAddr, Ping, InfoResponse)>, 
             (_, Some(r)) => (r, false),
             _ => continue,
         };
+        // One server reached on two of its addresses (home network and a VPN adapter): the
+        // first answer stands. shortcut: two different LAN servers with the same name, owner and
+        // port would show once; upgrade with a server id in the answer if that ever matters.
+        if found.iter().any(|(a, _, f)| *a != from && a.port() == from.port() && same_server(f, &r)) {
+            continue;
+        }
         match found.iter().position(|(a, _, _)| *a == from) {
             // The status answer replaces the plain one; the ping stays the first answer's.
             Some(i) if status => found[i].2 = r,
@@ -276,6 +282,15 @@ pub fn lan_scan(ports: &[u16]) -> Result<Vec<(SocketAddr, Ping, InfoResponse)>, 
 
 /// The directed broadcast address of each IPv4 network this PC is on (VPN adapters too), and
 /// 255.255.255.255; loopback left out. At most 16.
+fn same_server(a: &InfoResponse, b: &InfoResponse) -> bool {
+    a.server_name == b.server_name && a.host_name == b.host_name && a.mp_version == b.mp_version && a.max_players == b.max_players
+}
+
+/// `true` when `ip` is one of this PC's own addresses (or loopback).
+pub fn is_this_pc(ip: IpAddr) -> bool {
+    ip.is_loopback() || matches!(ip, IpAddr::V4(v4) if local_networks().iter().any(|(a, _)| *a == v4))
+}
+
 fn broadcast_addresses() -> Vec<std::net::Ipv4Addr> {
     use std::net::Ipv4Addr;
     let mut out: Vec<Ipv4Addr> = local_networks()
