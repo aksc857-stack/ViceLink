@@ -1,7 +1,7 @@
 # Vice Link dedicated server (vicelink-server, crate vicelink-mp-server) for Linux.
 #
-# Build from the repository root (it needs mp-server/, crates/vicelink-mp-proto/ and
-# crates/vicelink-report/):
+# Build from the repository root (it needs mp-server/, crates/vicelink-mp-proto/,
+# crates/vicelink-report/ and crates/vicelink-diag/):
 #   docker build -f mp-server/deploy/Dockerfile -t vicelink-mp-server:current .
 # or use mp-server/deploy/docker-compose.yml (deploy.sh does both).
 
@@ -13,14 +13,15 @@ WORKDIR /build
 # root workspace also holds Windows-only crates). The root Cargo.lock pins the versions.
 # Plus every file outside them that the server's source includes: the game's weapon list
 # (mp-server/src/server/weapon_names.rs, #[path]). Check with:
-#   git grep -n '#\[path\|include!\|include_str!\|include_bytes!' -- mp-server crates/vicelink-mp-proto
+#   git grep -n '#\[path\|include!\|include_str!\|include_bytes!' -- mp-server crates/vicelink-mp-proto crates/vicelink-report crates/vicelink-diag
 COPY Cargo.lock Cargo.lock
 COPY crates/vicelink-mp-proto crates/vicelink-mp-proto
 COPY crates/vicelink-report crates/vicelink-report
+COPY crates/vicelink-diag crates/vicelink-diag
 COPY mp-server mp-server
 # The weapon names table is shared with the mod (weapon_names.rs includes it by path).
 COPY mp/src/weapons_table.rs mp/src/weapons_table.rs
-RUN printf '[workspace]\nmembers = ["mp-server", "crates/vicelink-mp-proto", "crates/vicelink-report"]\nresolver = "3"\n' > Cargo.toml
+RUN printf '[workspace]\nmembers = ["mp-server", "crates/vicelink-mp-proto", "crates/vicelink-report", "crates/vicelink-diag"]\nresolver = "3"\n' > Cargo.toml
 RUN cargo build --release -p vicelink-mp-server --bin vicelink-server \
     && strip target/release/vicelink-server
 
