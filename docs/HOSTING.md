@@ -148,7 +148,7 @@ Staff in game use the same commands with `/` in front (`/ban 17 7d spam`), as fa
   - Change one member: `staff perms <player> +ban_perm -kick`. Permissions: `kick ban ban_perm unban tp bring invisible noclip spectate economy see_inventory announce rules staff logs update`.
   - Nobody acts on someone of the same or a higher rank. Only the console acts on an owner.
 - **Owners** are set in `server.ini`: `owners = fluxer:123, fluxer:456`. A signed-in player sees their id with `/whoami`. Other staff: `staff add <player> admin|moderator|helper` (kept in `staff.txt`).
-- Staff are known by their Vice Link account. A server with no account checks knows them by name only, so anyone using that name gets the role: keep accounts on.
+- Staff are known by their Vice Link account. A server with no account checks knows them by name only: a name alone gives nothing, the saved role counts only after `/login` with the admin password, and anyone who has that password can reach Admin under another name. For real ranks keep account checks on.
 - `admin_password` still works: `/login <password>` makes a player Admin until they leave.
 - **Bans** hold the account, the name and the address. A banned player sees until when and why. Timed bans end by themselves.
 - **`audit.txt`** has one line per staff action. `undo <id>` reverses a ban, an unban or a staff change (a kick can't be undone).

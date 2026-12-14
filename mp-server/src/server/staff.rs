@@ -197,9 +197,19 @@ impl Server {
             return (role::OWNER, perm::ALL);
         }
         let Some(c) = self.clients.iter().find(|c| c.id == id) else { return (role::PLAYER, 0) };
-        // Only a key the server set (a verified account, or the name when it checks none).
-        let (mut r, mut p) = c.number_key.as_deref().map_or((role::PLAYER, 0), |k| self.role_of_key(k));
-        if c.is_admin && r < role::ADMIN {
+        // Only a key the server set (a verified account, or the name when it checks none). A name
+        // can be typed by anyone, so a role saved under a name counts only after `/login` with
+        // the admin password in this session.
+        // After `/login` the saved name role applies as it is (a moderator stays a moderator).
+        // shortcut: on such servers everyone with the admin password can reach Admin under
+        // another name, so ranks are only real with account checks (`accounts_url`); documented.
+        let by_name = c.number_key.as_deref().is_some_and(|k| k.starts_with("name:"));
+        let (mut r, mut p) = match c.number_key.as_deref() {
+            Some(_) if by_name && !c.is_admin => (role::PLAYER, 0),
+            Some(k) => self.role_of_key(k),
+            None => (role::PLAYER, 0),
+        };
+        if c.is_admin && r < role::ADMIN && !(by_name && r > role::PLAYER) {
             (r, p) = (role::ADMIN, p | role_perms(role::ADMIN));
         }
         (r, p)

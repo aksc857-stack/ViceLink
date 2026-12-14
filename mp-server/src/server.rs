@@ -247,7 +247,7 @@ impl Server {
             cfg.logger.warn(format!("[staff] {} lines of staff.txt could not be read (skipped)", staff.bad_lines));
         }
         if cfg.accounts_url.is_empty() && (staff.iter().next().is_some() || !cfg.owners.is_empty()) {
-            cfg.logger.warn("[staff] this server checks no accounts: staff are known by name only, and anyone using that name gets the role");
+            cfg.logger.warn("[staff] this server checks no accounts: staff are known by name only, so their role counts only after /login with the admin password");
         }
         let scripts = crate::scripts::ScriptHost::new(cfg.scripts_dir.clone(), cfg.scripts.clone(), cfg.logger.clone(), now);
         Self {
@@ -2583,11 +2583,12 @@ mod tests {
     fn roles_ranks_numbers_bans_undo_and_reports() {
         use crate::session_events::{perm, role};
         let t0 = Instant::now();
-        let cfg = Config { owners: vec!["name:olga".into()], ..Config::default() };
+        let cfg = Config { owners: vec!["name:olga".into()], admin_password: "Adm1n-pass-strong".into(), ..Config::default() };
         let mut srv = Server::new(cfg, t0);
         // Numbers 1..4 in join order; session ids 1..4 too, so No.2 vs #2 is tested after a rejoin.
         let out = srv.on_datagram(addr(1), &hello_bytes(1, "Olga"), t0);
-        assert_eq!(role_ev(&out, 1), Some((role::OWNER, perm::ALL)), "owner from server.ini, told at join");
+        // No account checks here: a name alone gives nothing (anyone can type it) until /login.
+        assert_eq!(role_ev(&out, 1), Some((role::PLAYER, 0)), "a name owner is a player until /login");
         let out = srv.on_datagram(addr(2), &hello_bytes(2, "Mod"), t0);
         assert_eq!(role_ev(&out, 2), Some((role::PLAYER, 0)));
         for (n, name) in [(3u8, "Pat"), (4, "Ann")] {
@@ -2604,6 +2605,10 @@ mod tests {
             s.1 += 1;
             srv.on_datagram(addr(n), &chat_pkt(s.1 + 1, s.1 - 1, text), t0)
         };
+
+        let out = say(&mut srv, 1, "/login Adm1n-pass-strong");
+        assert_eq!(role_ev(&out, 1), Some((role::OWNER, perm::ALL)), "owner from server.ini after /login");
+        let _ = say(&mut srv, 2, "/login Adm1n-pass-strong");
 
         // The console makes Mod a moderator, by player number; Mod is told at once.
         srv.console_command("staff add 2 moderator", t0);
@@ -2625,6 +2630,7 @@ mod tests {
         // A helper can't touch a moderator; nobody can make someone their own rank.
         srv.console_command("staff add Ann helper", t0);
         let _ = srv.take_console_out();
+        let _ = say(&mut srv, 4, "/login Adm1n-pass-strong");
         let out = say(&mut srv, 4, "/kick Mod");
         assert_eq!(infos(&out, 4), vec!["Mod has the same rank as you or higher".to_owned()]);
         let out = say(&mut srv, 1, "/staff add Ann owner");
@@ -2680,7 +2686,10 @@ mod tests {
         let out = say(&mut srv, 6, "/help");
         assert_eq!(infos(&out, 6).len(), 1, "a player sees only the player commands");
         let out = say(&mut srv, 4, "/help");
-        assert!(infos(&out, 4).join(" ").contains("Helper commands"), "Ann is still a helper after rejoining");
+        assert_eq!(infos(&out, 4).len(), 1, "after a rejoin a name role needs /login again");
+        let _ = say(&mut srv, 4, "/login Adm1n-pass-strong");
+        let out = say(&mut srv, 4, "/help");
+        assert!(infos(&out, 4).join(" ").contains("Helper commands"), "Ann is still a helper after rejoining and /login");
         let out = say(&mut srv, 2, "/help");
         let help = infos(&out, 2).join(" ");
         assert!(help.starts_with("/w ") && help.contains("Moderator commands") && help.contains("/ban ") && !help.contains("/staff add"));
