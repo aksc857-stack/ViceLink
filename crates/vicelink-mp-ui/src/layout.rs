@@ -2173,6 +2173,12 @@ impl<'a> QuadBuilder<'a> {
         color: Rgba,
         shadow: bool,
     ) {
+        self.push_text_face(x, y, font_px, text, color, shadow, false);
+    }
+
+    /// [`Self::push_text`] in the money face (Bahnschrift) when `money`; Segoe UI without it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_text_face(&mut self, x: f32, y: f32, font_px: f32, text: &str, color: Rgba, shadow: bool, money: bool) {
         if text.is_empty() || color.a == 0 {
             return;
         }
@@ -2187,9 +2193,9 @@ impl<'a> QuadBuilder<'a> {
                 break;
             }
             if let Some(p) = prev {
-                pen_x += self.atlas.kerning(font_px, p, ch);
+                pen_x += self.atlas.kerning_face(font_px, p, ch, money);
             }
-            if let Some(g) = self.atlas.resolve_glyph(font_px, ch) {
+            if let Some(g) = self.atlas.resolve_glyph_face(font_px, ch, money) {
                 if g.metrics.width > 0 && g.metrics.height > 0 {
                     let gx = (pen_x + g.metrics.bearing_x * g.scale).round();
                     let gy = (y + g.metrics.offset_y * g.scale).round();

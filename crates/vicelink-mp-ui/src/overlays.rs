@@ -91,75 +91,76 @@ fn money(b: &mut QuadBuilder<'_>, m: &crate::model::MoneyView, vw: f32, vh: f32,
     if m.alpha == 0 {
         return s(16.0);
     }
-    let cash_px = s(30.0);
+    let a = m.alpha;
+    // Bahnschrift (DIN, as the brand art) when Windows has it, else Segoe UI semibold.
+    let (px, dpx) = (s(40.0), s(23.0));
     let cash = money_text(m.cash).replacen('$', "", 1);
-    let cash_ext = b.atlas().measure_text(cash_px, &cash);
-    let dollar_ext = b.atlas().measure_text(cash_px, "$");
-    let gap = s(4.0);
+    let ext = b.atlas().measure_text_face(px, &cash, true);
+    let dext = b.atlas().measure_text_face(dpx, "$", true);
     let right = (vw - margin).round();
     // Under the game's own money and weapon icon (top right, about the top 15%), not over them.
     let y = (vh * 0.17).round().max(margin);
-    let cx = (right - cash_ext.width).round();
-    let dx = (cx - gap - dollar_ext.width).round();
-    // Vice Link neon: rose glow round warm white digits, a cyan `$`, a rose-to-cyan line under.
-    neon(b, cx, y, cash_px, &cash, Rgba::new(255, 236, 244, 255), t::ACCENT, m.alpha, scale);
-    neon(b, dx, y, cash_px, "$", t::CYAN, t::CYAN, m.alpha, scale);
-    let line_y = y + cash_ext.height + s(5.0);
-    let (lx, lw) = (dx, right - dx);
-    const STEPS: usize = 16;
+    let cx = (right - ext.width).round();
+    let dx = (cx - s(4.0) - dext.width).round();
+    // A small `$` hung from the digits' cap line, like a price tag.
+    let dy = (y + ext.ascent - px * 0.70 - dext.ascent + dpx * 0.80).round();
+    let base = y + ext.ascent;
+
+    // Readability on a bright sky: a soft dark vignette behind (no box edge), then a faint rose bloom.
+    let (bx, bw) = (dx, right - s(8.0) - dx);
+    b.push_shadow(bx, base - px * 0.66, bw, px * 0.62, s(16.0), s(26.0), 0.0, fade(Rgba::new(16, 4, 30, 105), a));
+    b.push_shadow(cx + s(4.0), base - px * 0.56, ext.width - s(8.0), px * 0.42, s(12.0), s(14.0), 0.0, fade(t::alpha(t::ACCENT, 80), a));
+
+    glow_text(b, cx, y, px, &cash, Rgba::new(255, 245, 250, 255), t::ACCENT, a, scale);
+    glow_text(b, dx, dy, dpx, "$", t::CYAN, t::CYAN, a, scale);
+
+    // Hairline: fades in from the left, rose to cyan, with a soft glow under it.
+    let line_y = (base + s(9.0)).round();
+    let (lx, lw) = (dx - s(26.0), right - (dx - s(26.0)));
+    const STEPS: usize = 24;
     for k in 0..STEPS {
         let f = k as f32 / (STEPS - 1) as f32;
-        let c = Rgba::new(
-            (f32::from(t::ACCENT.r) + (f32::from(t::CYAN.r) - f32::from(t::ACCENT.r)) * f) as u8,
-            (f32::from(t::ACCENT.g) + (f32::from(t::CYAN.g) - f32::from(t::ACCENT.g)) * f) as u8,
-            (f32::from(t::ACCENT.b) + (f32::from(t::CYAN.b) - f32::from(t::ACCENT.b)) * f) as u8,
-            220,
-        );
+        let mix = |p: u8, q: u8| (f32::from(p) + (f32::from(q) - f32::from(p)) * f) as u8;
+        let c = Rgba::new(mix(t::ACCENT.r, t::CYAN.r), mix(t::ACCENT.g, t::CYAN.g), mix(t::ACCENT.b, t::CYAN.b), (235.0 * (f * 2.5).min(1.0)) as u8);
         let x0 = (lx + lw * k as f32 / STEPS as f32).round();
         let x1 = (lx + lw * (k + 1) as f32 / STEPS as f32).round();
-        b.push_rect(x0, line_y, x1 - x0, s(2.0).max(1.0), fade(c, m.alpha));
+        b.push_rect(x0, line_y, x1 - x0, s(1.5).max(1.0), fade(c, a));
     }
-    let mut bottom = line_y + s(8.0);
-    if let Some((dc, db, a)) = m.change
-        && a > 0
+    b.push_shadow(lx + lw * 0.35, line_y, lw * 0.6, s(1.5).max(1.0), 0.0, s(6.0), 0.0, fade(t::alpha(t::ACCENT, 70), a));
+
+    let mut bottom = line_y + s(10.0);
+    if let Some((dc, db, ca)) = m.change
+        && ca > 0
     {
-        let a = a.min(m.alpha);
+        let ca = ca.min(a);
         let part = |d: i64, what: &str| (d != 0).then(|| format!("{}{}{what}", if d > 0 { "+" } else { "" }, money_text(d)));
         let text = [part(dc, ""), part(db, " bank")].into_iter().flatten().collect::<Vec<_>>().join("   ");
         if !text.is_empty() {
             let col = if dc + db >= 0 { t::GOOD } else { t::BAD };
-            let ext = b.atlas().measure_text(s(16.0), &text);
-            outlined(b, (right - ext.width).round(), bottom, s(16.0), &text, fade(col, a), s(1.0));
-            bottom += ext.height + s(10.0);
+            let cpx = s(22.0);
+            let ext = b.atlas().measure_text_face(cpx, &text, true);
+            glow_text(b, (right - ext.width).round(), bottom, cpx, &text, col, col, ca, scale);
+            bottom += ext.height + s(8.0);
         }
     }
     bottom
 }
 
-/// Neon text: a soft `glow` halo (rings of faint copies), a thin dark edge, then the text.
+/// Money-face text with a soft drop shadow (bright skies) and a faint `glow` halo (the neon).
 #[allow(clippy::too_many_arguments)]
-fn neon(b: &mut QuadBuilder<'_>, x: f32, y: f32, px: f32, text: &str, col: Rgba, glow: Rgba, alpha: u8, scale: f32) {
-    for (r, a) in [(4.0, 26u8), (2.5, 46), (1.2, 70)] {
-        let r = (r * scale).max(1.0);
-        for k in 0..12 {
-            let ang = k as f32 * std::f32::consts::TAU / 12.0;
-            b.push_text(x + r * ang.cos(), y + r * ang.sin(), px, text, fade(t::alpha(glow, a), alpha), false);
-        }
+fn glow_text(b: &mut QuadBuilder<'_>, x: f32, y: f32, px: f32, text: &str, col: Rgba, glow: Rgba, alpha: u8, scale: f32) {
+    // Wide faint glow, a hair-thin dark edge (bright skies), one soft drop shadow, then the fill.
+    let r = (2.5 * scale).max(1.0);
+    for k in 0..12 {
+        let ang = k as f32 * std::f32::consts::TAU / 12.0;
+        b.push_text_face(x + r * ang.cos(), y + r * ang.sin(), px, text, fade(t::alpha(glow, 16), alpha), false, true);
     }
     let e = scale.max(1.0);
-    for (dx, dy) in [(-e, 0.0), (e, 0.0), (0.0, -e), (0.0, e)] {
-        b.push_text(x + dx, y + dy, px, text, fade(Rgba::new(20, 6, 30, 160), alpha), false);
+    for (ox, oy) in [(-e, 0.0), (e, 0.0), (0.0, -e)] {
+        b.push_text_face(x + ox, y + oy, px, text, fade(Rgba::new(20, 6, 34, 70), alpha), false, true);
     }
-    b.push_text(x, y, px, text, fade(col, alpha), false);
-}
-
-/// Text with a dark outline all round (`w` px), like the game's HUD numbers: readable on any sky.
-fn outlined(b: &mut QuadBuilder<'_>, x: f32, y: f32, px: f32, text: &str, col: Rgba, w: f32) {
-    let edge = Rgba::new(0, 0, 0, (u16::from(col.a) * 200 / 255) as u8);
-    for (dx, dy) in [(-w, 0.0), (w, 0.0), (0.0, -w), (0.0, w), (-w, -w), (w, -w), (-w, w), (w, w)] {
-        b.push_text(x + dx, y + dy, px, text, edge, false);
-    }
-    b.push_text(x, y, px, text, col, false);
+    b.push_text_face(x, y + (2.0 * scale).max(1.0), px, text, fade(Rgba::new(16, 4, 28, 150), alpha), false, true);
+    b.push_text_face(x, y, px, text, fade(col, alpha), false, true);
 }
 
 /// Who is talking: right edge, a bit above the middle, one small pill per talker with a headset

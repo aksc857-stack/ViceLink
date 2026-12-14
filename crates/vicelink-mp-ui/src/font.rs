@@ -20,6 +20,12 @@ pub const FONT_SIZE_LARGE_PX: f32 = 18.0;
 pub const FONT_SIZE_DISPLAY_PX: f32 = 30.0;
 /// Text at or above this size uses the display tier.
 pub const DISPLAY_FROM_PX: f32 = 24.0;
+/// Money tier nominal pixel height (Bahnschrift SemiBold, only [`MONEY_CHARS`]).
+pub const FONT_SIZE_MONEY_PX: f32 = 40.0;
+/// The only characters baked in the money tier (the on-screen cash and its change line).
+pub const MONEY_CHARS: &str = "$0123456789,.+- bank";
+/// Windows face for the money digits (DIN-like, as the brand art); absent: Segoe UI display tier.
+pub const MONEY_FACE: &str = "Bahnschrift SemiBold";
 
 /// Common Latin-1 and typographic characters (beyond ASCII `0x20..=0x7E`) baked into the atlas.
 /// Includes middle dot `·` (`U+00B7`) and em-dash `—` (`U+2014`) for `— ms · 1/8 · Host: Tide`.
@@ -49,6 +55,8 @@ pub enum FontTier {
     Large = 1,
     /// ~30 px em height, semibold.
     Display = 2,
+    /// ~40 px Bahnschrift SemiBold, [`MONEY_CHARS`] only; never chosen by size.
+    Money = 3,
 }
 
 impl FontTier {
@@ -58,6 +66,7 @@ impl FontTier {
             Self::Small => FONT_SIZE_SMALL_PX,
             Self::Large => FONT_SIZE_LARGE_PX,
             Self::Display => FONT_SIZE_DISPLAY_PX,
+            Self::Money => FONT_SIZE_MONEY_PX,
         }
     }
 
@@ -67,6 +76,7 @@ impl FontTier {
         match self {
             Self::Small | Self::Display => Self::Large,
             Self::Large => Self::Small,
+            Self::Money => Self::Display,
         }
     }
 
@@ -146,9 +156,9 @@ pub struct FontAtlas {
     height: u32,
     pixels: Vec<u8>,
     white_uv: [u16; 2],
-    tiers: [TierMetrics; 3],
-    glyphs: [HashMap<char, GlyphMetrics>; 3],
-    kerning: [HashMap<(char, char), f32>; 3],
+    tiers: [TierMetrics; 4],
+    glyphs: [HashMap<char, GlyphMetrics>; 4],
+    kerning: [HashMap<(char, char), f32>; 4],
 }
 
 impl FontAtlas {
@@ -217,9 +227,23 @@ impl FontAtlas {
         (tier, px / self.tiers[tier.index()].nominal_px)
     }
 
+    /// The money tier when `money` and it was baked, else [`Self::choose_tier`].
+    #[inline]
+    fn pick(&self, target_px: f32, money: bool) -> (FontTier, f32) {
+        if money && !self.glyphs[FontTier::Money.index()].is_empty() {
+            return (FontTier::Money, target_px.max(6.0) / FONT_SIZE_MONEY_PX);
+        }
+        self.choose_tier(target_px)
+    }
+
     /// Resolves `ch` for `target_px`, falling back to the alternate tier or `'?'` if absent.
     pub fn resolve_glyph(&self, target_px: f32, ch: char) -> Option<ResolvedGlyph> {
-        let (primary, primary_scale) = self.choose_tier(target_px);
+        self.resolve_glyph_face(target_px, ch, false)
+    }
+
+    /// [`Self::resolve_glyph`] in the money face when `money` (Segoe UI if it was not baked).
+    pub fn resolve_glyph_face(&self, target_px: f32, ch: char, money: bool) -> Option<ResolvedGlyph> {
+        let (primary, primary_scale) = self.pick(target_px, money);
         if let Some(&m) = self.glyphs[primary.index()].get(&ch) {
             return Some(ResolvedGlyph {
                 metrics: m,
@@ -235,14 +259,19 @@ impl FontAtlas {
             });
         }
         if ch != '?' {
-            return self.resolve_glyph(target_px, '?');
+            return self.resolve_glyph_face(target_px, '?', money);
         }
         None
     }
 
     /// Kerning adjustment (in pixels at `target_px`) between `left` and `right`.
     pub fn kerning(&self, target_px: f32, left: char, right: char) -> f32 {
-        let (tier, scale) = self.choose_tier(target_px);
+        self.kerning_face(target_px, left, right, false)
+    }
+
+    /// [`Self::kerning`] in the money face when `money`.
+    pub fn kerning_face(&self, target_px: f32, left: char, right: char, money: bool) -> f32 {
+        let (tier, scale) = self.pick(target_px, money);
         if let Some(&k) = self.kerning[tier.index()].get(&(left, right)) {
             return k * scale;
         }
@@ -256,15 +285,20 @@ impl FontAtlas {
 
     /// Measures a single-line string at `target_px` (including kerning).
     pub fn measure_text(&self, target_px: f32, text: &str) -> TextExtent {
-        let (tier, scale) = self.choose_tier(target_px);
+        self.measure_text_face(target_px, text, false)
+    }
+
+    /// [`Self::measure_text`] in the money face when `money`.
+    pub fn measure_text_face(&self, target_px: f32, text: &str, money: bool) -> TextExtent {
+        let (tier, scale) = self.pick(target_px, money);
         let tm = self.tiers[tier.index()];
         let mut width = 0.0f32;
         let mut prev: Option<char> = None;
         for ch in text.chars() {
             if let Some(p) = prev {
-                width += self.kerning(target_px, p, ch);
+                width += self.kerning_face(target_px, p, ch, money);
             }
-            if let Some(g) = self.resolve_glyph(target_px, ch) {
+            if let Some(g) = self.resolve_glyph_face(target_px, ch, money) {
                 width += g.metrics.advance * g.scale;
             }
             prev = Some(ch);
@@ -396,7 +430,7 @@ impl FontAtlas {
             line_height: 35.0,
         };
 
-        let mut kerning = [HashMap::new(), HashMap::new(), HashMap::new()];
+        let mut kerning = [HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new()];
         for (l, r, k14) in BUILTIN_KERNING {
             for tier in [FontTier::Small, FontTier::Large, FontTier::Display] {
                 kerning[tier.index()].insert((*l, *r), (*k14) * (tier.nominal_px() / FONT_SIZE_SMALL_PX));
@@ -406,7 +440,7 @@ impl FontAtlas {
         pack_atlas(
             ATLAS_WIDTH,
             ATLAS_HEIGHT,
-            [small_metrics, large_metrics, display_metrics],
+            [small_metrics, large_metrics, display_metrics, MONEY_METRICS],
             raw_glyphs,
             kerning,
         )
@@ -420,6 +454,9 @@ impl FontAtlas {
         gdi_bake::bake_font_family("Segoe UI")
     }
 }
+
+/// Placeholder money-tier metrics (replaced by the real face's when it is baked).
+const MONEY_METRICS: TierMetrics = TierMetrics { nominal_px: FONT_SIZE_MONEY_PX, ascent: 33.0, descent: 7.0, line_height: 40.0 };
 
 /// Intermediate rasterized glyph ready for atlas shelf packing.
 struct RawGlyph {
@@ -439,9 +476,9 @@ struct RawGlyph {
 fn pack_atlas(
     atlas_w: u32,
     atlas_h: u32,
-    tiers: [TierMetrics; 3],
+    tiers: [TierMetrics; 4],
     mut items: Vec<RawGlyph>,
-    kerning: [HashMap<(char, char), f32>; 3],
+    kerning: [HashMap<(char, char), f32>; 4],
 ) -> FontAtlas {
     let mut pixels = vec![0u8; (atlas_w as usize) * (atlas_h as usize)];
     // 2×2 solid white block at (0, 0) for flat rectangles.
@@ -466,7 +503,8 @@ fn pack_atlas(
             .then_with(|| a.ch.cmp(&b.ch))
     });
 
-    let mut glyphs: [HashMap<char, GlyphMetrics>; 3] = [HashMap::new(), HashMap::new(), HashMap::new()];
+    let mut glyphs: [HashMap<char, GlyphMetrics>; 4] = [HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new()];
+    let mut money_dropped = false;
 
     // Shelf packer: track open shelves `(y, height, cursor_x)` so shorter glyphs reuse
     // remaining horizontal room on earlier shelves before opening new rows.
@@ -554,10 +592,15 @@ fn pack_atlas(
                 },
             );
         }
+        money_dropped |= placed.is_none() && g.tier == FontTier::Money;
         // If a low-priority Large Latin-1 glyph runs out of 32 KiB space, `resolve_glyph`
         // automatically falls back to the Small tier scaled up cleanly.
     }
 
+    // All or nothing: one digit in another face would look broken, so then Segoe UI draws it all.
+    if money_dropped {
+        glyphs[FontTier::Money.index()].clear();
+    }
     debug_assert_eq!(pixels.len(), ATLAS_BYTE_SIZE);
     FontAtlas {
         width: atlas_w,
@@ -613,7 +656,7 @@ fn rasterize_builtin_glyph(tier: FontTier, ch: char, priority: u8) -> RawGlyph {
         let adv = match tier {
             FontTier::Small => 4.0,
             FontTier::Large => 5.0,
-            FontTier::Display => 8.0,
+            FontTier::Display | FontTier::Money => 8.0,
         };
         return RawGlyph {
             tier,
@@ -708,7 +751,7 @@ fn rasterize_builtin_glyph(tier: FontTier, ch: char, priority: u8) -> RawGlyph {
     let scale = match tier {
         FontTier::Small => 1.35f32,
         FontTier::Large => 1.72f32,
-        FontTier::Display => 2.9f32,
+        FontTier::Display | FontTier::Money => 2.9f32,
     };
     let dst_w = ((src_w as f32 * scale).ceil() as usize).max(1);
     let dst_h = ((src_h as f32 * scale).ceil() as usize).max(1);
@@ -747,7 +790,7 @@ fn rasterize_builtin_glyph(tier: FontTier, ch: char, priority: u8) -> RawGlyph {
     let pad_x = match tier {
         FontTier::Small => 1.5,
         FontTier::Large => 2.0,
-        FontTier::Display => 3.0,
+        FontTier::Display | FontTier::Money => 3.0,
     };
     let descender_shift = match ch {
         'g' | 'j' | 'p' | 'q' | 'y' | ',' | ';' | 'ÿ' => 1.5 * scale,
@@ -976,13 +1019,13 @@ mod gdi_bake {
         ANTIALIASED_QUALITY, CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, FIXED,
         FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, FW_NORMAL, FW_SEMIBOLD,
         GGO_GRAY8_BITMAP, GGO_METRICS, GLYPHMETRICS, GetGlyphOutlineW, GetKerningPairsW,
-        GetTextMetricsW, HFONT, HGDIOBJ, KERNINGPAIR, MAT2, SelectObject, TEXTMETRICW,
+        GetTextFaceW, GetTextMetricsW, HFONT, HGDIOBJ, KERNINGPAIR, MAT2, SelectObject, TEXTMETRICW,
     };
     use windows::core::PCWSTR;
 
     use super::{
-        FONT_SIZE_DISPLAY_PX, FONT_SIZE_LARGE_PX, FONT_SIZE_SMALL_PX, FontAtlas, FontTier, RawGlyph, TierMetrics,
-        canonical_charset, pack_atlas,
+        FONT_SIZE_DISPLAY_PX, FONT_SIZE_LARGE_PX, FONT_SIZE_SMALL_PX, FontAtlas, FontTier, MONEY_CHARS, MONEY_FACE,
+        MONEY_METRICS, RawGlyph, TierMetrics, canonical_charset, pack_atlas,
     };
     use crate::quad::{ATLAS_HEIGHT, ATLAS_WIDTH};
 
@@ -999,6 +1042,8 @@ mod gdi_bake {
 
     pub fn bake_font_family(face_name: &str) -> Option<FontAtlas> {
         let wide: Vec<u16> = face_name.encode_utf16().chain(std::iter::once(0)).collect();
+        let money_wide: Vec<u16> = MONEY_FACE.encode_utf16().chain(std::iter::once(0)).collect();
+        let money_chars: Vec<char> = MONEY_CHARS.chars().collect();
         let chars = canonical_charset();
         let char_set: HashSet<char> = chars.iter().copied().collect();
 
@@ -1029,12 +1074,15 @@ mod gdi_bake {
                     descent: 7.0,
                     line_height: 35.0,
                 },
+                MONEY_METRICS,
             ];
-            let mut kerning = [HashMap::new(), HashMap::new(), HashMap::new()];
+            let mut kerning = [HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new()];
             let mat = identity_mat2();
 
-            for tier in [FontTier::Small, FontTier::Large, FontTier::Display] {
-                // Titles and big numbers are semibold; body text stays regular.
+            for tier in [FontTier::Small, FontTier::Large, FontTier::Display, FontTier::Money] {
+                let money = tier == FontTier::Money;
+                let (face, tier_chars) = if money { (&money_wide, &money_chars) } else { (&wide, &chars) };
+                // Titles and big numbers are semibold; body text stays regular (the money face is SemiBold by name).
                 let weight = if tier == FontTier::Display { FW_SEMIBOLD.0 } else { FW_NORMAL.0 };
                 let px_h = tier.nominal_px().round() as i32;
                 let hfont: HFONT = CreateFontW(
@@ -1051,13 +1099,27 @@ mod gdi_bake {
                     FONT_CLIP_PRECISION(0),
                     FONT_QUALITY(ANTIALIASED_QUALITY.0),
                     0,
-                    PCWSTR(wide.as_ptr()),
+                    PCWSTR(face.as_ptr()),
                 );
                 if hfont.is_invalid() {
+                    if money {
+                        continue;
+                    }
                     let _ = DeleteDC(hdc);
                     return None;
                 }
                 let prev = SelectObject(hdc, HGDIOBJ(hfont.0));
+                if money {
+                    // GDI quietly substitutes a missing face (Arial): then skip it, Segoe UI draws the money.
+                    let mut got = [0u16; 64];
+                    GetTextFaceW(hdc, Some(&mut got));
+                    let n = got.iter().position(|&c| c == 0).unwrap_or(got.len());
+                    if !String::from_utf16_lossy(&got[..n]).eq_ignore_ascii_case(MONEY_FACE) {
+                        SelectObject(hdc, prev);
+                        let _ = DeleteObject(HGDIOBJ(hfont.0));
+                        continue;
+                    }
+                }
 
                 let mut tm = TEXTMETRICW::default();
                 if GetTextMetricsW(hdc, &mut tm).as_bool() {
@@ -1089,9 +1151,11 @@ mod gdi_bake {
                     }
                 }
 
-                for &ch in &chars {
+                for &ch in tier_chars {
                     let prio = match tier {
                         FontTier::Small => 0,
+                        // Last, so it never pushes out a Segoe UI glyph.
+                        FontTier::Money => 3,
                         FontTier::Large | FontTier::Display => {
                             let base = u8::from(tier == FontTier::Display);
                             if ch.is_ascii() || "·—‹›…•".contains(ch) {

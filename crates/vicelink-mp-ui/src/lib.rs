@@ -102,7 +102,7 @@ mod tests {
 
         // No two placed glyph rectangles across both tiers may overlap each other or (0..2, 0..2).
         let mut rects: Vec<(u16, u16, u16, u16)> = vec![(0, 0, 2, 2)];
-        for tier in [FontTier::Small, FontTier::Large, FontTier::Display] {
+        for tier in [FontTier::Small, FontTier::Large, FontTier::Display, FontTier::Money] {
             for ch in canonical_charset() {
                 if let Some(g) = atlas.glyph_in_tier(tier, ch)
                     && g.width > 0
@@ -125,6 +125,9 @@ mod tests {
         assert_atlas_invariants(&atlas);
         assert!(atlas.measure_text(14.0, "46 ms · 3/8 · Host: Tide").width > 0.0);
         assert!(atlas.measure_text(18.0, "Multiplayer").width > atlas.measure_text(14.0, "Multiplayer").width);
+        // No money face baked: money text falls back to the Segoe UI tiers exactly.
+        assert_eq!(atlas.glyph_count(FontTier::Money), 0);
+        assert_eq!(atlas.measure_text_face(40.0, "$12,450", true), atlas.measure_text(40.0, "$12,450"));
     }
 
     #[cfg(windows)]
@@ -141,6 +144,9 @@ mod tests {
         assert!(missing.is_empty(), "display tier missing {missing:?}");
         assert_eq!(atlas.choose_tier(28.0).0, FontTier::Display);
         assert_eq!(atlas.choose_tier(18.0).0, FontTier::Large);
+        // Bahnschrift ships with Windows 10/11: the whole money tier or none of it.
+        let n = atlas.glyph_count(FontTier::Money);
+        assert!(n == 0 || n == crate::font::MONEY_CHARS.chars().collect::<std::collections::HashSet<_>>().len(), "partial money tier: {n}");
     }
 
     #[test]
