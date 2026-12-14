@@ -974,6 +974,7 @@ pub fn destroy_vehicle_checked(
     veh: u64,
     local_current_vehicle: Option<u64>,
 ) -> DestroyVerdict {
+    let _s = vicelink_diag::step_n("vehicle.destroy", veh);
     let fn_destroy = resolve_rva(rvas, "destroy_entity", RVA_DESTROY_ENTITY);
     if base == 0 || fn_destroy == 0 {
         return DestroyVerdict::Unavailable;
@@ -1718,6 +1719,7 @@ pub fn spawn_vehicle_copy(
     rot: [f32; 4],
     purpose: SpawnPurpose,
 ) -> SpawnResult {
+    let _s = vicelink_diag::step_n("vehicle.spawn_copy", model);
     let model_valid = model != 0;
     let rot = normalize_quat(rot);
     let yaw = heading_rad_from_quat(rot, 0.0);

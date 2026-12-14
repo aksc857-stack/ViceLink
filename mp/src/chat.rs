@@ -23,7 +23,7 @@ pub const MAX_VISIBLE_LINES: usize = 8;
 /// Most characters a player can type into the chat box.
 pub const MAX_CHAT_INPUT_CHARS: usize = 120;
 /// Lines kept in memory.
-const MAX_KEPT_LINES: usize = 32;
+const MAX_KEPT_LINES: usize = 300; // the console shows them all, the chat box its last few
 /// Prefix the server reserves for its own structured session events (never sent as chat).
 const RESERVED_PREFIX: &str = "$VLMP:";
 
@@ -148,6 +148,8 @@ pub enum LocalCommand {
     Connect(String),
     Disconnect,
     Reconnect,
+    /// `/moneyscan <amount>` / `/moneyscan reset` (study of the story wallet).
+    MoneyScan(Option<i64>),
 }
 
 /// `/connect <address>`, `/disconnect`, `/reconnect`; `Err` is the usage line. `None` for
@@ -160,8 +162,34 @@ pub fn local_command(text: &str) -> Option<Result<LocalCommand, String>> {
         "/connect" | "/join" => Some(Ok(LocalCommand::Connect(rest.to_owned()))),
         "/disconnect" | "/leave" | "/quit" => Some(Ok(LocalCommand::Disconnect)),
         "/reconnect" => Some(Ok(LocalCommand::Reconnect)),
+        "/moneyscan" if rest.eq_ignore_ascii_case("reset") => Some(Ok(LocalCommand::MoneyScan(None))),
+        "/moneyscan" => match rest.replace([',', '$'], "").parse::<i64>() {
+            Ok(v) if v >= 0 => Some(Ok(LocalCommand::MoneyScan(Some(v)))),
+            _ => Some(Err("Usage: /moneyscan <the story money the game shows now>, or /moneyscan reset".into())),
+        },
         _ => None,
     }
+}
+
+/// The console's own echo of a command (`> /bans`): drawn in the console, never sent.
+pub fn push_echo(cmd: &str) {
+    let Some(text) = sanitize_message(cmd) else { return };
+    let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
+    log.push_back(ChatLine { text: format!("> {text}"), at: Instant::now() });
+    while log.len() > MAX_KEPT_LINES {
+        log.pop_front();
+    }
+    GENERATION.fetch_add(1, Ordering::Release);
+}
+
+/// Every kept line, oldest first (the console).
+pub fn all_lines() -> Vec<String> {
+    LOG.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|l| l.text.clone()).collect()
+}
+
+/// Changes whenever a line is added or the log is cleared.
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
 }
 
 /// Forgets every line (new session).
@@ -175,6 +203,7 @@ pub fn visible_lines(now: Instant, show_all: bool) -> Vec<String> {
     let log = LOG.lock().unwrap_or_else(|e| e.into_inner());
     let recent: Vec<&ChatLine> = log
         .iter()
+        .filter(|l| !l.text.starts_with("> ")) // console echoes stay in the console
         .filter(|l| show_all || now.saturating_duration_since(l.at) < CHAT_LINE_LIFETIME)
         .collect();
     let skip = recent.len().saturating_sub(MAX_VISIBLE_LINES);

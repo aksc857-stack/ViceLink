@@ -33,6 +33,11 @@ static WATCHER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 /// The running session's counts (touched on the game thread only, never by the watcher).
 static SESSION: Mutex<Option<RunTally>> = Mutex::new(None);
 
+/// The log, for a helper thread that has no handle of its own.
+pub fn log() -> Option<&'static LogHandle> {
+    LOG.get()
+}
+
 /// Gives the diagnostics the log (once, at start).
 pub fn install(log: &LogHandle) {
     let _ = LOG.set(log.clone());
@@ -100,7 +105,7 @@ pub fn write_breadcrumbs(out: &mut dyn fmt::Write) -> fmt::Result {
         let mut res = Ok(());
         let depth = track.open_steps(|o| {
             if res.is_ok() {
-                res = write!(out, " > {}", o.name);
+                res = if o.arg != 0 { write!(out, " > {} {:#x}", o.name, o.arg) } else { write!(out, " > {}", o.name) };
             }
         });
         res?;

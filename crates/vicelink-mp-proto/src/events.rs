@@ -446,8 +446,8 @@ pub enum EventPayload {
     /// Shooter -> victim: the sender's bullet hit `victim_id`'s copy for `damage` health.
     /// The victim applies it to its own ped (victim-authoritative health).
     PlayerHit { victim_id: u16, damage: u16, weapon_hash: u32 },
-    /// The sender's own health, for nameplates (`hp <= max`, `max > 0`).
-    Health { hp: u16, max: u16 },
+    /// The sender's own health and total armour, for nameplates (`hp <= max`, `max > 0`).
+    Health { hp: u16, max: u16, armor: u16 },
     /// The sender's stable friend id (random per install, never 0). Its last 4 decimal digits
     /// are the `#1234` part of the friend code.
     FriendId { id: u64 },
@@ -491,7 +491,7 @@ impl EventPayload {
             Self::PedLooks(looks) => looks.payload_size(),
             Self::VehicleLooks(looks) => looks.payload_size(),
             Self::PlayerHit { .. } => 8,
-            Self::Health { .. } => 4,
+            Self::Health { .. } => 6,
             Self::FriendId { .. } => 8,
             Self::ZoneState { .. } => 3,
             Self::Loadout { weapons } => 1 + 4 * weapons.len(),
@@ -589,11 +589,11 @@ impl EventPayload {
                 }
                 w.u8(ev_tag::PLAYER_HIT).u16(*victim_id).u16(*damage).u32(*weapon_hash);
             }
-            Self::Health { hp, max } => {
+            Self::Health { hp, max, armor } => {
                 if *max == 0 || hp > max {
                     return Err(EncodeError::InvalidValue("invalid health event"));
                 }
-                w.u8(ev_tag::HEALTH).u16(*hp).u16(*max);
+                w.u8(ev_tag::HEALTH).u16(*hp).u16(*max).u16(*armor);
             }
             Self::FriendId { id } => {
                 if *id == 0 {
@@ -716,11 +716,11 @@ impl EventPayload {
                 Self::PlayerHit { victim_id, damage, weapon_hash }
             }
             ev_tag::HEALTH => {
-                let (hp, max) = (r.u16()?, r.u16()?);
+                let (hp, max, armor) = (r.u16()?, r.u16()?, r.u16()?);
                 if max == 0 || hp > max {
                     return Err(DecodeError::Malformed("invalid health event"));
                 }
-                Self::Health { hp, max }
+                Self::Health { hp, max, armor }
             }
             ev_tag::FRIEND_ID => {
                 let id = r.u64()?;

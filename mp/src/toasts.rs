@@ -83,6 +83,37 @@ pub fn player_event_seen(line: &str) -> bool {
     HISTORY.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|l| l == line)
 }
 
+/// How long a staff announcement stays (it is meant to be read).
+const ANNOUNCE_SHOW: Duration = Duration::from_secs(9);
+static ANNOUNCE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+/// A staff announcement came (`/announce`): a large card replaces the one up now.
+pub fn announce(text: &str, now: Instant) {
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    if !text.trim().is_empty() {
+        *ANNOUNCE.lock().unwrap_or_else(|e| e.into_inner()) = Some((text.trim().to_owned(), now));
+    }
+}
+
+/// The announcement card to draw now, if one is still up.
+pub fn announcement(now: Instant) -> Option<vicelink_mp_ui::Announcement> {
+    let mut g = ANNOUNCE.lock().unwrap_or_else(|e| e.into_inner());
+    let age = now.saturating_duration_since(g.as_ref()?.1);
+    if age >= FADE_IN + ANNOUNCE_SHOW + FADE_OUT {
+        *g = None;
+        return None;
+    }
+    let (alpha, slide) = if age < FADE_IN {
+        let f = frac255(age, FADE_IN);
+        (f, 255 - f)
+    } else if age < FADE_IN + ANNOUNCE_SHOW {
+        (255, 0)
+    } else {
+        (255 - frac255(age - FADE_IN - ANNOUNCE_SHOW, FADE_OUT), 0)
+    };
+    Some(vicelink_mp_ui::Announcement { text: g.as_ref()?.0.clone(), alpha, slide })
+}
+
 /// The join / leave card to draw now, if one is still up.
 pub fn player_banner(now: Instant) -> Option<vicelink_mp_ui::PlayerBanner> {
     let mut g = PLAYER_EVENT.lock().unwrap_or_else(|e| e.into_inner());
@@ -286,6 +317,17 @@ pub fn animating() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_announcement_slides_in_stays_then_fades_out() {
+        let t0 = Instant::now();
+        announce("  Event at the pier in 5 minutes\n", t0);
+        let first = announcement(t0).unwrap();
+        assert_eq!((first.text.as_str(), first.alpha, first.slide), ("Event at the pier in 5 minutes", 0, 255));
+        assert_eq!(announcement(t0 + Duration::from_secs(3)).map(|a| (a.alpha, a.slide)), Some((255, 0)));
+        assert!(announcement(t0 + FADE_IN + ANNOUNCE_SHOW + FADE_OUT / 2).unwrap().alpha < 255);
+        assert!(announcement(t0 + FADE_IN + ANNOUNCE_SHOW + FADE_OUT).is_none());
+    }
 
     /// The toast state is global: these tests take turns.
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());

@@ -62,6 +62,8 @@ fn notice_title(reason: &str) -> (&'static str, &str) {
 }
 
 const MAX_PLAYERS_CHOICES: &[u8] = &[2, 4, 8, 12, 16, 32];
+/// Server Browser sizes in Settings > Screen (0.20.0).
+const BROWSER_SIZE_CHOICES: &[u8] = &[60, 70, 80, 90, 100];
 
 
 /// Live diagnostics shown on the About page.
@@ -363,6 +365,7 @@ impl MpMenuController {
             self.sync_console();
             self.refresh_hud(); // the staff badge
         }
+        self.console_tick();
 
         if !session_changed && !host_changed && !notice_changed && !board_changed {
             self.sync_home_pages(); // co-op, story picks and free tools change on their own
@@ -451,7 +454,7 @@ impl MpMenuController {
         let events = self.timer.step(input, self.ui.menu.is_open(), now_ms);
         let mut fx = MenuSideEffects::default();
         for ev in events {
-            if self.console_up_from_box(&ev) {
+            if self.console_key(&ev) {
                 continue;
             }
             if let Some(act) = handle_ui_input(&mut self.ui, ev) {
@@ -469,6 +472,86 @@ impl MpMenuController {
         fx
     }
 
+    /// The mouse while the menu is open (0.20.0): the pointer moves, hovering picks an item,
+    /// left click selects, right click goes back, the wheel scrolls the list or the news.
+    /// `dx`/`dy` are raw counts, `downs` the raw-input down flags, `wheel` notches * 120.
+    pub fn handle_mouse(&mut self, dx: i32, dy: i32, downs: u32, wheel: i32) -> MenuSideEffects {
+        use vicelink_mp_ui::HitTarget;
+        const LEFT_DOWN: u32 = 0x0001;
+        const RIGHT_DOWN: u32 = 0x0004;
+        if !self.ui.menu.is_open() || self.moving.is_some() {
+            self.ui.set_pointer(None);
+            return MenuSideEffects::default();
+        }
+        let (hits, (mut vw, mut vh)) = vicelink_mp_ui::last_hits();
+        if vw == 0 || vh == 0 {
+            (vw, vh) = vicelink_mp_ui::last_viewport_size();
+        }
+        let (vw, vh) = (vw.max(1) as i32, vh.max(1) as i32);
+        // About one pixel per count at 1080p, more on bigger screens.
+        let k = vh as f32 / 1080.0;
+        let at = self.ui.pointer.unwrap_or([vw / 2, vh / 2]);
+        let at = [(at[0] + (dx as f32 * k).round() as i32).clamp(0, vw - 1), (at[1] + (dy as f32 * k).round() as i32).clamp(0, vh - 1)];
+        self.ui.set_pointer(Some(at));
+        let under = vicelink_mp_ui::hit_at(&hits, [at[0] as f32, at[1] as f32]);
+        let typing = self.ui.is_typing_text();
+        let point_at = |ui: &mut vicelink_mp_ui::UiState, t: HitTarget| match t {
+            HitTarget::Item(i) => ui.with_menu_mut(|m| {
+                if m.confirm_dialog.is_none()
+                    && let Some(page) = m.current_page_mut()
+                    && page.items.get(i).is_some_and(|it| it.is_selectable())
+                {
+                    page.selected = i;
+                    page.sync_scroll();
+                }
+            }),
+            HitTarget::Confirm(yes) => ui.with_menu_mut(|m| {
+                if let Some(d) = m.confirm_dialog.as_mut() {
+                    d.selected_confirm = yes;
+                }
+            }),
+            HitTarget::News => {}
+        };
+        if (dx, dy) != (0, 0)
+            && !typing
+            && let Some(t) = under
+        {
+            point_at(&mut self.ui, t);
+        }
+        if wheel != 0 {
+            let notches = (wheel / 120).clamp(-10, 10);
+            let notches = if notches == 0 { wheel.signum() } else { notches };
+            if self.console_terminal_shown() {
+                self.console_scroll(notches * 3);
+            } else if under == Some(HitTarget::News) {
+                self.ui.with_menu_mut(|m| {
+                    let max = m.news.items.len().saturating_sub(1);
+                    m.news_scroll = m.news_scroll.saturating_add_signed(-notches as isize).min(max);
+                });
+            } else if !typing {
+                let ev = if notches > 0 { InputEvent::Up } else { InputEvent::Down };
+                for _ in 0..notches.unsigned_abs() {
+                    let _ = self.handle_event(ev.clone());
+                }
+            }
+        }
+        if downs & RIGHT_DOWN != 0 {
+            return self.handle_event(InputEvent::Back);
+        }
+        if downs & LEFT_DOWN != 0
+            && let Some(t) = under
+            && t != HitTarget::News
+        {
+            if typing {
+                // A click elsewhere ends typing first, as Enter would.
+                return self.handle_event(InputEvent::Select);
+            }
+            point_at(&mut self.ui, t);
+            return self.handle_event(InputEvent::Select);
+        }
+        MenuSideEffects::default()
+    }
+
     /// Applies a single discrete [`InputEvent`] (typing, Ctrl+V paste, cursor keys, tests).
     pub fn handle_event(&mut self, event: InputEvent) -> MenuSideEffects {
         if self.moving.is_some() && self.ui.menu.is_open() {
@@ -484,11 +567,14 @@ impl MpMenuController {
         let was_open = self.ui.menu.is_open();
         let was_typing = self.ui.is_typing_text();
         let is_paste = matches!(event, InputEvent::Paste(_));
-        let action = if self.console_up_from_box(&event) { None } else { handle_ui_input(&mut self.ui, event) };
+        let action = if self.console_key(&event) { None } else { handle_ui_input(&mut self.ui, event) };
         let mut fx = MenuSideEffects::default();
 
         if let Some(act) = action {
             self.apply_action(act, &mut fx);
+        }
+        if was_typing && self.ui.menu.current_page_id() == "browser" {
+            self.live_browser_search();
         }
         self.finish_quick_chat_if_done(was_typing);
 
@@ -595,11 +681,46 @@ impl MpMenuController {
         })
     }
 
+    /// The console key (backtick or F1, 0.20.0): the console drops from the top on its command
+    /// line. While connected and with the menu closed; the same key closes it again.
+    pub fn open_console(&mut self) -> bool {
+        if !self.session.is_connected() {
+            return false;
+        }
+        if self.ui.menu.is_open() {
+            if self.ui.menu.current_page_id() != "console" {
+                return false;
+            }
+            self.ui.with_menu_mut(|m| m.close_menu());
+            self.refresh_hud();
+            return true;
+        }
+        self.console_home();
+        let opened = self.ui.with_menu_mut(|m| {
+            m.page_stack = vec!["root".to_owned()];
+            if !m.push_page("console") {
+                return false;
+            }
+            m.open_menu();
+            if let Some(page) = m.page_mut("console")
+                && let Some(idx) = page.items.iter().position(|i| i.id == "con_cmd")
+            {
+                page.selected = idx;
+                if let MenuItemKind::TextInput(field) = &mut page.items[idx].kind {
+                    field.clear();
+                    field.begin_edit();
+                }
+            }
+            true
+        });
+        self.refresh_hud();
+        opened
+    }
+
     pub fn open_chat(&mut self) -> bool {
         if !self.session.is_connected() || self.ui.menu.is_open() {
             return false;
         }
-        self.console_home();
         let opened = self.ui.with_menu_mut(|m| {
             if m.page("chat").is_none() {
                 return false;
@@ -885,8 +1006,9 @@ impl MpMenuController {
                 self.hud_notice.as_deref(),
             );
             // Command replies show while the console (or a player page from it) is open.
-            let chat_open = self.ui.menu.is_open() && matches!(self.ui.menu.current_page_id(), "chat" | "con_player");
-            let chat = crate::chat::visible_lines(std::time::Instant::now(), chat_open);
+            let chat_open = self.ui.menu.is_open() && matches!(self.ui.menu.current_page_id(), "chat" | "console" | "con_player");
+            // The console's terminal shows every line itself: no chat box under it.
+            let chat = if self.console_terminal_shown() { Vec::new() } else { crate::chat::visible_lines(std::time::Instant::now(), chat_open) };
             let now = std::time::Instant::now();
             let board = self.scoreboard_held.then(|| self.build_scoreboard());
             let (accept, decline) = (
@@ -905,7 +1027,9 @@ impl MpMenuController {
                 .with_ping(self.session.rtt_ms)
                 .with_overlays(crate::toasts::visible(now), crate::toasts::card(now), board)
                 .with_people(self.voice_rows(now), crate::toasts::player_banner(now))
-                .with_duel(duel, prompt);
+                .with_duel(duel, prompt)
+                .with_money(crate::economy::money_view(now))
+                .with_announcement(crate::toasts::announcement(now));
             let hud = hud.with_server_notice(notice, notice_ms);
             self.ui.set_hud(match status {
                 Some(s) => hud.with_status(s),
@@ -969,6 +1093,8 @@ impl MpMenuController {
                 }
                 if page_id == "about" {
                     self.sync_about_labels();
+                } else if page_id == "console" {
+                    self.sync_console();
                 } else if page_id == "host" {
                     self.sync_host_page();
                 } else if page_id == "friends" {
@@ -1449,6 +1575,20 @@ impl MpMenuController {
                     let placement = self.config.menu_placement();
                     self.ui.set_menu_placement(placement);
                     fx.save_config = true;
+                } else if id == "settings_browser_anchor"
+                    && let Some(&anchor) = MenuAnchor::ALL.get(index)
+                    && self.config.browser_anchor != anchor
+                {
+                    self.config.browser_anchor = anchor;
+                    self.ui.with_menu_mut(|m| m.browser_anchor = anchor);
+                    fx.save_config = true;
+                } else if id == "settings_browser_size"
+                    && let Some(&n) = BROWSER_SIZE_CHOICES.get(index)
+                    && self.config.browser_size != n
+                {
+                    self.config.browser_size = n;
+                    self.ui.with_menu_mut(|m| m.browser_size_pct = n);
+                    fx.save_config = true;
                 } else if id == "settings_max_players"
                     && let Some(&n) = MAX_PLAYERS_CHOICES.get(index)
                     && self.config.max_players != n
@@ -1575,8 +1715,9 @@ impl MpMenuController {
             items.splice(
                 0..0,
                 [
-                    MenuItem::submenu("chat", format!("{}Console", ic(ui::BRIEF)), "chat").with_detail("Chat with everyone"),
+                    MenuItem::submenu("chat", format!("{}Chat", ic(ui::BRIEF)), "chat").with_detail("Chat with everyone"),
                     MenuItem::submenu("scoreboard", format!("{}Scoreboard", ic(ui::PROGRESS)), "scoreboard").with_detail("Kills and deaths"),
+                    MenuItem::submenu("console", format!("{}Console", ic(ui::SETTINGS)), "console").with_detail("Commands, players, server"),
                 ],
             );
         }
@@ -2236,10 +2377,14 @@ fn build_mp_menu(
         0,
     ));
     chat_items.push(MenuItem::action("chat_quick_send", "Send quick message"));
-    // The console (0.20.0): `console.rs` puts its tab row and tabs on this page.
-    let chat = MenuPage::new("chat", "Console", chat_items)
+    // Chat only; the console is its own page from 0.20.0 (`console.rs` fills it).
+    let chat = MenuPage::new("chat", "Chat", chat_items)
     .with_wide(true)
     .with_max_visible_rows(12);
+    let console_page = MenuPage::new("console", "Console", vec![MenuItem::label("con_wait", "Loading", "")])
+        .with_wide(true)
+        .with_drop_down(true)
+        .with_max_visible_rows(12);
 
     let player_action = MenuPage::new(
         "player_action",
@@ -2273,6 +2418,18 @@ fn build_mp_menu(
                     .unwrap_or(4),
             ),
             MenuItem::action("settings_ui_move", "Move menu").with_detail("Arrows move it, Enter keeps, Esc undoes"),
+            MenuItem::choice(
+                "settings_browser_anchor",
+                "Server Browser Position",
+                MenuAnchor::ALL.iter().map(|a| a.display_name().to_owned()).collect(),
+                MenuAnchor::ALL.iter().position(|&a| a == config.browser_anchor).unwrap_or(4),
+            ),
+            MenuItem::choice(
+                "settings_browser_size",
+                "Server Browser Size",
+                BROWSER_SIZE_CHOICES.iter().map(|n| format!("{n}%")).collect(),
+                BROWSER_SIZE_CHOICES.iter().position(|&n| n == config.browser_size).unwrap_or(3),
+            ),
             MenuItem::toggle("settings_nameplates", "Nameplates", config.nameplates),
             MenuItem::toggle("settings_player_blips", "Player Blips", config.player_blips),
             MenuItem::choice(
@@ -2345,6 +2502,8 @@ fn build_mp_menu(
                     &[
                         ("settings_ui_anchor", ui::LOCATION),
                         ("settings_ui_move", ui::ARROW),
+                        ("settings_browser_anchor", ui::LOCATION),
+                        ("settings_browser_size", ui::ARROW),
                         ("settings_preview_hud", ui::STAR),
                         ("settings_profiler", ui::PROGRESS),
                     ],
@@ -2531,6 +2690,7 @@ fn build_mp_menu(
         friends,
         player_action,
         chat,
+        console_page,
         settings,
         about_page,
     ]);
@@ -2538,7 +2698,10 @@ fn build_mp_menu(
     pages.extend(browser::browser_pages());
     pages.push(console::detail_page());
     pages.extend(gate::gate_pages());
-    Menu::new(pages).with_placement(config.menu_placement())
+    let mut menu = Menu::new(pages).with_placement(config.menu_placement());
+    menu.browser_anchor = config.browser_anchor;
+    menu.browser_size_pct = config.browser_size;
+    menu
 }
 
 #[cfg(test)]
@@ -2699,7 +2862,7 @@ mod tests {
         // Quick message: pick the second one with Right, then Send (menu opened normally).
         ctrl.handle_event(InputEvent::ToggleOpen);
         assert!(ctrl.ui.menu.push_page("chat"));
-        assert_eq!(ctrl.ui.menu.page("chat").unwrap().items.len(), 4, "the console is the tab row, the box and 2 quick rows");
+        assert_eq!(ctrl.ui.menu.page("chat").unwrap().items.len(), 3, "chat only: the box and 2 quick rows (the console is its own page)");
         select_row(&mut ctrl, "chat_quick");
         ctrl.handle_event(InputEvent::Right);
         select_row(&mut ctrl, "chat_quick_send");
@@ -2729,29 +2892,45 @@ mod tests {
             ..SessionSnapshot::default()
         };
         ctrl.sync_session(&connected, &HostStatusSnapshot::idle(true), None);
-        let tabs = |ctrl: &MpMenuController| match &ctrl.ui.menu.page("chat").unwrap().items[0].kind {
+        let tabs = |ctrl: &MpMenuController| match &ctrl.ui.menu.page("console").unwrap().items[0].kind {
             MenuItemKind::Choice { options, .. } => options.clone(),
             _ => panic!("the tab row comes first"),
         };
         let ids = |ctrl: &MpMenuController, page: &str| ctrl.ui.menu.page(page).unwrap().items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
         assert_eq!(tabs(&ctrl), ["Console", "Players", "Server", "Report"], "a player sees no staff tabs");
 
-        // The chat key opens on the box; Up goes to the tab row (and the menu stays open).
-        assert!(ctrl.open_chat());
+        // The console key opens on the command line, drawn as a terminal.
+        assert!(ctrl.open_console());
+        assert_eq!(ctrl.ui.menu.current_page_id(), "console");
+        assert!(ctrl.ui.menu.current_page().unwrap().drop_down, "drops from the top");
+        assert!(ctrl.console_terminal_shown());
+        // Commands go in the history; Up brings them back, Down returns to what was typed.
+        for c in "bans".chars() {
+            ctrl.handle_event(InputEvent::Char(c));
+        }
+        ctrl.handle_event(InputEvent::Select);
+        assert!(ctrl.ui.is_typing_text(), "still on the command line after a command");
+        assert!(crate::chat::all_lines().iter().any(|l| l == "> /bans"), "the command is echoed");
         ctrl.handle_event(InputEvent::Char('x'));
         ctrl.handle_event(InputEvent::Up);
-        assert!(!ctrl.ui.is_typing_text());
-        assert_eq!(ctrl.ui.menu.current_page().unwrap().selected_item().unwrap().id, "con_tab");
-        assert_eq!(ctrl.read_text_field("chat", "chat_input").as_deref(), Some("x"), "what was typed stays");
+        assert_eq!(ctrl.read_text_field("console", "con_cmd").as_deref(), Some("/bans"));
+        ctrl.handle_event(InputEvent::Down);
+        assert_eq!(ctrl.read_text_field("console", "con_cmd").as_deref(), Some("x"), "what was typed comes back");
+        // Right moves the cursor while there is text; on an empty line it switches tabs.
         ctrl.handle_event(InputEvent::Right);
-        assert!(ids(&ctrl, "chat").contains(&"con_p_2".to_owned()) && !ids(&ctrl, "chat").contains(&"con_p_1".to_owned()), "Players lists the others");
+        assert_eq!(ctrl.console_tab_name(), "Console");
+        ctrl.handle_event(InputEvent::Backspace);
+        ctrl.handle_event(InputEvent::Right);
+        assert_eq!(ctrl.console_tab_name(), "Players");
+        assert!(!ctrl.console_terminal_shown(), "other tabs are a normal page");
+        assert!(ids(&ctrl, "console").contains(&"con_p_2".to_owned()) && !ids(&ctrl, "console").contains(&"con_p_1".to_owned()), "Players lists the others");
 
         // Search narrows the list.
         select_row(&mut ctrl, "con_search");
         ctrl.handle_event(InputEvent::Select);
         ctrl.handle_event(InputEvent::Char('c'));
         ctrl.handle_event(InputEvent::Select);
-        assert!(ids(&ctrl, "chat").contains(&"con_p_3".to_owned()) && !ids(&ctrl, "chat").contains(&"con_p_2".to_owned()));
+        assert!(ids(&ctrl, "console").contains(&"con_p_3".to_owned()) && !ids(&ctrl, "console").contains(&"con_p_2".to_owned()));
 
         // A player opens Cid: a query goes out, and only Ask to go to shows.
         select_row(&mut ctrl, "con_p_3");
@@ -2805,6 +2984,37 @@ mod tests {
         }
         assert_eq!(ctrl.handle_event(InputEvent::Select).session_action, Some(MenuSessionAction::Leave));
         crate::staff::reset();
+    }
+
+    #[test]
+    fn every_visible_button_on_every_page_is_a_mouse_target() {
+        use vicelink_mp_ui::HitTarget;
+        let atlas = vicelink_mp_ui::FontAtlas::builtin();
+        let mut ctrl = test_controller();
+        ctrl.ui.menu.open = true;
+        let ids: Vec<String> = ctrl.ui.menu.pages.iter().map(|p| p.id.clone()).collect();
+        for id in ids {
+            ctrl.ui.menu.page_stack = vec!["root".to_owned()];
+            if id != "root" {
+                assert!(ctrl.ui.menu.push_page(&id), "{id}");
+            }
+            let page = ctrl.ui.menu.current_page().unwrap().clone();
+            let out = build_layout(&ctrl.ui, &atlas, 1920, 1080);
+            let hit: Vec<usize> = out.hits.iter().filter_map(|h| match h.target {
+                HitTarget::Item(i) => Some(i),
+                _ => None,
+            }).collect();
+            let shown: Vec<usize> = if page.tiles || page.split { (0..page.items.len()).collect() } else { page.visible_range().collect() };
+            for i in shown {
+                // A split browser shows only the rows that fit; the rest scroll in.
+                if page.items[i].is_selectable() && !(page.split && i >= 5 + 6) {
+                    assert!(hit.contains(&i), "page {id}: '{}' has no mouse target", page.items[i].id);
+                }
+            }
+            for h in &out.hits {
+                assert!(h.rect.x >= 0.0 && h.rect.y >= 0.0 && h.rect.right() <= 1920.0 && h.rect.bottom() <= 1080.0, "page {id}: target off screen {h:?}");
+            }
+        }
     }
 
     fn test_controller() -> MpMenuController {
@@ -3393,9 +3603,9 @@ mod tests {
         assert_eq!(host_ctrl.ui.menu.current_page_id(), "players");
 
         let players_page = host_ctrl.ui.menu.page("players").unwrap();
-        assert_eq!(players_page.items.len(), 2 + 3, "the console and the scoreboard, then 3 players");
-        assert_eq!((players_page.items[0].id.as_str(), players_page.items[1].id.as_str()), ("chat", "scoreboard"));
-        let rows = &players_page.items[2..];
+        assert_eq!(players_page.items.len(), 3 + 3, "chat, scoreboard and console, then 3 players");
+        assert_eq!((players_page.items[0].id.as_str(), players_page.items[1].id.as_str(), players_page.items[2].id.as_str()), ("chat", "scoreboard", "console"));
+        let rows = &players_page.items[3..];
         assert_eq!(rows[0].label, "Tide (you) (host) · 1 ms");
         assert!(
             !rows[0].is_selectable(),
@@ -3406,16 +3616,16 @@ mod tests {
         assert_eq!(rows[2].label, "Bob");
         assert!(rows[2].is_selectable());
         // Initial cursor skips the console rows and non-selectable self and lands on Alex.
-        assert_eq!(players_page.selected, 2 + 1);
+        assert_eq!(players_page.selected, 3 + 1);
 
         // Move to Bob and ensure a ping-only roster refresh preserves selection on Bob.
         host_ctrl.handle_event(InputEvent::Down);
-        assert_eq!(host_ctrl.ui.menu.page("players").unwrap().selected, 2 + 2);
+        assert_eq!(host_ctrl.ui.menu.page("players").unwrap().selected, 3 + 2);
         host_session.roster[2].ping_ms = 64;
         host_ctrl.sync_session(&host_session, &host_snap, None);
-        assert_eq!(host_ctrl.ui.menu.page("players").unwrap().selected, 2 + 2);
+        assert_eq!(host_ctrl.ui.menu.page("players").unwrap().selected, 3 + 2);
         assert_eq!(
-            host_ctrl.ui.menu.page("players").unwrap().items[2 + 2].label,
+            host_ctrl.ui.menu.page("players").unwrap().items[3 + 2].label,
             "Bob · 64 ms"
         );
 
@@ -3448,8 +3658,8 @@ mod tests {
         host_session.player_count = 1;
         host_ctrl.sync_session(&host_session, &host_snap, None);
         let page = host_ctrl.ui.menu.page("players").unwrap();
-        assert_eq!(page.selected_item().unwrap().id, "chat", "no one else: the cursor goes to the console, never self");
-        assert!(!page.items[2].is_selectable());
+        assert_eq!(page.selected_item().unwrap().id, "chat", "no one else: the cursor goes to the chat, never self");
+        assert!(!page.items[3].is_selectable());
         assert_eq!(host_ctrl.ui.menu.current_page_id(), "players");
 
         // 2. Non-host view: read-only list with (host), (you), and ping; Select does nothing.
@@ -3489,9 +3699,9 @@ mod tests {
         assert!(guest_ctrl.ui.menu.push_page("players"));
 
         let gpage = guest_ctrl.ui.menu.page("players").unwrap();
-        assert_eq!(gpage.items.len(), 2 + 3, "the console and the scoreboard, then 3 players");
+        assert_eq!(gpage.items.len(), 3 + 3, "chat, scoreboard and console, then 3 players");
         // Others open a Player page (friend actions) for guests too; the guest's own row stays a label.
-        let rows = &gpage.items[2..];
+        let rows = &gpage.items[3..];
         assert_eq!(rows[0].label, "Tide (host) \u{00B7} 12 ms");
         assert_eq!(rows[1].label, "Alex (you)");
         assert_eq!(rows[1].right_text().as_deref(), Some("42 ms"));
@@ -3658,7 +3868,7 @@ mod tests {
         let page = ctrl.ui.menu.page("browser").unwrap();
         assert!(page.split);
         let ids: Vec<&str> = page.items.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, ["browser_refresh", "browser_sort", "browser_filters", "browser_status"], "toolbar, then the status");
+        assert_eq!(ids, ["browser_search", "browser_refresh", "browser_sort", "browser_filters", "browser_status"], "toolbar, then the status");
         assert_eq!(status(&ctrl), "Loading");
         assert!(item(&ctrl, "root", "online").chip.is_none(), "no count before a list");
 
@@ -3692,10 +3902,10 @@ mod tests {
         let page = ctrl.ui.menu.page("browser").unwrap();
         assert_eq!(status(&ctrl), "3 servers");
         assert_eq!(item(&ctrl, "browser", "browser_filters").detail, "", "no filters on");
-        let rows: Vec<&str> = page.items[4..].iter().map(|i| i.label.as_str()).collect();
+        let rows: Vec<&str> = page.items[5..].iter().map(|i| i.label.as_str()).collect();
         // Best ping first; nothing is measured yet, so the list's order stays.
         assert_eq!(rows, ["Full Lobby   8/8   Alice (full)", "Tide's session   3/8   Tide", &format!("Older Build   2/8   Bob (v{older})")]);
-        assert!(page.items[4..].iter().all(MenuItem::is_selectable), "every server shows its details, a full one too");
+        assert!(page.items[5..].iter().all(MenuItem::is_selectable), "every server shows its details, a full one too");
         let full = browser_entry(&ctrl, 0);
         assert_eq!((full.badge.as_str(), full.badge_level), ("Full", 2));
         assert!(full.details.cannot_join);
@@ -3715,7 +3925,7 @@ mod tests {
         assert_eq!(browser_entry(&ctrl, 1).ping_ms, 42);
         assert_eq!(browser_entry(&ctrl, 1).details.ping_note, "", "the panel shows the number");
         assert_eq!(ctrl.browser_rows()[2].ping, None, "an older round's answer is dropped");
-        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[4].id, "browser_server_1", "measured first");
+        assert_eq!(ctrl.ui.menu.page("browser").unwrap().items[5].id, "browser_server_1", "measured first");
 
         // Right on a row copies its link (the tunnel link here), Enter joins with the listed key.
         select_row(&mut ctrl, "browser_server_1");
@@ -3770,22 +3980,22 @@ mod tests {
         assert_eq!(ctrl.browser_rows().len(), 45, "no cap");
         let ids = |ctrl: &MpMenuController| ctrl.ui.menu.page("browser").unwrap().items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
         let page = ctrl.ui.menu.page("browser").unwrap();
-        assert_eq!(page.items.len(), 4 + 45, "one scrolling list, no pages");
-        assert!(page.items[4].label.starts_with("Room #00"));
+        assert_eq!(page.items.len(), 5 + 45, "one scrolling list, no pages");
+        assert!(page.items[5].label.starts_with("Room #00"));
 
         // Pinged: only the first MAX_TARGETS; the rest say why.
         let (round, targets) = ctrl.take_ping_targets().unwrap();
         assert_eq!(targets.len(), 45.min(crate::net::probe::MAX_TARGETS));
         ctrl.apply_ping(round, 4, crate::net::probe::Ping::Ms(15));
         ctrl.apply_ping(round, 9, crate::net::probe::Ping::Ms(30));
-        assert_eq!(&ids(&ctrl)[4..6], ["browser_server_4", "browser_server_9"], "best ping is the default sort");
+        assert_eq!(&ids(&ctrl)[5..7], ["browser_server_4", "browser_server_9"], "best ping is the default sort");
 
         // The toolbar's Sort: Left/Right on it.
         select_row(&mut ctrl, "browser_sort");
         ctrl.handle_event(InputEvent::Right);
-        assert_eq!(&ids(&ctrl)[4..6], ["browser_server_9", "browser_server_4"], "worst ping; unmeasured still last");
+        assert_eq!(&ids(&ctrl)[5..7], ["browser_server_9", "browser_server_4"], "worst ping; unmeasured still last");
         ctrl.handle_event(InputEvent::Right);
-        assert!(ctrl.browser_rows()[usize::from(ids(&ctrl)[4]["browser_server_".len()..].parse::<u8>().unwrap())].players == 4, "most players");
+        assert!(ctrl.browser_rows()[usize::from(ids(&ctrl)[5]["browser_server_".len()..].parse::<u8>().unwrap())].players == 4, "most players");
         let mut fx = MenuSideEffects::default();
         ctrl.apply_action(UiAction::ChoiceChanged { id: "browser_sort".into(), index: 0, value: "Best ping".into() }, &mut fx);
 

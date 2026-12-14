@@ -232,6 +232,18 @@ fn screens() -> Vec<(&'static str, MpMenuController)> {
     c.sync_session(&connected("Sunset Drive Free Roam", 12, false), &HostStatusSnapshot::idle(true), None);
     open(&mut c, &["root", "players"]);
     v.push(("v15-players-console-scoreboard", c));
+    let mut c = controller();
+    c.sync_session(&connected("Sunset Drive Free Roam", 12, false), &HostStatusSnapshot::idle(true), None);
+    for (who, l) in [("Nova", "anyone up for the pier race?"), ("Server", "Welcome to Sunset Drive Free Roam. /rules to read the rules.")] {
+        crate::chat::push_line(who, l, std::time::Instant::now());
+    }
+    crate::chat::push_echo("/players");
+    crate::chat::push_line("Console", "12 players: Nova, Lumi, Remy, Kai, Ivo, Teo, ...", std::time::Instant::now());
+    c.open_console();
+    for ch in "/ba".chars() {
+        c.handle_event(InputEvent::Char(ch));
+    }
+    v.push(("v16-console-terminal", c));
     v
 }
 

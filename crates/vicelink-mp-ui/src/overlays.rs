@@ -36,8 +36,10 @@ pub(crate) fn draw(b: &mut QuadBuilder<'_>, hud: &Hud, vw: f32, vh: f32, scale: 
     if let Some(p) = &hud.prompt {
         crate::duel_overlay::prompt(b, p, vw, vh, scale);
     }
-    toasts(b, &hud.toasts, vw, scale);
+    let below_money = hud.money.as_ref().map_or((16.0 * scale).round(), |m| money(b, m, vw, scale));
+    toasts(b, &hud.toasts, vw, scale, below_money);
     voice(b, &hud.voice, vw, vh, scale);
+    let top = hud.announcement.as_ref().map_or(top, |a| announcement(b, a, vw, scale, top));
     if let Some(p) = &hud.banner {
         banner(b, p, vw, scale, top);
     }
@@ -48,14 +50,14 @@ pub(crate) fn draw(b: &mut QuadBuilder<'_>, hud: &Hud, vw: f32, vh: f32, scale: 
 
 /// Notification cards, top right, newest at the bottom: a tone badge, then the text. They slide
 /// in from the right and fade (`slide` / `alpha` come from the mod).
-fn toasts(b: &mut QuadBuilder<'_>, list: &[Toast], vw: f32, scale: f32) {
+fn toasts(b: &mut QuadBuilder<'_>, list: &[Toast], vw: f32, scale: f32, top: f32) {
     let px = (14.0 * scale).round();
     let pad_x = (14.0 * scale).round();
     let h = (44.0 * scale).round();
     let badge = (24.0 * scale).round();
     let gap = (8.0 * scale).round();
     let margin = (16.0 * scale).round();
-    let mut y = margin;
+    let mut y = top;
     let max_w = (vw * 0.30).max(240.0 * scale);
     for toast in list.iter().rev().take(MAX_TOASTS).rev() {
         let a = toast.alpha;
@@ -77,6 +79,48 @@ fn toasts(b: &mut QuadBuilder<'_>, list: &[Toast], vw: f32, scale: f32) {
         b.push_text_with_icons(x + pad_x + badge + (12.0 * scale).round(), y + ((h - ext_h) * 0.5).round(), px, &text, fade(t::TEXT, a));
         y += h + gap;
     }
+}
+
+/// Online money, top right, like the game's own: no card, only the game's `$` and the cash with a
+/// shadow, and the last change (green gain, red loss) under it, all fading out together.
+/// Returns the y under it (toasts go there).
+fn money(b: &mut QuadBuilder<'_>, m: &crate::model::MoneyView, vw: f32, scale: f32) -> f32 {
+    use crate::model::money_text;
+    let s = |v: f32| (v * scale).round();
+    let margin = s(20.0);
+    if m.alpha == 0 {
+        return s(16.0);
+    }
+    let cash_px = s(28.0);
+    let cash = money_text(m.cash);
+    let cash_ext = b.atlas().measure_text(cash_px, &cash);
+    let icon_h = s(26.0);
+    let gap = s(6.0);
+    let right = (vw - margin).round();
+    let y = margin;
+    let cx = (right - cash_ext.width).round();
+    b.push_text(cx, y, cash_px, &cash, t::fade(t::TEXT, m.alpha), true);
+    let ix = cx - gap - icon_h;
+    let iy = y + ((cash_ext.height - icon_h) * 0.5).round();
+    if b.push_icon_alpha(ix, iy, icon_h, u32::from(crate::icons::ui::CASH), m.alpha) <= 0.0 {
+        let ext = b.atlas().measure_text(cash_px, "$");
+        b.push_text((cx - gap - ext.width).round(), y, cash_px, "$", t::fade(t::GOOD, m.alpha), true);
+    }
+    let mut bottom = y + cash_ext.height + s(8.0);
+    if let Some((dc, db, a)) = m.change
+        && a > 0
+    {
+        let a = a.min(m.alpha);
+        let part = |d: i64, what: &str| (d != 0).then(|| format!("{}{}{what}", if d > 0 { "+" } else { "" }, money_text(d)));
+        let text = [part(dc, ""), part(db, " bank")].into_iter().flatten().collect::<Vec<_>>().join("   ");
+        if !text.is_empty() {
+            let col = if dc + db >= 0 { t::GOOD } else { t::BAD };
+            let ext = b.atlas().measure_text(s(16.0), &text);
+            b.push_text((right - ext.width).round(), bottom, s(16.0), &text, fade(col, a), true);
+            bottom += ext.height + s(10.0);
+        }
+    }
+    bottom
 }
 
 /// Who is talking: right edge, a bit above the middle, one small pill per talker with a headset
@@ -144,6 +188,48 @@ fn banner(b: &mut QuadBuilder<'_>, p: &PlayerBanner, vw: f32, scale: f32, top: f
     let tx = x + pad + badge + (12.0 * scale).round();
     b.push_text(tx, by + (1.0 * scale).round(), small, &what, fade(col, a), false);
     b.push_text(tx, by + small + (5.0 * scale).round(), name_px, &name, fade(t::TEXT, a), true);
+}
+
+/// A staff announcement: a wide card at the top centre with a rose edge, the game's briefing
+/// icon, "SERVER ANNOUNCEMENT" and the text on up to three lines. Returns the y under it.
+fn announcement(b: &mut QuadBuilder<'_>, an: &crate::model::Announcement, vw: f32, scale: f32, top: f32) -> f32 {
+    let a = an.alpha;
+    if a == 0 {
+        return top;
+    }
+    let s = |v: f32| (v * scale).round();
+    let (title_px, text_px) = (s(12.0), s(18.0));
+    let (pad, badge) = (s(16.0), s(44.0));
+    let max_text = s(620.0);
+    let mut lines = b.atlas().wrap_text(text_px, &an.text, max_text);
+    lines.truncate(3);
+    let line_h = (b.atlas().measure_text(text_px, "Ag").height + s(4.0)).round();
+    let text_w = lines.iter().map(|l| b.atlas().measure_text(text_px, l).width).fold(0.0, f32::max);
+    let title = "SERVER ANNOUNCEMENT";
+    let title_w = b.atlas().measure_text(title_px, title).width;
+    let w = (pad * 2.0 + badge + s(14.0) + text_w.max(title_w)).round();
+    let body_h = title_px + s(6.0) + line_h * lines.len() as f32;
+    let h = (pad * 2.0 + body_h.max(badge)).round();
+    let x = ((vw - w) / 2.0).round();
+    let y = (top + s(6.0) - f32::from(an.slide) / 255.0 * s(20.0)).round();
+    t::panel(b, x, y, w, h, 12.0, t::SURFACE_SOLID, scale, a);
+    b.push_round_rect(x, y + s(10.0), s(4.0), h - s(20.0), s(2.0), fade(t::ACCENT, a));
+    let by = y + ((h - badge) * 0.5).round();
+    b.push_round_rect(x + pad, by, badge, badge, badge * 0.5, fade(t::alpha(t::ACCENT, 46), a));
+    let ih = s(24.0);
+    if b.push_icon_tinted(x + pad + ((badge - ih) * 0.5).round(), by + ((badge - ih) * 0.5).round(), ih, u32::from(crate::icons::ui::BRIEF), fade(t::ACCENT, a)) <= 0.0 {
+        let ext = b.atlas().measure_text(s(24.0), "!");
+        b.push_text((x + pad + (badge - ext.width) * 0.5).round(), (by + (badge - ext.height) * 0.5).round(), s(24.0), "!", fade(t::ACCENT, a), false);
+    }
+    let tx = x + pad + badge + s(14.0);
+    let mut ty = y + ((h - body_h) * 0.5).round();
+    b.push_text(tx, ty, title_px, title, fade(t::ACCENT, a), false);
+    ty += title_px + s(6.0);
+    for l in &lines {
+        b.push_text(tx, ty, text_px, l, fade(t::TEXT, a), true);
+        ty += line_h;
+    }
+    y + h + s(4.0)
 }
 
 fn centered(b: &mut QuadBuilder<'_>, cx: f32, y: f32, px: f32, text: &str, color: Rgba) {

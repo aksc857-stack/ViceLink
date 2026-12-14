@@ -549,6 +549,12 @@ impl HookHub {
         input::any_blocks_vk(&self.mapping, vk)
     }
 
+    /// Returns `true` if ANY registered DLL keeps the mouse from the host.
+    #[inline]
+    pub fn blocks_mouse(&self) -> bool {
+        input::any_blocks_mouse(&self.mapping)
+    }
+
     /// Returns `true` if ANY registered DLL suppresses `WM_CHAR` / `WM_SYSCHAR`.
     #[inline]
     pub fn blocks_char(&self) -> bool {

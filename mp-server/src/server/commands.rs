@@ -1072,13 +1072,18 @@ impl Server {
                 }
                 out.extend(self.tell(sender, "Update countdown cancelled", now));
             }
-            "/restart" | "/shutdown" | "/cancel" | "/mods" if perms & perm::SERVER_CONTROL == 0 => {
+            "/restart" | "/shutdown" | "/cancel" | "/mods" | "/status" if perms & perm::SERVER_CONTROL == 0 => {
                 out.extend(self.tell(sender, "You can't do that (needs the server_control permission, Owner only unless an owner grants it)", now));
             }
             "/restart" => out.extend(self.stop_command(sender, StopKind::Restart, &rest, now)),
             "/shutdown" => out.extend(self.stop_command(sender, StopKind::Shutdown, &rest, now)),
             "/cancel" => out.extend(self.cancel_command(sender, now)),
             "/mods" => out.extend(self.mods_command(sender, &rest, now)),
+            "/status" => {
+                for l in self.status_lines(now) {
+                    out.extend(self.tell(sender, &l, now));
+                }
+            }
             _ => match self.scripts_command(sender, &cmd, &rest, now) {
                 Some(o) => out.extend(o), // an owner script's command
                 None => out.extend(self.tell(sender, &format!("Unknown command {cmd}. Type /help"), now)),

@@ -1319,6 +1319,7 @@ pub fn spawn_player_copy(
     opts: CopySpawnOptions,
     now_ms: f64,
 ) -> Result<CopyHandle, SpawnError> {
+    let _s = vicelink_diag::step_n("ped.spawn_copy", model_hash);
     if ctx.base == 0 {
         return Err(SpawnError::InvalidContext);
     }
@@ -1751,6 +1752,7 @@ pub fn despawn_player_copy(
     ctx: &PedContext<'_>,
     copy: &mut CopyHandle,
 ) -> DespawnOutcome {
+    let _s = vicelink_diag::step_n("ped.despawn_copy", copy.entity);
     if copy.despawned || (copy.entity as usize) < USER_MIN_ADDR {
         copy.despawned = true;
         copy.entity = 0;
@@ -2918,7 +2920,7 @@ pub fn arm_ped_with_weapon(
     ent_id: u32,
     weapon_hash: u32,
 ) -> ArmResult {
-    let r = give_ped_weapon(gt, ctx, ped, ent_id, weapon_hash);
+    let r = give_ped_weapon(gt, ctx, ped, ent_id, weapon_hash, true);
     if r != ArmResult::Failed {
         equip_ped_weapon(ctx, ped, weapon_hash);
     }
@@ -2933,7 +2935,9 @@ pub fn give_ped_weapon(
     ped: u64,
     ent_id: u32,
     weapon_hash: u32,
+    force: bool,
 ) -> ArmResult {
+    let _s = vicelink_diag::step_n("ped.give_weapon", u64::from(weapon_hash));
     if ctx.base == 0 || (ped as usize) < USER_MIN_ADDR || weapon_hash == 0 {
         return ArmResult::Failed;
     }
@@ -2967,7 +2971,12 @@ pub fn give_ped_weapon(
             let cb = InvZeroCallback([0; 0x110]);
             // Same attempt order as upstream: item hash at +0x64 then weapon hash at +0x60,
             // carry-limit bypass off then on.
+            // `force` off (the local player): no carry-limit bypass. Past the limit the game keeps
+            // dropping and swapping weapons in hand (0.20.0 test: 42 weapons, a swap every 0.6 s).
             for (hash_off, bypass) in [(0x64usize, 0u8), (0x64, 1), (0x60, 0)] {
+                if bypass == 1 && !force {
+                    continue;
+                }
                 let mut d = WeaponAddDesc([0; 0x90]);
                 d.0[0x28..0x2c].copy_from_slice(&1u32.to_le_bytes());
                 d.0[0x2c..0x30].copy_from_slice(&1u32.to_le_bytes());
@@ -2990,7 +2999,7 @@ pub fn give_ped_weapon(
     }
     // 2. `give_weapon_inner(&tx, ped, hash, reason, 0, &cb, &cb)` (scrThread-free).
     let fn_inner = rva("give_weapon_inner");
-    if path == 0 && fn_inner != 0 {
+    if path == 0 && fn_inner != 0 && force {
         let cb = [0u64; 8];
         let mut tx = 0u32;
         // SAFETY: verified 7-arg `give_weapon_inner` (upstream `arm_ped_with_weapon`).

@@ -424,7 +424,7 @@ mod tests {
         let pleb = join(&mut srv, 1, "Pleb", t0);
         let boss = join(&mut srv, 2, "Boss", t0);
         let _ = srv.run_command(boss, "/login pw", t0);
-        for cmd in ["/restart 30 x", "/shutdown", "/cancel", "/mods", "/mods off x"] {
+        for cmd in ["/restart 30 x", "/shutdown", "/cancel", "/mods", "/mods off x", "/status"] {
             let out = srv.run_command(pleb, cmd, t0);
             let said: Vec<_> = notices(&out, 1);
             assert!(said.iter().any(|e| matches!(e, SessionEvent::Info { text } if text.contains("server_control"))), "{cmd}: {said:?}");
@@ -442,6 +442,9 @@ mod tests {
         assert_eq!(srv.ops.restart.as_ref().map(|c| c.kind), Some(StopKind::Restart), "granted by an owner");
         let _ = srv.run_command(boss, "/cancel", t0);
         assert!(srv.ops.restart.is_none());
+        // /status in chat (0.20.0): the console's status lines, to the asker only.
+        let said: Vec<_> = notices(&srv.run_command(pleb, "/status", t0), 1);
+        assert!(said.iter().any(|e| matches!(e, SessionEvent::Info { text } if text.starts_with("Mods on:"))), "{said:?}");
     }
 
     #[test]

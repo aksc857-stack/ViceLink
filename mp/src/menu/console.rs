@@ -1,7 +1,8 @@
-//! The console (0.20.0): the chat key opens the Chat page on its text box as before; a tab row
-//! above it (Up from the box, then Left/Right) switches to Players, Server, Report and, for staff,
-//! Moderation, Bans, Staff, Rules and Logs ([`crate::staff::tabs`]). Every button sends a chat
-//! command: the server checks the permission again and answers in the chat lines.
+//! The console (0.20.0): its own page dropping from the top (backtick or F1), apart from the chat
+//! (the chat key opens only the chat box). A tab row switches between Console (a command line),
+//! Players, Server, Report and, for staff, Moderation, Bans, Staff, Rules and Logs
+//! ([`crate::staff::tabs`]). Every button sends a chat command: the server checks the permission
+//! again and answers in the chat lines.
 
 use super::*;
 use crate::staff::{self, Tab};
@@ -19,6 +20,47 @@ pub(super) struct ConsoleState {
     report_who: usize,
     /// [`crate::staff::generation`] last drawn.
     pub(super) staff_gen: u32,
+    /// Commands run, oldest first, and where Up/Down is in them (`None` = the line being typed).
+    history: Vec<String>,
+    hist_pos: Option<usize>,
+    /// What was being typed before Up went into the history.
+    draft: String,
+    /// Lines scrolled up from the newest (PgUp / PgDn, the wheel).
+    scroll: usize,
+    /// [`crate::chat::generation`] last drawn.
+    chat_gen: u64,
+}
+
+const HISTORY_MAX: usize = 50;
+const HINTS: &str = "Enter runs  ·  Up/Down history  ·  Left/Right tabs  ·  PgUp/PgDn scroll  ·  Tab completes  ·  Esc closes";
+
+/// Commands the console can complete (ours and the server's).
+const COMMANDS: &[&str] = &[
+    "help", "connect", "disconnect", "reconnect", "sendlogs", "moneyscan", "w", "me", "l", "tp", "duel", "duelrules", "forfeit", "accept",
+    "deny", "rules", "accounts", "auth", "players", "whoami", "report", "mute", "unmute", "invisible", "spectate", "pinfo", "reports",
+    "audit", "undo", "staff", "login", "password", "kick", "ban", "unban", "bans", "bring", "announce", "restart", "shutdown", "cancel",
+    "mods", "status",
+];
+
+/// The longest start every command beginning with `typed` shares (`None`: no command starts so).
+/// `typed` is the word after an optional `/`; the answer keeps the slash if it was typed.
+fn complete(typed: &str) -> Option<String> {
+    let (slash, word) = match typed.strip_prefix('/') {
+        Some(w) => ("/", w),
+        None => ("", typed),
+    };
+    if word.is_empty() || word.contains(' ') {
+        return None;
+    }
+    let low = word.to_ascii_lowercase();
+    let hits: Vec<&str> = COMMANDS.iter().copied().filter(|c| c.starts_with(&low)).collect();
+    let first = *hits.first()?;
+    let mut common = first.len();
+    for h in &hits[1..] {
+        common = common.min(first.bytes().zip(h.bytes()).take_while(|(a, b)| a == b).count());
+    }
+    let done = if hits.len() == 1 { format!("{first} ") } else { first[..common].to_owned() };
+    Some(format!("{slash}{done}"))
 }
 
 const DETAIL: &str = "con_player";
@@ -46,6 +88,16 @@ fn input(id: &str, label: &str, hint: &str) -> MenuItem {
     MenuItem::text_input(id, label, TextInputField::new(hint, crate::chat::MAX_CHAT_INPUT_CHARS))
 }
 
+#[cfg(test)]
+#[test]
+fn tab_completes_the_command_name() {
+    assert_eq!(complete("/ba").as_deref(), Some("/ban"), "ban and bans share 'ban'");
+    assert_eq!(complete("unb").as_deref(), Some("unban "), "one match gets a space");
+    assert_eq!(complete("/zz"), None);
+    assert_eq!(complete("/ban bob"), None, "only the command name");
+    assert_eq!(complete(""), None);
+}
+
 pub(super) fn detail_page() -> MenuPage {
     MenuPage::new(DETAIL, "Player", vec![MenuItem::label("con_none", "No player selected", "")]).with_wide(true).with_max_visible_rows(14)
 }
@@ -67,30 +119,132 @@ impl MpMenuController {
         self.sync_console();
     }
 
-    /// Up from the console text box goes to the tab row (keeping what was typed). `true` when
-    /// `ev` was used for that.
-    pub(super) fn console_up_from_box(&mut self, ev: &InputEvent) -> bool {
-        if !matches!(ev, InputEvent::Up) || !self.ui.menu.is_open() || self.ui.menu.current_page_id() != "chat" || !self.ui.is_typing_text() {
+    /// The console as a terminal: title, tabs, key hints and every chat and answer line.
+    fn terminal_view(&self, tabs: Vec<String>, tab: usize) -> vicelink_mp_ui::TerminalView {
+        vicelink_mp_ui::TerminalView {
+            title: "Console".to_owned(),
+            hints: HINTS.to_owned(),
+            lines: crate::chat::all_lines(),
+            scroll: self.console.scroll,
+            tabs,
+            tab,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn console_tab_name(&self) -> &'static str {
+        self.console_tab().name()
+    }
+
+    /// `true` while the console's terminal (its Console tab) is on screen.
+    pub fn console_terminal_shown(&self) -> bool {
+        self.ui.menu.is_open() && self.ui.menu.current_page_id() == "console" && self.ui.menu.page("console").is_some_and(|p| p.terminal.is_some())
+    }
+
+    /// New chat lines or answers since the terminal was drawn: draw them (the scroll stays put).
+    pub(super) fn console_tick(&mut self) {
+        let generation = crate::chat::generation();
+        if generation == self.console.chat_gen {
+            return;
+        }
+        self.console.chat_gen = generation;
+        if self.ui.menu.page("console").is_some_and(|p| p.terminal.is_some()) {
+            let lines = crate::chat::all_lines();
+            self.ui.with_menu_mut(|m| {
+                if let Some(t) = m.page_mut("console").and_then(|p| p.terminal.as_mut()) {
+                    t.lines = lines;
+                }
+            });
+        }
+    }
+
+    /// PgUp (`delta` > 0) / PgDn and the wheel: scrolls the terminal by `delta` lines.
+    pub fn console_scroll(&mut self, delta: i32) {
+        let total = crate::chat::all_lines().len() as i64;
+        let next = (self.console.scroll as i64 + i64::from(delta)).clamp(0, total) as usize;
+        self.console.scroll = next;
+        self.ui.with_menu_mut(|m| {
+            if let Some(t) = m.page_mut("console").and_then(|p| p.terminal.as_mut()) {
+                t.scroll = next;
+            }
+        });
+    }
+
+    /// Tab: completes the command name being typed.
+    pub fn console_complete(&mut self) {
+        let Some(typed) = self.read_text_field("console", "con_cmd") else { return };
+        if let Some(done) = complete(&typed) {
+            self.set_text_field("console", "con_cmd", &done);
+        }
+    }
+
+    /// Puts the cursor back on the command line, typing.
+    fn console_edit_line(&mut self) {
+        self.ui.with_menu_mut(|m| {
+            let Some(page) = m.page_mut("console") else { return };
+            let Some(idx) = page.items.iter().position(|i| i.id == "con_cmd") else { return };
+            page.selected = idx;
+            if let MenuItemKind::TextInput(f) = &mut page.items[idx].kind
+                && !f.editing
+            {
+                f.begin_edit();
+            }
+        });
+    }
+
+    /// Keys on the console's command line while typing: Up/Down walk the history, Left/Right on
+    /// an empty line switch tabs, Esc closes the console. `true` when `ev` was used.
+    pub(super) fn console_key(&mut self, ev: &InputEvent) -> bool {
+        if !matches!(ev, InputEvent::Up | InputEvent::Down | InputEvent::Left | InputEvent::Right | InputEvent::Back)
+            || !self.ui.menu.is_open()
+            || self.ui.menu.current_page_id() != "console"
+            || !self.ui.is_typing_text()
+            || self.ui.menu.page("console").and_then(|p| p.selected_item()).map(|i| i.id.as_str()) != Some("con_cmd")
+        {
             return false;
         }
-        let moved = self.ui.with_menu_mut(|m| {
-            let Some(page) = m.page_mut("chat") else { return false };
-            let Some(tab_row) = page.items.iter().position(|i| i.id == "con_tab") else { return false };
-            match page.selected_item_mut().map(|i| &mut i.kind) {
-                Some(MenuItemKind::TextInput(f)) => {
-                    let _ = f.commit_edit();
+        let typed = self.read_text_field("console", "con_cmd").unwrap_or_default();
+        match ev {
+            InputEvent::Up | InputEvent::Down => {
+                let len = self.console.history.len();
+                if len == 0 {
+                    return true;
                 }
-                _ => return false,
+                let next = match (ev, self.console.hist_pos) {
+                    (InputEvent::Up, None) => {
+                        self.console.draft = typed;
+                        Some(len - 1)
+                    }
+                    (InputEvent::Up, Some(i)) => Some(i.saturating_sub(1)),
+                    (_, Some(i)) if i + 1 < len => Some(i + 1),
+                    _ => None,
+                };
+                let text = next.map_or_else(|| self.console.draft.clone(), |i| self.console.history[i].clone());
+                self.console.hist_pos = next;
+                self.set_text_field("console", "con_cmd", &text);
+                true
             }
-            page.selected = tab_row;
-            page.sync_scroll();
-            true
-        });
-        if moved {
-            // Using the tabs: the menu stays open until Esc.
-            self.quick_chat = false;
+            InputEvent::Left | InputEvent::Right if typed.is_empty() => {
+                let tabs = self.console_tabs();
+                let n = tabs.len().max(1);
+                let at = tabs.iter().position(|t| *t == self.console_tab()).unwrap_or(0);
+                let to = if matches!(ev, InputEvent::Left) { (at + n - 1) % n } else { (at + 1) % n };
+                self.console.tab = tabs.get(to).copied();
+                self.sync_console();
+                true
+            }
+            InputEvent::Back => {
+                self.ui.with_menu_mut(|m| {
+                    if let Some(MenuItemKind::TextInput(f)) = m.page_mut("console").and_then(|p| p.selected_item_mut()).map(|i| &mut i.kind) {
+                        f.cancel_edit();
+                    }
+                    m.close_menu();
+                    m.page_stack = vec!["root".to_owned()];
+                });
+                true
+            }
+            _ => false,
         }
-        moved
     }
 
     /// Rebuilds the Chat page for the current tab, and the player detail page.
@@ -100,13 +254,11 @@ impl MpMenuController {
         let (r, p) = staff::role();
         let names: Vec<String> = tabs.iter().map(|t| t.name().to_owned()).collect();
         let at = tabs.iter().position(|t| *t == tab).unwrap_or(0);
-        let mut items = vec![MenuItem::choice("con_tab", "Tab", names, at).with_detail("Left / Right")];
+        let mut items = vec![MenuItem::choice("con_tab", "Tab", names.clone(), at).with_detail("Left / Right")];
         let others: Vec<&RosterPlayer> = self.session.roster.iter().filter(|q| q.id != self.session.local_player_id).collect();
         match tab {
             Tab::Console => {
-                items.push(MenuItem::text_input("chat_input", "Message", TextInputField::new("Type a message or /command, Enter to send", crate::chat::MAX_CHAT_INPUT_CHARS)));
-                items.push(MenuItem::choice("chat_quick", "Quick message", QUICK_MESSAGES.iter().map(|m| (*m).to_owned()).collect(), 0));
-                items.push(MenuItem::action("chat_quick_send", "Send quick message"));
+                items.push(input("con_cmd", "Command", "A /command, Enter runs it (the answer shows below)"));
             }
             Tab::Players => {
                 items.push(input("con_search", "Search", "Part of a name, Enter").with_detail(if self.console.search.is_empty() { String::new() } else { format!("Showing: {}", self.console.search) }));
@@ -182,8 +334,12 @@ impl MpMenuController {
             }
         }
         let detail = self.detail_items(p);
+        let term = (tab == Tab::Console).then(|| self.terminal_view(names, at));
         self.ui.with_menu_mut(|m| {
-            replace_keeping_inputs(m, "chat", items);
+            replace_keeping_inputs(m, "console", items);
+            if let Some(page) = m.page_mut("console") {
+                page.terminal = term;
+            }
             if let Some((title, items)) = detail {
                 if let Some(page) = m.page_mut(DETAIL) {
                     page.title = title;
@@ -256,6 +412,9 @@ impl MpMenuController {
                 "con_tab" => {
                     self.console.tab = self.console_tabs().get(*index).copied();
                     self.sync_console();
+                    if self.console_tab() == Tab::Console {
+                        self.console_edit_line();
+                    }
                 }
                 "con_rep_who" => self.console.report_who = *index,
                 "con_mute_len" => self.console.mute_len = *index,
@@ -270,9 +429,49 @@ impl MpMenuController {
             UiAction::TextSubmitted { id, value } => {
                 let v = value.trim().to_owned();
                 match id.as_str() {
+                    "con_cmd" => {
+                        self.set_text_field("console", "con_cmd", "");
+                        self.console.hist_pos = None;
+                        self.console.draft.clear();
+                        self.console_scroll(-(self.console.scroll as i32));
+                        if v.is_empty() {
+                            self.console_edit_line();
+                            return true;
+                        }
+                        // The console runs commands: a missing slash is added.
+                        let cmd = if v.starts_with('/') { v } else { format!("/{v}") };
+                        if self.console.history.last() != Some(&cmd) {
+                            self.console.history.push(cmd.clone());
+                            if self.console.history.len() > HISTORY_MAX {
+                                self.console.history.remove(0);
+                            }
+                        }
+                        crate::chat::push_echo(&cmd);
+                        let now = std::time::Instant::now();
+                        if cmd.eq_ignore_ascii_case("/help") || cmd == "/?" {
+                            for l in [
+                                "Keys: Enter runs, Up/Down history, Left/Right on an empty line switch tabs, PgUp/PgDn scroll, Tab completes, Esc closes.",
+                                "Here: /connect <address>, /disconnect, /reconnect, /sendlogs [what happened], /moneyscan <story money>.",
+                            ] {
+                                crate::chat::push_line("Console", l, now);
+                            }
+                            if crate::chat::server_commands() {
+                                send(fx, cmd); // the server lists what you may use
+                            }
+                        } else {
+                            match crate::chat::local_command(&cmd) {
+                                Some(Ok(c)) => self.run_local_command(c, fx),
+                                Some(Err(usage)) => crate::chat::push_line("Console", &usage, now),
+                                None => send(fx, cmd),
+                            }
+                        }
+                        if self.ui.menu.is_open() && self.ui.menu.current_page_id() == "console" {
+                            self.console_edit_line();
+                        }
+                    }
                     "con_search" => {
                         self.console.search = v;
-                        self.set_text_field("chat", "con_search", "");
+                        self.set_text_field("console", "con_search", "");
                         self.sync_console();
                     }
                     "con_rep_text" if !v.is_empty() => {
@@ -280,31 +479,31 @@ impl MpMenuController {
                         if let Some(who) = others.get(self.console.report_who.min(others.len().saturating_sub(1))) {
                             send(fx, format!("/report #{who} {v}"));
                         }
-                        self.set_text_field("chat", "con_rep_text", "");
+                        self.set_text_field("console", "con_rep_text", "");
                     }
                     "con_announce" if !v.is_empty() => {
                         send(fx, format!("/announce {v}"));
-                        self.set_text_field("chat", "con_announce", "");
+                        self.set_text_field("console", "con_announce", "");
                     }
                     "con_unban" if !v.is_empty() => {
                         send(fx, format!("/unban {v}"));
-                        self.set_text_field("chat", "con_unban", "");
+                        self.set_text_field("console", "con_unban", "");
                     }
                     "con_staff_cmd" if !v.is_empty() => {
                         send(fx, format!("/staff {v}"));
-                        self.set_text_field("chat", "con_staff_cmd", "");
+                        self.set_text_field("console", "con_staff_cmd", "");
                     }
                     "con_rules_add" if !v.is_empty() => {
                         send(fx, format!("/rules add {v}"));
-                        self.set_text_field("chat", "con_rules_add", "");
+                        self.set_text_field("console", "con_rules_add", "");
                     }
                     "con_rules_remove" if !v.is_empty() => {
                         send(fx, format!("/rules remove {v}"));
-                        self.set_text_field("chat", "con_rules_remove", "");
+                        self.set_text_field("console", "con_rules_remove", "");
                     }
                     "con_duelrules" if !v.is_empty() => {
                         send(fx, format!("/duelrules {v}"));
-                        self.set_text_field("chat", "con_duelrules", "");
+                        self.set_text_field("console", "con_duelrules", "");
                     }
                     "con_ban_reason" => {
                         let (_, p) = staff::role();
@@ -372,6 +571,12 @@ impl MpMenuController {
                 }
             }
             L::Disconnect => fx.session_action = Some(MenuSessionAction::Leave),
+            L::MoneyScan(amount) => crate::money_probe::run(amount, |line| {
+                if let Some(l) = crate::diag::log() {
+                    l.important(line.clone());
+                }
+                crate::chat::push_line("Console", line.trim_start_matches("[moneyscan] "), std::time::Instant::now());
+            }),
             L::Reconnect => {
                 if self.session.is_hosting {
                     note("You are hosting this server: there is nothing to reconnect to");

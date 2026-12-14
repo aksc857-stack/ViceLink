@@ -1129,8 +1129,8 @@ impl SyncModule for PlayerSyncModule {
                         }
                         return;
                     }
-                    EventPayload::Health { hp, max } => {
-                        crate::sync::combat::set_remote_health(ev.sender_id, hp, max);
+                    EventPayload::Health { hp, max, armor } => {
+                        crate::sync::combat::set_remote_health(ev.sender_id, hp, max, armor);
                         return;
                     }
                     EventPayload::WeaponMods { weapon, ref keys } => {
@@ -1374,6 +1374,7 @@ impl SyncModule for PlayerSyncModule {
                 {
                     local.weapon_hash = 0;
                 }
+                crate::economy::note_held_weapon(local.weapon_hash, ctx.now);
                 let attack = crate::input::attack_input_down();
                 mark_local_shooting(&mut local, attack);
                 self.combat.local_attack = attack;
@@ -3685,9 +3686,9 @@ fn tick_local_combat(
         || local.state_id == PedDiscreteState::Dead
         || (local.max_health > 0.0 && local.health <= 0.0);
     if pvp
-        && let Some((hp, max)) = combat.health_to_send(local.health, local.max_health, ctx.now)
+        && let Some((hp, max, armor)) = combat.health_to_send(local.health, local.max_health, local.armour, ctx.now)
     {
-        let _ = ctx.outbound.send_reliable_event(EventPayload::Health { hp, max });
+        let _ = ctx.outbound.send_reliable_event(EventPayload::Health { hp, max, armor });
     }
     let damage = combat.take_pending_damage();
     if pvp && damage > 0.0 && !dead && local.entity != 0 && local.health.is_finite() {
@@ -4171,6 +4172,16 @@ impl DropScan {
     }
 }
 
+/// Fills the ammo of a weapon just given (the inventory add gives none): "full", "none" for a
+/// weapon without ammo (melee, tools) or "failed".
+fn give_ammo(gt: &GameThread, ped_ctx: &PedContext<'_>, ped: u64, w: u32) -> String {
+    let Some(h) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped) else { return "failed (no handle)".into() };
+    match vicelink_game::weapon_mods::fill_ammo(gt, ped_ctx.base, h, w) {
+        Some(n) => n.to_string(),
+        None => "none".into(),
+    }
+}
+
 /// How soon the carried list is read after a weapon left our hand.
 const HELD_CHANGE_POLL: Duration = Duration::from_millis(500);
 
@@ -4194,8 +4205,22 @@ fn tick_free_weapons(
     }
     match req {
         R::Give(w) => {
-            let r = vicelink_game::ped::give_ped_weapon(gt, ped_ctx, local.entity, local.entity_id, w);
-            log_line(log, format!("[free_tools] gave {}: {r:?}", crate::weapons::display_name(w)));
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static NO_ROOM: AtomicU32 = AtomicU32::new(0);
+            let r = vicelink_game::ped::give_ped_weapon(gt, ped_ctx, local.entity, local.entity_id, w, false);
+            if matches!(r, vicelink_game::ped::ArmResult::Failed) {
+                NO_ROOM.fetch_add(1, Ordering::Relaxed);
+                log_line(log, format!("[free_tools] no room for {}: the game's carry limit", crate::weapons::display_name(w)));
+            } else {
+                let ammo = give_ammo(gt, ped_ctx, local.entity, w);
+                log_line(log, format!("[free_tools] gave {}: {r:?}, ammo {ammo}", crate::weapons::display_name(w)));
+            }
+            if ft::weapons_idle() {
+                let n = NO_ROOM.swap(0, Ordering::Relaxed);
+                if n > 0 {
+                    push(ToastKind::Info, format!("No room for {n} weapons: the game's carry limit"), ctx.now);
+                }
+            }
             true
         }
         R::Class(i) => {
@@ -4206,8 +4231,13 @@ fn tick_free_weapons(
             false
         }
         R::All => {
-            let list: Vec<u32> = crate::weapons::MENU_CLASSES.iter().flat_map(|&(c, _)| crate::weapons::of_class(c)).collect();
-            push(ToastKind::Info, format!("Every weapon: {}", list.len()), ctx.now);
+            // Weapons only: sports items and tools (camera, rod, detector...) fill the wheel and swap what is in hand.
+            let list: Vec<u32> = crate::weapons::MENU_CLASSES
+                .iter()
+                .filter(|&&(c, _)| !matches!(c, crate::weapons::WeaponClass::Sports | crate::weapons::WeaponClass::Tool))
+                .flat_map(|&(c, _)| crate::weapons::of_class(c))
+                .collect();
+            push(ToastKind::Info, format!("Every weapon (no tools): {}", list.len()), ctx.now);
             ft::queue_weapons_first(list);
             false
         }
@@ -4250,9 +4280,10 @@ fn tick_local_economy(
     let Some(h) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, local.entity) else { return false };
     let send = |cmd: String| send_economy(log, ctx, cmd);
     if let Some((w, keys)) = crate::economy::next_grant(now) {
-        let r = vicelink_game::ped::give_ped_weapon(gt, ped_ctx, local.entity, local.entity_id, w);
+        let r = vicelink_game::ped::give_ped_weapon(gt, ped_ctx, local.entity, local.entity_id, w, false);
+        let ammo = give_ammo(gt, ped_ctx, local.entity, w);
         // Attachments are not put on: the only way to reach the weapon object drops it (0.16.0).
-        log_line(log, format!("[economy] server gave {} ({} saved attachments, not put on): {r:?}", crate::weapons::display_name(w), keys.len()));
+        log_line(log, format!("[economy] server gave {} ({} saved attachments, not put on): {r:?}, ammo {ammo}", crate::weapons::display_name(w), keys.len()));
     }
     if let Some(w) = crate::economy::next_take(now) {
         let all: Vec<u32> = if w == 0 { before.to_vec() } else { vec![w] };
@@ -4319,7 +4350,10 @@ impl LocalLoadout {
         self.due = None;
         let h = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped)?;
         let has = ped_ctx.rvas.get("native.has_ped_got_weapon").unwrap_or(rva::HAS_PED_GOT_WEAPON);
+        // Tools and toys (binoculars, camera, balls, fishing rod) stay with the game: only real
+        // weapons count toward the 16 the server keeps (0.20.0 test: tools took the places).
         let mut now_carried: Vec<u32> = crate::weapons::carriable_hashes()
+            .filter(|&w| !matches!(crate::weapons::class_of(w), Some(crate::weapons::WeaponClass::Tool | crate::weapons::WeaponClass::Sports)))
             .filter(|&w| {
                 natives::call(gt, ped_ctx.base, has, &[Arg::Handle(h), Arg::U32(w), Arg::I32(0), Arg::Bool(false)])
                     .is_some_and(natives::ret_bool)
@@ -4330,6 +4364,8 @@ impl LocalLoadout {
             crate::economy::note(format!("carrying {} weapons, only the first {} are sent", now_carried.len(), vicelink_mp_proto::MAX_LOADOUT_WEAPONS));
         }
         self.over = now_carried.len();
+        // Past the limit the guns are kept first, then throwables and melee.
+        now_carried.sort_by_key(|&w| crate::weapons::class_of(w).map_or(u8::MAX, |c| c as u8));
         now_carried.truncate(vicelink_mp_proto::MAX_LOADOUT_WEAPONS);
         if now_carried == self.sent && self.sent_at.is_some() {
             return None;
@@ -4367,7 +4403,7 @@ impl RemoteLoadout {
             return;
         };
         self.given.push(w);
-        let r = vicelink_game::ped::give_ped_weapon(gt, ped_ctx, ped, ent_id, w);
+        let r = vicelink_game::ped::give_ped_weapon(gt, ped_ctx, ped, ent_id, w, true);
         if r == vicelink_game::ped::ArmResult::Failed || self.given.len() == self.weapons.len() {
             log_line(log, format!("[weapons] copy of '{name}' (#{player_id}) carries {}/{} weapons{}", self.given.len(), self.weapons.len(), if r == vicelink_game::ped::ArmResult::Failed { format!(" (could not give {})", crate::weapons::display_name(w)) } else { String::new() }));
         }
@@ -4435,7 +4471,7 @@ fn tick_copy_weapon(
     let (ok, how) = if want == 0 {
         (set_in_hand(fists), "unarmed (native)")
     } else {
-        match give_ped_weapon(gt, ped_ctx, ped, ent_id, want) {
+        match give_ped_weapon(gt, ped_ctx, ped, ent_id, want, true) {
             ArmResult::Failed => (false, "failed"),
             r => {
                 let native = set_in_hand(want);

@@ -13,7 +13,7 @@ pub(super) fn tools_pages() -> Vec<MenuPage> {
             vec![
                 MenuItem::action("tools_waypoint", "Teleport to Waypoint").with_detail("Through the sky, lands on the ground"),
                 MenuItem::submenu("weapons", "Weapon List", "weapons").with_detail("Pick any weapon"),
-                MenuItem::action("tools_weap_all", "Give Every Weapon"),
+                MenuItem::action("tools_weap_all", "Give Every Weapon").with_detail("Weapons only: no sports items or tools"),
                 MenuItem::action("tools_loadout_save", "Save My Loadout").with_detail("The weapons you carry now, kept with your account"),
                 MenuItem::action("tools_loadout_load", "Load Saved Loadout"),
                 MenuItem::action("tools_weap_remove", "Remove All Weapons"),

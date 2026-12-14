@@ -12,6 +12,8 @@ use vicelink_mp_ui::{MAX_OFFSET_PCT, MIN_OFFSET_PCT, MenuAnchor, MenuPlacement};
 pub const DEFAULT_MENU_KEY_VK: u32 = 0x7A;
 /// Default chat key: `]` (`VK_OEM_6`; T opens the phone).
 pub const DEFAULT_CHAT_KEY_VK: u32 = 0xDD;
+/// Console key (0.20.0): the key left of 1 (` on US keyboards, ذ on Arabic ones). F1 opens it too.
+pub const DEFAULT_CONSOLE_KEY_VK: u32 = 0xC0;
 /// Hold to show the scoreboard (0.5.0): the key left of 1 (` on US keyboards, VK_OEM_3).
 pub const DEFAULT_SCOREBOARD_KEY_VK: u32 = 0xC0;
 /// Push-to-talk (0.5.0): `N`.
@@ -186,6 +188,8 @@ pub struct MpConfig {
     pub light_world: bool,
     /// Key that opens the chat box while in a session (default `]`).
     pub chat_key: u32,
+    /// Key that drops the console while in a session (default the key left of 1; F1 always).
+    pub console_key: u32,
     /// Held: the scoreboard shows (0 = off).
     pub scoreboard_key: u32,
     /// Proximity voice on (0.5.0).
@@ -213,6 +217,10 @@ pub struct MpConfig {
     pub ui_offset_x: i8,
     /// Vertical offset from anchor in percent of screen height (`-40..=40`, default `-25`).
     pub ui_offset_y: i8,
+    /// Where the Server Browser sits (default `Center`, 0.20.0).
+    pub browser_anchor: MenuAnchor,
+    /// Server Browser size, percent of full (default 90, 0.20.0).
+    pub browser_size: u8,
     /// List hosted session in public server browser.
     pub public: bool,
     /// Route hosted session through Cloudflare Tunnel to hide host IP (default `true`).
@@ -289,6 +297,7 @@ impl Default for MpConfig {
             empty_world: true,
             light_world: true,
             chat_key: DEFAULT_CHAT_KEY_VK,
+            console_key: DEFAULT_CONSOLE_KEY_VK,
             scoreboard_key: DEFAULT_SCOREBOARD_KEY_VK,
             voice: true,
             voice_key: DEFAULT_VOICE_KEY_VK,
@@ -303,6 +312,8 @@ impl Default for MpConfig {
             ui_anchor: MenuAnchor::Left,
             ui_offset_x: 0,
             ui_offset_y: -25,
+            browser_anchor: MenuAnchor::Center,
+            browser_size: 90,
             public: false,
             use_tunnel: true,
             server_port: DEFAULT_PORT,
@@ -407,6 +418,11 @@ impl MpConfig {
                         cfg.chat_key = vk;
                     }
                 }
+                "console_key" => {
+                    if let Some(vk) = parse_vk(val) {
+                        cfg.console_key = vk;
+                    }
+                }
                 "scoreboard_key" => {
                     if let Some(vk) = parse_vk(val) {
                         cfg.scoreboard_key = vk;
@@ -465,6 +481,16 @@ impl MpConfig {
                 "ui_anchor" | "menu_anchor" | "menu_position" => {
                     if let Some(anchor) = MenuAnchor::parse(val) {
                         cfg.ui_anchor = anchor;
+                    }
+                }
+                "browser_anchor" => {
+                    if let Some(anchor) = MenuAnchor::parse(val) {
+                        cfg.browser_anchor = anchor;
+                    }
+                }
+                "browser_size" => {
+                    if let Ok(n) = val.trim().parse::<u8>() {
+                        cfg.browser_size = n.clamp(60, 100);
                     }
                 }
                 "ui_offset_x" | "menu_offset_x" => {
@@ -656,6 +682,7 @@ impl MpConfig {
             self.chat_key,
             vk_display_name(self.chat_key)
         ));
+        out.push_str(&format!("console_key = 0x{:02X} ; {} (F1 opens the console too)\r\n", self.console_key, vk_display_name(self.console_key)));
         out.push_str(&format!(
             "scoreboard_key = 0x{:02X} ; {} (hold)\r\n",
             self.scoreboard_key,
@@ -686,6 +713,8 @@ impl MpConfig {
             "ui_offset_y = {} ; -40..40 percent of screen height\r\n",
             self.ui_offset_y.clamp(MIN_OFFSET_PCT, MAX_OFFSET_PCT)
         ));
+        out.push_str(&format!("browser_anchor = {} ; where the Server Browser sits (same names as ui_anchor)\r\n", self.browser_anchor.as_ini_str()));
+        out.push_str(&format!("browser_size = {} ; Server Browser size, 60..100 percent\r\n", self.browser_size.clamp(60, 100)));
         out.push_str(&format!("last_server = {}\r\n", self.last_server));
         out.push_str(&format!("join_password = {}\r\n", self.join_password));
         out.push_str(&format!("friend_key = {:016x} ; your friend code: {} (keep this line to keep your code)\r\n", self.friend_key, crate::friends::code_of(&self.player_name, self.friend_key)));
@@ -1047,6 +1076,7 @@ mod tests {
             empty_world: false,
             light_world: false,
             chat_key: 0x59,
+            console_key: 0x71,
             scoreboard_key: 0x09,
             voice: false,
             voice_key: 0x56,
@@ -1060,6 +1090,8 @@ mod tests {
             ui_anchor: MenuAnchor::TopRight,
             ui_offset_x: -10,
             ui_offset_y: 15,
+            browser_anchor: MenuAnchor::TopCenter,
+            browser_size: 70,
             public: true,
             use_tunnel: true,
             server_port: 27477,

@@ -542,7 +542,14 @@ impl SessionDriver {
                         Sev::Nearby { from, text } => {
                             crate::chat::push_line(&format!("{} (nearby)", name(from)), &text, now);
                         }
-                        Sev::Info { text } => crate::chat::push_line("Server", &text, now),
+                        Sev::Info { text } => {
+                            // `/announce` lines (`[Server] ...`) are also a large card with a chime.
+                            if let Some(a) = text.strip_prefix("[Server] ") {
+                                crate::toasts::announce(a, now);
+                                let _ = crate::sound::chime();
+                            }
+                            crate::chat::push_line("Server", &text, now);
+                        }
                         Sev::CoopStory { player, mission, cutscene, hash } => {
                             let who = name(player);
                             if let Some(l) = self.logger.as_ref() {

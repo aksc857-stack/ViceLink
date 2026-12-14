@@ -945,6 +945,7 @@ impl LiveNpcBackend {
         center: [f32; 3],
         seat: Option<(u64, u32, u8)>,
     ) -> Option<SeenPed> {
+        let _s = vicelink_diag::quiet_n("npc.read", entity);
         let ctx = Self::ctx(&self.pools, g);
         let local = read_ped_state(gt, &ctx, entity, seat.map_or(0, |s| s.0))?;
         let model = read_ped_model_hash64(&ctx, entity);
@@ -1015,6 +1016,7 @@ impl NpcBackend for LiveNpcBackend {
     }
 
     fn scan(&mut self, g: &GameCtx<'_>, radius_m: f32, exclude: &[u64]) -> Vec<SeenPed> {
+        let _s = vicelink_diag::quiet("npc.owner_scan");
         let Some(gt) = g.gt else { return Vec::new() };
         let Some(slab) = self.pools.peds.as_ref().map(|p| p.slab) else { return Vec::new() };
         let Some((local, center)) = local_player_ped_pos(g.base, g.rvas, Some(&slab)) else { return Vec::new() };
@@ -1077,6 +1079,7 @@ impl NpcBackend for LiveNpcBackend {
     }
 
     fn read_looks(&mut self, g: &GameCtx<'_>, entity: u64) -> Option<PedLooksState> {
+        let _s = vicelink_diag::step_n("npc.read_looks", entity);
         let gt = g.gt?;
         let ctx = Self::ctx(&self.pools, g);
         let looks = read_ped_looks(gt, &ctx, entity)?;
@@ -1084,6 +1087,7 @@ impl NpcBackend for LiveNpcBackend {
     }
 
     fn apply_hit(&mut self, g: &GameCtx<'_>, entity: u64, damage: u16, weapon: u32, attacker: u16) -> String {
+        let _s = vicelink_diag::step_n("npc.apply_hit", entity);
         let Some(gt) = g.gt else { return "no game thread".into() };
         let Some(h) = Self::handle(gt, g, entity) else { return "no handle".into() };
         // The follower's copy is the one that hurt it, so the game's kill credit and reactions point there.
@@ -1138,6 +1142,7 @@ impl NpcBackend for LiveNpcBackend {
     }
 
     fn drive(&mut self, g: &GameCtx<'_>, entity: u64, state: &NpcState, dt: f32) -> bool {
+        let _s = vicelink_diag::quiet_n("npc.drive", entity);
         let Some(gt) = g.gt else { return false };
         let ped_slab = self.pools.peds.as_ref().map(|p| p.slab);
         let veh_slab = self.pools.vehicles.as_ref().map(|v| v.slab);
@@ -1255,6 +1260,7 @@ impl NpcBackend for LiveNpcBackend {
     }
 
     fn hold_own_peds(&mut self, g: &GameCtx<'_>, on: bool, exclude: &[u64], budget: &mut FrameBudget) -> u32 {
+        let _s = vicelink_diag::quiet("npc.hold_own");
         let Some(gt) = g.gt else { return 0 };
         let full_empty = crate::config::live_empty_world() && !crate::config::live_light_world();
         if !on {

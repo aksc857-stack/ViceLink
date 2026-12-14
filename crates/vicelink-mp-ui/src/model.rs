@@ -34,6 +34,43 @@ pub struct Hud {
     pub status: Option<StatusPill>,
     /// Server-update countdown banner at the top centre (0.15.0); see [`ServerNotice::view`].
     pub notice: Option<NoticeView>,
+    /// Online money, top right (0.20.0): the server's balance, not the story wallet.
+    pub money: Option<MoneyView>,
+    /// A staff announcement (`/announce`), a large card at the top centre (0.20.0).
+    pub announcement: Option<Announcement>,
+}
+
+/// An announcement as it looks now (`slide` 255 = still above its place).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Announcement {
+    pub text: String,
+    pub alpha: u8,
+    pub slide: u8,
+}
+
+/// Cash and bank from the server, and the last change while it fades (`alpha` 0..=255).
+/// Shown only for a while after the money or the weapon in hand changes (`alpha`, 0.20.0).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MoneyView {
+    pub cash: i64,
+    pub bank: i64,
+    /// The whole money display's opacity (fading out at the end).
+    pub alpha: u8,
+    /// `(cash change, bank change, alpha)` of the last balance change.
+    pub change: Option<(i64, i64, u8)>,
+}
+
+/// `$1,234,567` / `-$20`.
+pub fn money_text(v: i64) -> String {
+    let digits = v.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + 4);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    format!("{}${out}", if v < 0 { "-" } else { "" })
 }
 
 /// Connection state shown by the status pill's dot.
@@ -334,6 +371,18 @@ impl Hud {
             ping_ms: None,
             ..Self::default()
         }
+    }
+
+    /// Same HUD with a staff announcement (0.20.0).
+    pub fn with_announcement(mut self, a: Option<Announcement>) -> Self {
+        self.announcement = a;
+        self
+    }
+
+    /// Same HUD with the online money (0.20.0).
+    pub fn with_money(mut self, money: Option<MoneyView>) -> Self {
+        self.money = money;
+        self
     }
 
     /// Same HUD drawn with the status pill (0.14.0).
@@ -1166,6 +1215,8 @@ pub struct MenuPage {
     pub max_visible_rows: usize,
     /// Optional wider panel hint (e.g., Server Browser needs room for name + players + ping).
     pub wide: bool,
+    /// Drops from the top of the screen, whatever the menu position (the console, 0.20.0).
+    pub drop_down: bool,
     /// Draw the items as a grid of icon cards (the home page).
     pub tiles: bool,
     /// Tile page whose first row ([`TILE_COLS`] items) is big cards; the rest stay small (0.20.0).
@@ -1175,6 +1226,23 @@ pub struct MenuPage {
     pub split: bool,
     /// What Enter does on this page right now, for the key bar (`None`: from the selected item).
     pub enter_hint: Option<String>,
+    /// Drawn as a terminal across the top of the screen (the console's command line, 0.20.0).
+    pub terminal: Option<TerminalView>,
+}
+
+/// The console as a terminal: a full-width band across the top with the log and a `>` line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TerminalView {
+    pub title: String,
+    /// Key hints, right of the title.
+    pub hints: String,
+    /// Oldest first.
+    pub lines: Vec<String>,
+    /// Lines scrolled up from the newest (0 = at the bottom).
+    pub scroll: usize,
+    /// The console's tabs and which one is shown (Left / Right on an empty line switches).
+    pub tabs: Vec<String>,
+    pub tab: usize,
 }
 
 impl MenuPage {
@@ -1187,10 +1255,12 @@ impl MenuPage {
             scroll_offset: 0,
             max_visible_rows: 10,
             wide: false,
+            drop_down: false,
             tiles: false,
             hero: false,
             split: false,
             enter_hint: None,
+            terminal: None,
         };
         page.select_first_selectable();
         page
@@ -1223,6 +1293,11 @@ impl MenuPage {
 
     pub fn with_wide(mut self, wide: bool) -> Self {
         self.wide = wide;
+        self
+    }
+
+    pub fn with_drop_down(mut self, on: bool) -> Self {
+        self.drop_down = on;
         self
     }
 
@@ -1353,6 +1428,12 @@ pub struct Menu {
     pub confirm_dialog: Option<ConfirmDialog>,
     /// "What's new" in the two-pane browser while no server is selected.
     pub news: NewsFeed,
+    /// News items scrolled past (mouse wheel over the news, 0.20.0).
+    pub news_scroll: usize,
+    /// Where the Server Browser sits; centered unless the player moves it (0.20.0).
+    pub browser_anchor: MenuAnchor,
+    /// Server Browser width, percent of its full size (0.20.0).
+    pub browser_size_pct: u8,
 }
 
 impl Default for Menu {
@@ -1375,6 +1456,9 @@ impl Menu {
             page_stack: vec![root],
             confirm_dialog: None,
             news: NewsFeed::default(),
+            news_scroll: 0,
+            browser_anchor: MenuAnchor::Center,
+            browser_size_pct: 90,
         }
     }
 
@@ -1608,6 +1692,8 @@ pub struct UiState {
     pub hud: Hud,
     pub hud_visible: bool,
     pub menu: Menu,
+    /// The mouse pointer while the menu is open, in viewport pixels (0.20.0).
+    pub pointer: Option<[i32; 2]>,
     generation: u64,
 }
 
@@ -1623,6 +1709,7 @@ impl UiState {
             hud: Hud::default(),
             hud_visible: true,
             menu: Menu::mp_default(false),
+            pointer: None,
             generation: 1,
         }
     }
@@ -1675,6 +1762,17 @@ impl UiState {
     /// Clears HUD text (e.g. on disconnect).
     pub fn clear_hud(&mut self) -> bool {
         self.set_hud(Hud::default())
+    }
+
+    /// Moves or hides the menu pointer, bumping generation on change.
+    pub fn set_pointer(&mut self, at: Option<[i32; 2]>) -> bool {
+        if self.pointer != at {
+            self.pointer = at;
+            self.mark_dirty();
+            true
+        } else {
+            false
+        }
     }
 
     /// Updates menu on-screen placement, bumping generation on change.
@@ -1809,5 +1907,17 @@ mod notice_tests {
         assert_eq!(format_countdown(9), "0:09");
         assert_eq!(format_countdown(125), "2:05");
         assert_eq!(format_countdown(3725), "1:02:05");
+    }
+}
+
+#[cfg(test)]
+mod money_tests {
+    #[test]
+    fn money_has_thousands_commas_and_a_sign() {
+        assert_eq!(super::money_text(0), "$0");
+        assert_eq!(super::money_text(999), "$999");
+        assert_eq!(super::money_text(1234567), "$1,234,567");
+        assert_eq!(super::money_text(-20), "-$20");
+        assert_eq!(super::money_text(i64::MIN), "-$9,223,372,036,854,775,808");
     }
 }

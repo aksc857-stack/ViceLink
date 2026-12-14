@@ -45,6 +45,44 @@ pub struct LayoutOutput {
     pub hud_bottom_right: Option<Rect>,
     pub menu_panel: Option<Rect>,
     pub confirm_panel: Option<Rect>,
+    /// Where each clickable thing was drawn (mouse, 0.20.0).
+    pub hits: Vec<Hit>,
+}
+
+/// What a mouse click on a [`Hit`] means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HitTarget {
+    /// A menu item, by index in the current page.
+    Item(usize),
+    /// The news card (the wheel scrolls it).
+    News,
+    /// A confirm dialog button: `true` = Yes.
+    Confirm(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub rect: Rect,
+    pub target: HitTarget,
+}
+
+impl Rect {
+    #[inline]
+    pub fn contains(self, p: [f32; 2]) -> bool {
+        p[0] >= self.x && p[0] < self.right() && p[1] >= self.y && p[1] < self.bottom()
+    }
+}
+
+static LAST_HITS: std::sync::Mutex<(Vec<Hit>, (u32, u32))> = std::sync::Mutex::new((Vec::new(), (0, 0)));
+
+/// The clickable places of the last drawn menu and the viewport they were drawn for.
+pub fn last_hits() -> (Vec<Hit>, (u32, u32)) {
+    LAST_HITS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The topmost [`Hit`] under `p` (later draws are on top).
+pub fn hit_at(hits: &[Hit], p: [f32; 2]) -> Option<HitTarget> {
+    hits.iter().rev().find(|h| h.rect.contains(p)).map(|h| h.target)
 }
 
 // Plain status text (no status pill), the corner version badge and chat.
@@ -147,6 +185,7 @@ pub fn build_layout(
         hud_bottom_right: None,
         menu_panel: None,
         confirm_panel: None,
+        hits: Vec::new(),
     };
 
     if viewport_w == 0 || viewport_h == 0 || !state.is_visible() {
@@ -242,8 +281,33 @@ pub fn build_layout(
         }
     }
 
+    // 4. The mouse pointer, on top of everything (0.20.0).
+    if state.menu.open
+        && let Some([px, py]) = state.pointer
+    {
+        draw_pointer(&mut builder, px as f32, py as f32, scale);
+    }
+
+    out.hits = std::mem::take(&mut builder.hits);
+    *LAST_HITS.lock().unwrap_or_else(|e| e.into_inner()) = (out.hits.clone(), (viewport_w, viewport_h));
     out.quads = builder.finish();
     out
+}
+
+/// An arrow pointer: a dark outline under a white body, built from thin rows.
+fn draw_pointer(b: &mut QuadBuilder<'_>, x: f32, y: f32, scale: f32) {
+    let s = scale.max(0.75);
+    let rows = 16;
+    for i in 0..rows {
+        let fi = i as f32;
+        let w = (fi * 0.62 + 1.0).round();
+        b.push_rect(x - s, y + fi * s - s * 0.5, (w + 2.0) * s, s * 1.6, Rgba::new(0, 0, 0, 200));
+    }
+    for i in 0..rows - 1 {
+        let fi = i as f32;
+        let w = (fi * 0.62).round().max(1.0);
+        b.push_rect(x, y + fi * s, w * s, s, Rgba::new(255, 255, 255, 250));
+    }
 }
 
 fn visible_tail_for_input(atlas: &FontAtlas, px: f32, value: &str, max_w: f32) -> String {
@@ -613,10 +677,21 @@ fn layout_menu_page_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPage
     if page.tiles {
         return layout_menu_tiles_revamp(b, menu, page, vw, vh, scale);
     }
+    if let Some(term) = &page.terminal {
+        return layout_terminal(b, page, term, vw, vh, scale);
+    }
 
     let safe_margin = (24.0 * scale).round();
-    let base_w = if page.wide { 560.0 } else { 440.0 };
+    let base_w = if page.drop_down { 960.0 } else if page.wide { 560.0 } else { 440.0 };
     let panel_w = (base_w * scale).round().min((vw - safe_margin * 2.0).max(220.0));
+    // The console drops from the top centre like a game console, wherever the menu sits.
+    let placed;
+    let menu = if page.drop_down {
+        placed = Menu { placement: MenuPlacement::new(MenuAnchor::TopCenter, 0, 0), ..menu.clone() };
+        &placed
+    } else {
+        menu
+    };
 
     let pad_x = (20.0 * scale).round();
     let row_h = (40.0 * scale).round();
@@ -652,6 +727,10 @@ fn layout_menu_page_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPage
     for idx in visible {
         let item = &page.items[idx];
         let is_selected = idx == page.selected && item.is_selectable();
+        let row_full_h = if matches!(item.kind, MenuItemKind::TextInput(_)) { input_row_h } else { row_h };
+        if item.is_selectable() {
+            b.hit(Rect::new(sel_x, cursor_y, sel_w, row_full_h), HitTarget::Item(idx));
+        }
         let cur_h = match &item.kind {
             MenuItemKind::TextInput(field) => {
                 if is_selected {
@@ -720,7 +799,11 @@ fn layout_menu_tiles_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPag
         let w = ((inner - gap * (hero_n as f32 - 1.0)) / hero_n as f32).floor();
         for (i, item) in page.items.iter().take(hero_n).enumerate() {
             let sel = i == page.selected && item.is_selectable();
-            draw_hero_card(b, panel.x + pad_x + i as f32 * (w + gap), top, w, hero_h, item, sel, scale);
+            let hx = panel.x + pad_x + i as f32 * (w + gap);
+            draw_hero_card(b, hx, top, w, hero_h, item, sel, scale);
+            if item.is_selectable() {
+                b.hit(Rect::new(hx, top, w, hero_h), HitTarget::Item(i));
+            }
         }
         top += hero_h + gap;
     }
@@ -733,6 +816,9 @@ fn layout_menu_tiles_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPag
         let x = panel.x + pad_x + c as f32 * (tile_w + gap);
         let y = (top + row as f32 * (tile_h + gap)).round();
         draw_small_tile(b, x, y, tile_w, tile_h, item, j == page.selected && item.is_selectable(), scale);
+        if item.is_selectable() {
+            b.hit(Rect::new(x, y, tile_w, tile_h), HitTarget::Item(j));
+        }
     }
     draw_revamp_footer(b, panel, pad_x, panel.y + panel.h - footer_h, footer_h, menu, page, scale);
     full
@@ -1008,6 +1094,9 @@ fn layout_server_browser_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Men
         let lw = b.atlas.measure_text(px, lbl).width;
         let bw = (lw + (28.0 * scale).round()).round();
         let r = (t::R_CARD * scale).round();
+        if r_item.is_selectable() {
+            b.hit(Rect::new(panel.x + pad_x, by, bw, bh), HitTarget::Item(r_idx));
+        }
         if r_sel {
             b.push_round_rect(panel.x + pad_x, by, bw, bh, r, SEL_FILL);
             b.push_outline(panel.x + pad_x, by, bw, bh, r, scale.max(1.0), t::ACCENT_LINE);
@@ -1067,6 +1156,9 @@ fn layout_server_browser_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Men
         for &item_idx in srv_slice {
             let item = &page.items[item_idx];
             let is_selected = item_idx == page.selected && item.is_selectable();
+            if item.is_selectable() {
+                b.hit(Rect::new(card_x, cy, card_w, row_h), HitTarget::Item(item_idx));
+            }
             if is_selected {
                 draw_selection(b, card_x, cy, card_w, row_h, scale);
                 b.push_outline(card_x, cy, card_w, row_h, r, scale.max(1.0), t::alpha(t::ACCENT, 90));
@@ -1098,7 +1190,7 @@ fn layout_server_browser_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Men
 }
 
 /// Items drawn as toolbar buttons in the two-pane browser, in this order.
-const TOOLBAR_IDS: [&str; 3] = ["browser_refresh", "browser_sort", "browser_filters"];
+const TOOLBAR_IDS: [&str; 4] = ["browser_search", "browser_refresh", "browser_sort", "browser_filters"];
 
 /// A toolbar button: `Refresh`, `Sort  ‹ Best ping ›`, `Filters  none ›`. Returns its width.
 fn draw_tool_button(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, item: &MenuItem, sel: bool, scale: f32) -> f32 {
@@ -1109,6 +1201,14 @@ fn draw_tool_button(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, item: &Menu
     let value = match &item.kind {
         MenuItemKind::Choice { options, selected } => options.get(*selected).map(|o| if sel { format!("\u{2039} {o} \u{203A}") } else { o.clone() }),
         MenuItemKind::Submenu { .. } => Some(format!("{}  \u{203A}", if item.detail.is_empty() { "none" } else { item.detail.as_str() })),
+        // The search box: what was typed (a caret while typing), else the hint.
+        MenuItemKind::TextInput(f) => Some(if f.editing {
+            format!("{}|", f.value)
+        } else if f.value.is_empty() {
+            f.placeholder.clone()
+        } else {
+            f.value.clone()
+        }),
         _ => None,
     };
     let value = value.map(|v| b.atlas.truncate_to_width(px, &v, 260.0 * scale));
@@ -1142,7 +1242,11 @@ fn draw_tool_button(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, item: &Menu
 /// on the left, and on the right everything about the selected server, or the news.
 fn layout_server_browser_split(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPage, vw: f32, vh: f32, scale: f32) -> Rect {
     let safe_margin = (24.0 * scale).round();
-    let panel_w = (1240.0 * scale).round().min((vw - safe_margin * 2.0).max(480.0));
+    // Its own place and size (Settings > Screen), centered by default (0.20.0 test).
+    let size = f32::from(menu.browser_size_pct.clamp(60, 100)) / 100.0;
+    let panel_w = (1240.0 * size * scale).round().min((vw - safe_margin * 2.0).max(480.0));
+    let placed = Menu { placement: MenuPlacement::new(menu.browser_anchor, 0, 0), ..menu.clone() };
+    let menu = &placed;
     let pad_x = (24.0 * scale).round();
     let header_h = (66.0 * scale).round();
     let toolbar_h = (60.0 * scale).round();
@@ -1181,7 +1285,11 @@ fn layout_server_browser_split(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Menu
     let mut bx = x0;
     for id in TOOLBAR_IDS {
         if let Some((idx, item)) = page.items.iter().enumerate().find(|(_, i)| i.id == id) {
-            bx += draw_tool_button(b, bx, by, bh, item, idx == page.selected && item.is_selectable(), scale) + (10.0 * scale).round();
+            let bw = draw_tool_button(b, bx, by, bh, item, idx == page.selected && item.is_selectable(), scale);
+            if item.is_selectable() {
+                b.hit(Rect::new(bx, by, bw, bh), HitTarget::Item(idx));
+            }
+            bx += bw + (10.0 * scale).round();
         }
     }
     if !status_text.is_empty() {
@@ -1193,7 +1301,8 @@ fn layout_server_browser_split(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Menu
     cy += toolbar_h;
 
     // Left: the list.
-    let list_w = (inner_w * 0.46).round();
+    // 60/40: the list is the bigger side (0.20.0 test).
+    let list_w = (inner_w * 0.60).round();
     let gap = (18.0 * scale).round();
     let has_scroll = row_indices.len() > vis_cap;
     let scroll_pad = if has_scroll { (10.0 * scale).round() } else { 0.0 };
@@ -1230,6 +1339,9 @@ fn layout_server_browser_split(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Menu
         for &idx in &row_indices[start..(start + vis_cap).min(row_indices.len())] {
             let item = &page.items[idx];
             let is_sel = idx == page.selected && item.is_selectable();
+            if item.is_selectable() {
+                b.hit(Rect::new(x0, ry, card_w, row_h), HitTarget::Item(idx));
+            }
             if is_sel {
                 draw_selection(b, x0, ry, card_w, row_h, scale);
                 b.push_outline(x0, ry, card_w, row_h, r, scale.max(1.0), t::alpha(t::ACCENT, 90));
@@ -1271,7 +1383,10 @@ fn layout_server_browser_split(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Menu
     b.push_outline(card.x, card.y, card.w, card.h, r, scale.max(1.0), t::HAIRLINE);
     match page.selected_item().map(|i| &i.kind) {
         Some(MenuItemKind::ServerRow(e)) => draw_server_detail(b, card, e, scale),
-        _ => draw_news(b, card, &menu.news, scale),
+        _ => {
+            draw_news(b, card, &menu.news, menu.news_scroll, scale);
+            b.hit(card, HitTarget::News);
+        }
     }
 
     draw_revamp_footer(b, panel, pad_x, panel.y + panel.h - footer_h, footer_h, menu, page, scale);
@@ -1493,7 +1608,7 @@ fn draw_server_detail(b: &mut QuadBuilder<'_>, card: Rect, e: &ServerEntry, scal
 
 /// Right panel with nothing selected: the version and what is new (from the news feed, or the
 /// text that came with this version when it could not be loaded).
-fn draw_news(b: &mut QuadBuilder<'_>, card: Rect, news: &crate::model::NewsFeed, scale: f32) {
+fn draw_news(b: &mut QuadBuilder<'_>, card: Rect, news: &crate::model::NewsFeed, scroll: usize, scale: f32) {
     let pad = (24.0 * scale).round();
     let x = card.x + pad;
     let w = card.w - pad * 2.0;
@@ -1532,7 +1647,9 @@ fn draw_news(b: &mut QuadBuilder<'_>, card: Rect, news: &crate::model::NewsFeed,
     let lpx = (13.0 * scale).round();
     let lh = (19.0 * scale).round();
     let mut drew_image = false;
-    for (n, item) in news.items.iter().enumerate() {
+    let skip = scroll.min(news.items.len().saturating_sub(1));
+    for (n, item) in news.items.iter().enumerate().skip(skip) {
+        let n = n - skip;
         if y + (48.0 * scale).round() > limit {
             break;
         }
@@ -1716,6 +1833,7 @@ fn layout_confirm_dialog_revamp(b: &mut QuadBuilder<'_>, dlg: &ConfirmDialog, vw
     for (i, label) in [&dlg.cancel_label, &dlg.confirm_label].into_iter().enumerate() {
         let bx = rect.x + pad + i as f32 * (btn_w + gap);
         let sel = (i == 1) == dlg.selected_confirm;
+        b.hit(Rect::new(bx, btn_y, btn_w, btn_h), HitTarget::Confirm(i == 1));
         if sel {
             b.push_round_rect(bx, btn_y, btn_w, btn_h, r, t::ACCENT);
         } else {
@@ -1734,6 +1852,7 @@ pub(crate) struct QuadBuilder<'a> {
     limit: usize,
     /// Viewport size; soft shadows shrink so they never spill past it.
     view: [f32; 2],
+    hits: Vec<Hit>,
 }
 
 impl<'a> QuadBuilder<'a> {
@@ -1748,7 +1867,13 @@ impl<'a> QuadBuilder<'a> {
             quads: Vec::with_capacity(cap.min(64)),
             limit: cap,
             view: [f32::INFINITY; 2],
+            hits: Vec::new(),
         }
+    }
+
+    /// Records a clickable place (mouse).
+    pub(crate) fn hit(&mut self, rect: Rect, target: HitTarget) {
+        self.hits.push(Hit { rect, target });
     }
 
     #[inline]
@@ -1967,4 +2092,85 @@ impl<'a> QuadBuilder<'a> {
     pub(crate) fn finish(self) -> Vec<QuadInstance> {
         self.quads
     }
+}
+
+/// The console as a terminal: a dark band across the top of the screen (46 % high), the title and
+/// key hints on top, the log filling the middle (newest at the bottom, long lines wrapped), and the
+/// `>` command line on a darker strip, a rose line under it all.
+fn layout_terminal(b: &mut QuadBuilder<'_>, page: &MenuPage, term: &crate::model::TerminalView, vw: f32, vh: f32, scale: f32) -> Rect {
+    let s = |v: f32| (v * scale).round();
+    let (pad, title_px, hint_px, line_px, input_px) = (s(20.0), s(16.0), s(13.0), s(15.0), s(17.0));
+    let h = (vh * 0.46).round().max(s(260.0));
+    let bar_h = s(42.0);
+    b.push_rect(0.0, 0.0, vw, h, Rgba::new(8, 10, 16, 250));
+    // Title, then the tabs (the shown one in rose), hints on the right.
+    let head_y = s(14.0);
+    b.push_text(pad, head_y, title_px, &term.title, t::ACCENT, false);
+    let mut tx = pad + b.atlas().measure_text(title_px, &term.title).width + s(22.0);
+    if term.tabs.len() > 1 {
+        for (i, name) in term.tabs.iter().enumerate() {
+            let on = i == term.tab;
+            let w = b.atlas().measure_text(hint_px, name).width;
+            if on {
+                b.push_round_rect(tx - s(8.0), head_y - s(3.0), w + s(16.0), title_px + s(6.0), s(5.0), t::ACCENT_SOFT);
+            }
+            b.push_text(tx, head_y + s(2.0), hint_px, name, if on { t::ACCENT } else { t::MUTED }, false);
+            tx += w + s(22.0);
+        }
+    }
+    // A click on the tabs moves to the next one (the tab row is the page's choice item).
+    if let Some(i) = page.items.iter().position(|it| matches!(it.kind, MenuItemKind::Choice { .. })) {
+        b.hit(Rect::new(0.0, 0.0, tx.max(pad), head_y + title_px + s(8.0)), HitTarget::Item(i));
+    }
+    let hint_w = b.atlas().measure_text(hint_px, &term.hints).width;
+    if pad + hint_w < vw - tx {
+        b.push_text(vw - pad - hint_w, head_y + s(2.0), hint_px, &term.hints, t::TEXT2, false);
+    }
+    // The log, bottom up.
+    let line_h = (b.atlas().measure_text(line_px, "Ag").height + s(5.0)).round();
+    let top = head_y + title_px + s(16.0);
+    let bottom = h - bar_h - s(8.0);
+    let max_w = vw - pad * 2.0;
+    let mut rows: Vec<(String, Rgba)> = Vec::new();
+    for l in &term.lines {
+        let color = if l.starts_with("> ") { t::ACCENT } else if l.starts_with("Console: ") { t::TEXT } else { t::TEXT2 };
+        let text = l.strip_prefix("Console: ").unwrap_or(l);
+        for w in b.atlas().wrap_text(line_px, text, max_w) {
+            rows.push((w, color));
+        }
+    }
+    let fit = (((bottom - top) / line_h).floor().max(1.0)) as usize;
+    let end = rows.len().saturating_sub(term.scroll.min(rows.len().saturating_sub(fit)));
+    let start = end.saturating_sub(fit);
+    let mut y = bottom - line_h * (end - start) as f32;
+    for (text, color) in &rows[start..end] {
+        b.push_text(pad, y.round(), line_px, text, *color, false);
+        y += line_h;
+    }
+    if end < rows.len() {
+        let more = format!("{} newer lines below (PgDn)", rows.len() - end);
+        let w = b.atlas().measure_text(hint_px, &more).width;
+        b.push_text(vw - pad - w, bottom - line_h, hint_px, &more, t::WARN, false);
+    }
+    // The command line.
+    let by = h - bar_h;
+    b.push_rect(0.0, by, vw, bar_h, Rgba::new(0, 0, 0, 210));
+    let field = page.items.get(page.selected).and_then(|i| match &i.kind {
+        MenuItemKind::TextInput(f) => Some(f),
+        _ => None,
+    });
+    if let Some(i) = page.items.iter().position(|it| matches!(it.kind, MenuItemKind::TextInput(_))) {
+        b.hit(Rect::new(0.0, by, vw, bar_h), HitTarget::Item(i));
+    }
+    let ty = by + ((bar_h - input_px) * 0.5).round() - s(1.0);
+    b.push_text(pad, ty, input_px, ">", t::TEXT, false);
+    let ix = pad + s(18.0);
+    if let Some(f) = field {
+        b.push_text(ix, ty, input_px, &f.value, t::TEXT, false);
+        let before: String = f.value.chars().take(f.cursor).collect();
+        let cx = ix + b.atlas().measure_text(input_px, &before).width + s(1.0);
+        b.push_rect(cx.round(), ty, s(2.0).max(1.0), input_px + s(3.0), t::TEXT);
+    }
+    b.push_rect(0.0, h, vw, s(3.0).max(2.0), t::ACCENT);
+    Rect::new(0.0, 0.0, vw, h + s(3.0))
 }

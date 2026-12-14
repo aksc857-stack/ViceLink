@@ -49,6 +49,12 @@ pub mod ui {
     pub const BRIEF: u8 = 50;
     pub const GAMEPAD: u8 = 51;
     pub const QUIT: u8 = 52;
+    /// The game's map `$` (cash) blip, in its own colours (not tinted).
+    pub const CASH: u8 = 53;
+    /// The game's waypoint pin blip.
+    pub const PIN: u8 = 54;
+    /// The game's health (heart) blip.
+    pub const HEART: u8 = 55;
 }
 
 /// Key of the Vice Link banner (outside the `u8` icon-character range).

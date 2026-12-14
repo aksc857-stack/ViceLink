@@ -619,6 +619,9 @@ fn run_ui_input_loop(
     let mut first_frame_logged = false;
     let mut menu_was_open = false;
     let mut chat_key_was_down = false;
+    let mut console_key_was_down = false;
+    // PgUp, PgDn, Tab on the console's terminal (edges; the menu input has no such keys).
+    let mut term_keys_were_down = [false; 3];
     let mut overlays_were_animating = false;
     let mut key_capture = input::KeyCapture::default();
 
@@ -684,6 +687,31 @@ fn run_ui_input_loop(
             poller.clear_typing_state();
         }
         chat_key_was_down = chat_key_down;
+
+        // Console key (0.20.0, default the key left of 1) or F1: drops the console, or closes it.
+        let console_down = ctrl.session_connected()
+            && !ctrl.ui.is_typing_text()
+            && crate::input::foreground_is_our_process()
+            && [ctrl.config.console_key, 0x70].iter().any(|&vk| vk != 0 && crate::input::key_down(vk as i32));
+        if console_down && !console_key_was_down && ctrl.open_console() {
+            poller.clear_typing_state();
+        }
+        console_key_was_down = console_down;
+        if ctrl.console_terminal_shown() && crate::input::foreground_is_our_process() {
+            for (i, vk) in [0x21, 0x22, 0x09].into_iter().enumerate() {
+                let down = crate::input::key_down(vk);
+                if down && !term_keys_were_down[i] {
+                    match vk {
+                        0x21 => ctrl.console_scroll(10),
+                        0x22 => ctrl.console_scroll(-10),
+                        _ => ctrl.console_complete(),
+                    }
+                }
+                term_keys_were_down[i] = down;
+            }
+        } else {
+            term_keys_were_down = [false; 3];
+        }
 
         // Scoreboard while its key is held (0.5.0); notifications and the death screen animate.
         let sb_key = ctrl.config.scoreboard_key;
@@ -845,6 +873,27 @@ fn run_ui_input_loop(
             }
             step_fx
         };
+        // The mouse in the menu (0.20.0); taken every loop so nothing old piles up while closed.
+        let (mdx, mdy, mdowns, mwheel) = vicelink_hookhub::input::take_menu_mouse();
+        let mfx = ctrl.handle_mouse(mdx, mdy, mdowns, mwheel);
+        fx.save_config |= mfx.save_config;
+        fx.refresh_browser |= mfx.refresh_browser;
+        fx.refresh_news |= mfx.refresh_news;
+        fx.menu_closed |= mfx.menu_closed;
+        fx.text_edit_ended |= mfx.text_edit_ended;
+        fx.keybinds_changed |= mfx.keybinds_changed;
+        if mfx.profiler_changed.is_some() {
+            fx.profiler_changed = mfx.profiler_changed;
+        }
+        if mfx.empty_world_changed.is_some() {
+            fx.empty_world_changed = mfx.empty_world_changed;
+        }
+        if mfx.session_action.is_some() {
+            fx.session_action = mfx.session_action;
+        }
+        if mfx.account_action.is_some() {
+            fx.account_action = mfx.account_action;
+        }
 
         // Our in-process server's restart / shutdown countdown ran out: host again with the same
         // settings (StartHosting stops the old one first), or stop hosting. Once: either action
@@ -890,6 +939,7 @@ fn run_ui_input_loop(
         } else {
             0
         });
+        input::set_console_key_block(if ctrl.session_connected() { [ctrl.config.console_key, 0x70] } else { [0, 0] });
         if fx.text_edit_ended {
             poller.clear_typing_state();
         }

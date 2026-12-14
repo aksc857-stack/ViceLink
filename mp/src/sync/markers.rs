@@ -51,6 +51,8 @@ pub const NAMEPLATE_MAX_DIST_M: f32 = 150.0;
 /// The waypoint marker: drawn at most this far along the line to it (name tags end at
 /// [`NAMEPLATE_MAX_DIST_M`]), with the real distance in its text; none when we are there.
 pub const WAYPOINT_MARKER_M: f32 = 120.0;
+/// Stands for the waypoint in the nameplate list (player ids never reach it).
+pub const WAYPOINT_PLATE_ID: u16 = u16::MAX;
 
 /// Text and place of the waypoint marker seen from `cam` (`None` within 15 m of it).
 pub fn waypoint_marker(cam: [f32; 3], wp: [f32; 3]) -> Option<(String, [f32; 3])> {
@@ -63,7 +65,7 @@ pub fn waypoint_marker(cam: [f32; 3], wp: [f32; 3]) -> Option<(String, [f32; 3])
     }
     let len = (flat * flat + d[2] * d[2]).sqrt();
     let k = (WAYPOINT_MARKER_M / len).min(1.0);
-    let text = if flat >= 1000.0 { format!("Waypoint  {:.1} km", flat / 1000.0) } else { format!("Waypoint  {flat:.0} m") };
+    let text = if flat >= 1000.0 { format!("{:.1} km", flat / 1000.0) } else { format!("{flat:.0} m") };
     Some((text, [cam[0] + d[0] * k, cam[1] + d[1] * k, cam[2] + d[2] * k]))
 }
 
@@ -184,6 +186,7 @@ pub fn camera_ray_hit(
     max_m: f32,
 ) -> Option<([f32; 3], Option<vicelink_game::entity::ScriptHandle>)> {
     use vicelink_game::natives::{self, Arg};
+    let _s = vicelink_diag::quiet("aim.ray");
     #[repr(C, align(16))]
     struct Out([u32; 4]);
     let ignore_h = vicelink_game::entity::get_script_handle(gt, base, rvas, ignore)?;
@@ -323,17 +326,22 @@ pub fn build_visible_nameplates(
         if !ndc_x.is_finite() || ndc_x.abs() > 1.0 {
             continue;
         }
-        // Health only means something with PvP on (players' own Health events).
-        let health_pct = (_player_id != 0 && crate::sync::combat::pvp_with(_player_id))
-            .then(|| crate::sync::combat::remote_health_pct(_player_id))
-            .flatten();
+        let waypoint = _player_id == WAYPOINT_PLATE_ID;
+        let player = _player_id != 0 && !waypoint;
+        // Health and armour only mean something with PvP on (players' own Health events).
+        let pvp = player && crate::sync::combat::pvp_with(_player_id);
+        let health_pct = pvp.then(|| crate::sync::combat::remote_health_pct(_player_id)).flatten();
+        let armor_pct = pvp.then(|| crate::sync::combat::remote_armor_pct(_player_id)).flatten();
         out.push(NameplateEntry {
             label,
             x_by_aspect: proj.x_by_aspect,
             ndc_y: proj.ndc_y,
             dist_m: proj.dist_m,
             health_pct,
-            friend: crate::friends::is_friend_player(_player_id),
+            friend: player && crate::friends::is_friend_player(_player_id),
+            armor_pct,
+            player_id: if player { _player_id } else { 0 },
+            waypoint,
         });
     }
 
@@ -1350,21 +1358,18 @@ impl SyncModule for MarkersModule {
         let (vw, vh) = last_viewport_size();
         // Health shows as a bar under the name (see build_visible_nameplates).
         // Weapons lying on the ground (0.14.0) show like a name, with player id 0 (no bar).
-        let mut drops = crate::economy::drop_labels(cam.pos);
+        let drops = crate::economy::drop_labels(cam.pos);
         // Our waypoint (0.19.0): a marker in its direction with the real distance, read twice a second.
         if self.waypoint_read.is_none_or(|t| ctx.now.saturating_duration_since(t) >= std::time::Duration::from_millis(500)) {
             self.waypoint_read = Some(ctx.now);
             self.waypoint = crate::sync::sky_camera::read_waypoint(ctx, gt);
         }
-        if let Some(w) = self.waypoint
-            && let Some(m) = waypoint_marker(cam.pos, w)
-        {
-            drops.push(m);
-        }
+        let wp = self.waypoint.and_then(|w| waypoint_marker(cam.pos, w));
         let candidates: Vec<(u16, &str, [f32; 3])> = resolved
             .iter()
             .filter_map(|p| p.head_pos.map(|h| (p.player_id, p.name.as_str(), h)))
             .chain(drops.iter().map(|(l, p)| (0, l.as_str(), *p)))
+            .chain(wp.iter().map(|(l, p)| (WAYPOINT_PLATE_ID, l.as_str(), *p)))
             .collect();
         let visible = build_visible_nameplates(&cam, vw, vh, &candidates);
         if visible.is_empty() {
@@ -1384,10 +1389,10 @@ mod tests {
     #[test]
     fn waypoint_marker_points_the_right_way_with_the_real_distance() {
         let (text, at) = super::waypoint_marker([0.0, 0.0, 10.0], [3000.0, 0.0, 0.0]).unwrap();
-        assert_eq!(text, "Waypoint  3.0 km");
+        assert_eq!(text, "3.0 km");
         assert!((at[0] - super::WAYPOINT_MARKER_M).abs() < 0.01 && at[1] == 0.0 && at[2] == 10.0, "{at:?}: level with us, in its direction");
         let (text, _) = super::waypoint_marker([0.0, 0.0, 0.0], [0.0, 50.0, 5.0]).unwrap();
-        assert_eq!(text, "Waypoint  50 m");
+        assert_eq!(text, "50 m");
         assert!(super::waypoint_marker([0.0; 3], [5.0, 5.0, 0.0]).is_none(), "we are there");
     }
 

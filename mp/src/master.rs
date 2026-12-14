@@ -545,10 +545,11 @@ pub fn fetch_servers(master_url: &str) -> Result<Vec<ServerEntry>, String> {
     parse_server_list_response(status, &body)
 }
 
-/// [`fetch_servers`] with the 0.20.0 listing fields (description, tags, icon hash, ...).
+/// Every listed server with the 0.20.0 listing fields (description, tags, icon hash, ...), every
+/// version: the browser marks another version red with its reason (`menu::browser::compat`).
 pub fn fetch_listed_servers(master_url: &str) -> Result<Vec<ListedServer>, String> {
     let parsed = parse_master_url(master_url)?;
-    let path = join_url_path(&parsed.base_path, &servers_endpoint_path(u32::from(PROTO_VERSION)));
+    let path = join_url_path(&parsed.base_path, "/v1/servers");
     let (status, body) = http_get(&parsed, &path)?;
     parse_listed_servers(status, &body)
 }

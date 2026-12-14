@@ -14,7 +14,6 @@
 use std::time::{Duration, Instant};
 
 use vicelink_game::entity::{GameThread, get_script_handle};
-use vicelink_game::mem::veh_read;
 use vicelink_game::natives::{self, Arg, rva};
 use vicelink_game::ped::PedContext;
 use vicelink_game::rva::RvaTable;
@@ -33,8 +32,31 @@ use crate::toasts::{ToastKind, push};
 pub const PERSONAL_TAG: u64 = 0x5645_4C49_0000_0001;
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(15);
 const SET_VEHICLE_FIXED: u64 = 0x04A9_3300;
-const GET_MOD_SLOTS_FOR_VEHICLE: u64 = 0x04A8_45C0;
-const GET_MOD_ITEMS_IN_SLOT_ON_VEHICLE: u64 = 0x04A8_4490;
+const SET_VEHICLE_ON_GROUND_PROPERLY: u64 = 0x04A9_4020;
+/// Cars of the same model read per Tune read.
+const TUNE_LEARN_CARS: usize = 24;
+
+/// Parts seen per car model, per slot, in the order seen (this session).
+static TUNE_SEEN: std::sync::Mutex<std::collections::BTreeMap<u64, std::collections::BTreeMap<u32, Vec<u32>>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Remembers the fitted `parts` (0 is an empty slot, not a part).
+fn learn_parts(book: &mut std::collections::BTreeMap<u32, Vec<u32>>, parts: &[(u32, u32)]) {
+    for &(slot, item) in parts {
+        let items = book.entry(slot).or_default();
+        if item != 0 && !items.contains(&item) && items.len() < MAX_SLOT_ITEMS as usize {
+            items.push(item);
+        }
+    }
+}
+
+/// The slots with a choice (two parts or more seen), with what the car has now.
+fn tune_slots_from(book: &std::collections::BTreeMap<u32, Vec<u32>>, fitted: &[(u32, u32)]) -> Vec<TuneSlot> {
+    book.iter()
+        .take(MAX_SLOTS as usize)
+        .filter(|(_, items)| items.len() > 1)
+        .map(|(&slot, items)| TuneSlot { slot, items: items.clone(), current: fitted.iter().find(|p| p.0 == slot).and_then(|p| items.iter().position(|&i| i == p.1)) })
+        .collect()
+}
 /// Most parts one slot lists (a broken array never floods the menu).
 const MAX_SLOT_ITEMS: u32 = 400;
 const MAX_SLOTS: u32 = 64;
@@ -47,20 +69,6 @@ pub(super) struct Garage {
     seat: Option<(u64, u64, Option<VehicleLooks>, u8)>,
     /// Our current spawned car.
     personal: u64,
-}
-
-/// Reads a game script array (`count` at +0x08, stride at +0x10, `u32` items from +0x28).
-fn read_u32_array(arr: u64, max: u32) -> Vec<u32> {
-    if (arr as usize) < vicelink_game::mem::USER_MIN_ADDR {
-        return Vec::new();
-    }
-    let (Some(count), Some(stride)) = (veh_read::<u32>((arr + 0x08) as usize), veh_read::<u32>((arr + 0x10) as usize)) else {
-        return Vec::new();
-    };
-    if count == 0 || count > max || stride != 4 {
-        return Vec::new();
-    }
-    (0..u64::from(count)).filter_map(|i| veh_read::<u32>((arr + 0x28 + i * 4) as usize)).filter(|&h| h != 0).collect()
 }
 
 impl VehiclesModule {
@@ -112,9 +120,11 @@ impl VehiclesModule {
                 push(ToastKind::Info, if ok { "Car repaired" } else { "Repair failed" }, now);
             }
             CarReq::ReadTune => {
-                let slots = if at_wheel { self.read_tune(gt, base, rvas, veh) } else { Vec::new() };
+                let slots: Vec<TuneSlot> = if at_wheel { self.read_tune(gt, base, rvas, veh, input.vehicle_model) } else { Vec::new() };
                 if !at_wheel {
                     push(ToastKind::Warn, "Sit at the wheel to tune", now);
+                } else if slots.is_empty() {
+                    push(ToastKind::Info, "No other parts seen for this car yet: drive near cars of the same model and Read again", now);
                 }
                 self.log_info(logger, format!("[free_tools] tune: {} slots, {} parts", slots.len(), slots.iter().map(|s| s.items.len()).sum::<usize>()));
                 ft::set_tune_slots(slots);
@@ -185,7 +195,12 @@ impl VehiclesModule {
                 self.pending_releases.push(super::PendingRelease { entity: old, spawned_here: true, ..Default::default() });
             }
             let name = crate::cars_table::name_of(model).unwrap_or("Your car");
-            self.log_info(logger, format!("[free_tools] in the spawned car {entity:#x}"));
+            // 0.20.0 test: the car hung in the air until driven. Slots from the 1.0.2.1 handler:
+            // (vehicle[2], bool, i32, bool) -> bool; zeros are the plain call.
+            let grounded = get_script_handle(gt, base, rvas, entity).and_then(|h| {
+                natives::call(gt, base, SET_VEHICLE_ON_GROUND_PROPERLY, &[Arg::Handle(h), Arg::Bool(false), Arg::I32(0), Arg::Bool(false)]).map(natives::ret_bool)
+            });
+            self.log_info(logger, format!("[free_tools] in the spawned car {entity:#x}, put on the ground: {grounded:?}"));
             push(ToastKind::Info, format!("{name} is here"), now);
         } else if tries < 30 {
             self.garage.seat = Some((entity, model, looks, tries + 1));
@@ -194,26 +209,41 @@ impl VehiclesModule {
         }
     }
 
-    fn read_tune(&self, gt: &GameThread, base: u64, rvas: &RvaTable, veh: u64) -> Vec<TuneSlot> {
-        let Some(h) = get_script_handle(gt, base, rvas, veh) else { return Vec::new() };
-        let mut arr = 0u64;
-        let _ = natives::call(gt, base, rvas.get("native._get_mod_slots_for_vehicle").unwrap_or(GET_MOD_SLOTS_FOR_VEHICLE), &[Arg::Handle(h), Arg::U64(&raw mut arr as u64)]);
+    /// The parts this car can take, without the game's list natives (they build script arrays
+    /// through the running script's allocator and closed the game when called from here, 0.20.0).
+    /// As the Z-ROX trainer does: the parts fitted on this car and on cars of the same model
+    /// around, read from memory and remembered for the session.
+    fn read_tune(&self, gt: &GameThread, base: u64, rvas: &RvaTable, veh: u64, model: u64) -> Vec<TuneSlot> {
         let slab = self.pools.vehicles.as_ref().map(|p| &p.slab);
         let fitted = read_vehicle_looks(gt, base, rvas, slab, veh).unwrap_or_default();
-        read_u32_array(arr, MAX_SLOTS)
-            .into_iter()
-            .filter_map(|slot| {
-                let mut items_arr = 0u64;
-                let _ = natives::call(
-                    gt,
-                    base,
-                    rvas.get("native._get_mod_items_in_slot_on_vehicle").unwrap_or(GET_MOD_ITEMS_IN_SLOT_ON_VEHICLE),
-                    &[Arg::Handle(h), Arg::U32(slot), Arg::U64(&raw mut items_arr as u64)],
-                );
-                let items = read_u32_array(items_arr, MAX_SLOT_ITEMS);
-                let current = fitted.parts.iter().find(|p| p.0 == slot).and_then(|p| items.iter().position(|&i| i == p.1));
-                (items.len() > 1).then_some(TuneSlot { slot, items, current })
-            })
-            .collect()
+        let others: Vec<VehicleLooks> = self
+            .pools
+            .vehicles
+            .as_ref()
+            .map(|p| p.iter_live().filter(|e| e.model_hash64 == model && e.ptr as u64 != veh).take(TUNE_LEARN_CARS).filter_map(|e| read_vehicle_looks(gt, base, rvas, slab, e.ptr as u64)).collect())
+            .unwrap_or_default();
+        let mut seen = TUNE_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let book = seen.entry(model).or_default();
+        for parts in std::iter::once(&fitted.parts).chain(others.iter().map(|l| &l.parts)) {
+            learn_parts(book, parts);
+        }
+        tune_slots_from(book, &fitted.parts)
+    }
+}
+
+#[cfg(test)]
+mod tune_learn_tests {
+    use super::*;
+
+    #[test]
+    fn parts_seen_on_same_model_cars_become_choices() {
+        let mut book = std::collections::BTreeMap::new();
+        learn_parts(&mut book, &[(1, 10), (2, 20), (3, 0)]);
+        assert!(tune_slots_from(&book, &[(1, 10)]).is_empty(), "one part each: nothing to choose yet");
+        learn_parts(&mut book, &[(1, 11), (2, 20)]);
+        learn_parts(&mut book, &[(1, 11)]);
+        let slots = tune_slots_from(&book, &[(1, 10), (2, 20)]);
+        assert_eq!(slots, vec![TuneSlot { slot: 1, items: vec![10, 11], current: Some(0) }]);
+        assert!(book.get(&3).is_some_and(Vec::is_empty), "an empty slot is not a part");
     }
 }

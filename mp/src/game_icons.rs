@@ -41,6 +41,9 @@ const UI_ART: &[(u8, Dict, &str)] = &[
     (ui::BRIEF, Dict::PausemenuTextures, "index_brief"),
     (ui::GAMEPAD, Dict::PausemenuTextures, "index_gamepad"),
     (ui::QUIT, Dict::PausemenuTextures, "index_quit"),
+    (ui::CASH, Dict::Blips, "blip_cash"),
+    (ui::PIN, Dict::Blips, "blip_waypoint"),
+    (ui::HEART, Dict::Blips, "blip_health"),
 ];
 
 /// Map-blip pictures (colour) used for deaths that are not a held weapon.
@@ -92,7 +95,8 @@ pub fn key_for(hash: u32) -> Option<u32> {
 
 /// Every icon of the atlas.
 pub fn icon_list() -> Vec<Icon> {
-    let ui = UI_ART.iter().map(|&(k, d, n)| Icon { key: u32::from(k), art: Art::Ui(d, n), white: true });
+    // The cash blip is a white `$` in a dark outline: kept in its colours (tinted, it is a blob).
+    let ui = UI_ART.iter().map(|&(k, d, n)| Icon { key: u32::from(k), art: Art::Ui(d, n), white: k != ui::CASH });
     let weapons = table::WEAPON_ICONS.iter().enumerate().map(|(i, &(_, a))| Icon { key: WEAPON_KEY + i as u32, art: Art::Pool(a), white: false });
     let causes = CAUSE_ART.iter().enumerate().map(|(i, &n)| Icon { key: CAUSE_KEY + i as u32, art: Art::Ui(Dict::Blips, n), white: false });
     ui.chain(weapons).chain(causes).collect()
@@ -157,6 +161,21 @@ pub fn load_or_build(data_dir: &Path, larp_root: Option<&Path>, log: &mut dyn Fn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The players' path on real game files: every icon is found.
+    /// `VICELINK_LARP_ROOT=<Larp folder> VICELINK_ICONS_OUT=<folder> cargo test -p vicelink-mp --lib every_icon_builds -- --ignored`
+    #[test]
+    #[ignore = "needs the game files"]
+    fn every_icon_builds_from_the_game_files() {
+        let root = std::path::PathBuf::from(std::env::var("VICELINK_LARP_ROOT").expect("VICELINK_LARP_ROOT"));
+        let out = std::path::PathBuf::from(std::env::var("VICELINK_ICONS_OUT").expect("VICELINK_ICONS_OUT"));
+        let _ = std::fs::remove_file(out.join("icons.stamp"));
+        let mut lines = Vec::new();
+        let bytes = load_or_build(&out, Some(&root), &mut |warn, l| lines.push((warn, l)));
+        assert!(bytes.is_some(), "{lines:?}");
+        let warns: Vec<_> = lines.iter().filter(|(w, l)| *w && !l.contains("built in")).collect();
+        assert!(warns.is_empty(), "icons not found: {warns:?}");
+    }
 
     #[test]
     fn tables_are_sorted_and_keys_fit() {

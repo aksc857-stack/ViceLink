@@ -88,18 +88,25 @@ pub fn score_for(player_id: u16) -> Score {
         .unwrap_or_default()
 }
 
-/// Last `(hp, max)` each remote player reported (`Health` events), for nameplates.
-static REMOTE_HEALTH: Mutex<Option<HashMap<u16, (u16, u16)>>> = Mutex::new(None);
+/// Last `(hp, max, armour)` each remote player reported (`Health` events), for nameplates.
+static REMOTE_HEALTH: Mutex<Option<HashMap<u16, (u16, u16, u16)>>> = Mutex::new(None);
 /// Minimum gap between two of our own `Health` events.
 pub const HEALTH_SEND_INTERVAL: Duration = Duration::from_millis(200);
 
-pub fn set_remote_health(player_id: u16, hp: u16, max: u16) {
-    REMOTE_HEALTH.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(player_id, (hp, max));
+pub fn set_remote_health(player_id: u16, hp: u16, max: u16, armor: u16) {
+    REMOTE_HEALTH.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(player_id, (hp, max, armor));
+}
+
+/// `player_id`'s armour for the nameplate bar, `0..=100` (a full vest is 100).
+pub fn remote_armor_pct(player_id: u16) -> Option<u8> {
+    let g = REMOTE_HEALTH.lock().unwrap_or_else(|e| e.into_inner());
+    let &(_, _, armor) = g.as_ref()?.get(&player_id)?;
+    Some(armor.min(100) as u8)
 }
 
 /// Last `(hp, max)` `player_id` reported.
 pub fn remote_health(player_id: u16) -> Option<(u16, u16)> {
-    REMOTE_HEALTH.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&player_id).copied()
+    REMOTE_HEALTH.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&player_id).map(|&(hp, max, _)| (hp, max))
 }
 
 /// Kill-feed text: "A killed B [Girardi ES9]" (no tag when the weapon is unknown).
@@ -132,7 +139,7 @@ pub fn scale_hit_damage(drop: u16, copy_max: f32, victim_max: Option<u16>) -> u1
 /// Health percent of `player_id`, if they reported one.
 pub fn remote_health_pct(player_id: u16) -> Option<u8> {
     let g = REMOTE_HEALTH.lock().unwrap_or_else(|e| e.into_inner());
-    let &(hp, max) = g.as_ref()?.get(&player_id)?;
+    let &(hp, max, _) = g.as_ref()?.get(&player_id)?;
     Some(((u32::from(hp) * 100 + u32::from(max) / 2) / u32::from(max.max(1))).min(100) as u8)
 }
 
@@ -222,7 +229,7 @@ pub struct CombatState {
     pub local_firing: bool,
     /// Attack button (mouse / right trigger) held this frame.
     pub local_attack: bool,
-    last_sent_health: Option<(u16, u16)>,
+    last_sent_health: Option<(u16, u16, u16)>,
     health_sent_at: Option<Instant>,
 }
 
@@ -333,13 +340,14 @@ impl CombatState {
     }
 
     /// Our health to broadcast now, if it changed and the last send is old enough.
-    pub fn health_to_send(&mut self, hp: f32, max: f32, now: Instant) -> Option<(u16, u16)> {
+    pub fn health_to_send(&mut self, hp: f32, max: f32, armor: f32, now: Instant) -> Option<(u16, u16, u16)> {
         if !hp.is_finite() || !max.is_finite() || max < 1.0 {
             return None;
         }
         self.local_max_health = max;
         let max_u = max.round().clamp(1.0, f32::from(u16::MAX)) as u16;
-        let cur = (hp.round().clamp(0.0, f32::from(max_u)) as u16, max_u);
+        let armor = if armor.is_finite() { armor.round().clamp(0.0, 1000.0) as u16 } else { 0 };
+        let cur = (hp.round().clamp(0.0, f32::from(max_u)) as u16, max_u, armor);
         if self.last_sent_health == Some(cur)
             || self.health_sent_at.is_some_and(|t| now.saturating_duration_since(t) < HEALTH_SEND_INTERVAL)
         {
@@ -609,17 +617,19 @@ mod tests {
     fn health_is_sent_on_change_and_rate_limited() {
         let mut c = CombatState::default();
         let t0 = Instant::now();
-        assert_eq!(c.health_to_send(150.0, 200.0, t0), Some((150, 200)));
-        assert_eq!(c.health_to_send(150.2, 200.0, t0 + HEALTH_SEND_INTERVAL), None, "unchanged");
-        assert_eq!(c.health_to_send(100.0, 200.0, t0 + Duration::from_millis(50)), None, "too soon");
-        assert_eq!(c.health_to_send(100.0, 200.0, t0 + HEALTH_SEND_INTERVAL), Some((100, 200)));
-        assert_eq!(c.health_to_send(-5.0, 200.0, t0 + HEALTH_SEND_INTERVAL * 2), Some((0, 200)));
-        assert_eq!(c.health_to_send(5.0, 0.0, t0 + HEALTH_SEND_INTERVAL * 3), None);
+        assert_eq!(c.health_to_send(150.0, 200.0, 0.0, t0), Some((150, 200, 0)));
+        assert_eq!(c.health_to_send(150.2, 200.0, 0.0, t0 + HEALTH_SEND_INTERVAL), None, "unchanged");
+        assert_eq!(c.health_to_send(100.0, 200.0, 0.0, t0 + Duration::from_millis(50)), None, "too soon");
+        assert_eq!(c.health_to_send(100.0, 200.0, 0.0, t0 + HEALTH_SEND_INTERVAL), Some((100, 200, 0)));
+        assert_eq!(c.health_to_send(-5.0, 200.0, 0.0, t0 + HEALTH_SEND_INTERVAL * 2), Some((0, 200, 0)));
+        assert_eq!(c.health_to_send(5.0, 0.0, 0.0, t0 + HEALTH_SEND_INTERVAL * 3), None);
         // A newcomer gets our unchanged health again.
-        assert_eq!(c.health_to_send(0.0, 200.0, t0 + HEALTH_SEND_INTERVAL * 4), None, "unchanged");
+        assert_eq!(c.health_to_send(0.0, 200.0, 0.0, t0 + HEALTH_SEND_INTERVAL * 4), None, "unchanged");
         c.resend_health_for_newcomer();
-        assert_eq!(c.health_to_send(0.0, 200.0, t0 + HEALTH_SEND_INTERVAL * 5), Some((0, 200)));
-        set_remote_health(9, 100, 200);
+        assert_eq!(c.health_to_send(0.0, 200.0, 0.0, t0 + HEALTH_SEND_INTERVAL * 5), Some((0, 200, 0)));
+        assert_eq!(c.health_to_send(0.0, 200.0, 40.0, t0 + HEALTH_SEND_INTERVAL * 6), Some((0, 200, 40)), "armour is a change too");
+        set_remote_health(9, 100, 200, 140);
+        assert_eq!(remote_armor_pct(9), Some(100), "capped at a full vest");
         assert_eq!(remote_health_pct(9), Some(50));
         forget_remote_health(Some(9));
         assert_eq!(remote_health_pct(9), None);
@@ -797,7 +807,7 @@ mod tests {
         let t0 = Instant::now();
         let mut c = CombatState::default();
         c.reset(1);
-        let _ = c.health_to_send(200.0, 200.0, t0);
+        let _ = c.health_to_send(200.0, 200.0, 0.0, t0);
         c.on_hit(3, 1, 130, 9, t0, true); // takedown
         assert_eq!(c.take_pending_damage(), 80.0, "capped at 40% of 200");
     }

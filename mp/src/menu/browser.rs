@@ -516,7 +516,17 @@ impl MpMenuController {
         use vicelink_mp_ui::icons::ui;
         let shown = visible(&self.browser.rows, &self.browser.filters);
         let sort = SORTS.iter().position(|&s| s == self.browser.filters.sort).unwrap_or(0);
+        // The search box filters while typing (0.20.0 test); one being typed in is kept as is.
+        let search = self
+            .ui
+            .menu
+            .page("browser")
+            .and_then(|p| p.items.iter().find(|i| i.id == "browser_search"))
+            .filter(|i| matches!(&i.kind, vicelink_mp_ui::MenuItemKind::TextInput(f) if f.editing))
+            .cloned()
+            .unwrap_or_else(|| MenuItem::text_input("browser_search", format!("{}Search", ic(ui::MAP)), TextInputField::new("Type a name", 32).with_value(&self.browser.filters.search)));
         let mut items = vec![
+            search,
             MenuItem::action("browser_refresh", format!("{}Refresh", ic(ui::PROGRESS))),
             MenuItem::choice("browser_sort", format!("{}Sort", ic(ui::ARROW)), SORT_NAMES.iter().map(|s| (*s).to_owned()).collect(), sort),
             MenuItem::submenu("browser_filters", format!("{}Filters", ic(ui::SETTINGS)), "browser_filters").with_detail(self.filter_summary()),
@@ -700,7 +710,7 @@ impl MpMenuController {
                 self.join_open_row(fx);
                 true
             }
-            UiAction::TextSubmitted { id, value } if id == "bf_search" => {
+            UiAction::TextSubmitted { id, value } if id == "bf_search" || id == "browser_search" => {
                 self.browser.filters.search = sanitize_display_text(value, 32);
                 self.filters_changed();
                 true
@@ -727,6 +737,26 @@ impl MpMenuController {
 
     fn filters_changed(&mut self) {
         self.sync_browser_page();
+    }
+
+    /// While the browser's search box is typed in, the list follows each key.
+    pub(super) fn live_browser_search(&mut self) {
+        let Some(value) = self
+            .ui
+            .menu
+            .page("browser")
+            .and_then(|p| p.items.iter().find(|i| i.id == "browser_search"))
+            .and_then(|i| match &i.kind {
+                vicelink_mp_ui::MenuItemKind::TextInput(f) => Some(sanitize_display_text(&f.value, 32)),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        if value != self.browser.filters.search {
+            self.browser.filters.search = value;
+            self.filters_changed();
+        }
     }
 }
 

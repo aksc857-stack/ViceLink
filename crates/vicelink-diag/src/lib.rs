@@ -46,3 +46,9 @@ pub fn step_n(name: &'static str, arg: u64) -> StepGuard<'static> {
 pub fn quiet(name: &'static str) -> StepGuard<'static> {
     GAME.quiet(name)
 }
+
+/// [`quiet`] with a number (a game call's handler address).
+#[inline]
+pub fn quiet_n(name: &'static str, arg: u64) -> StepGuard<'static> {
+    GAME.quiet_n(name, arg)
+}

@@ -148,6 +148,11 @@ pub fn queue_weapons_first(weapons: Vec<u32>) {
     }
 }
 
+/// No weapon request waits.
+pub fn weapons_idle() -> bool {
+    state().weapons.is_empty()
+}
+
 pub fn take_weapon() -> Option<WeaponReq> {
     state().weapons.pop_front()
 }

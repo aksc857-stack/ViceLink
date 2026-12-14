@@ -2019,14 +2019,14 @@ fn player_hit_roundtrips_and_rejects_bad_values() {
 
 #[test]
 fn health_event_roundtrips_and_rejects_bad_values() {
-    let ev = ReliableEvent { event_seq: 1, sender_id: 2, payload: EventPayload::Health { hp: 150, max: 200 } };
-    assert_eq!(ev.payload.wire_size(), 5, "tag + hp + max");
+    let ev = ReliableEvent { event_seq: 1, sender_id: 2, payload: EventPayload::Health { hp: 150, max: 200, armor: 40 } };
+    assert_eq!(ev.payload.wire_size(), 7, "tag + hp + max + armor");
     let raw = roundtrip(Payload::ReliableEvents(ReliableEventsMsg { events: vec![ev.clone()] }));
     let Payload::ReliableEvents(msg) = Packet::decode(&raw).unwrap().payload else {
         panic!("expected ReliableEvents");
     };
     assert_eq!(msg.events, vec![ev]);
-    for bad in [EventPayload::Health { hp: 1, max: 0 }, EventPayload::Health { hp: 201, max: 200 }] {
+    for bad in [EventPayload::Health { hp: 1, max: 0, armor: 0 }, EventPayload::Health { hp: 201, max: 200, armor: 0 }] {
         let pkt = Packet::new(1, 0, 0, 0, Payload::ReliableEvents(ReliableEventsMsg {
             events: vec![ReliableEvent { event_seq: 0, sender_id: 1, payload: bad }],
         }));
@@ -2091,7 +2091,7 @@ fn loadout_event_roundtrips_and_rejects_bad_lists() {
     let _ = roundtrip(Payload::ReliableEvents(ReliableEventsMsg {
         events: vec![ev.clone(), ReliableEvent { event_seq: 2, ..ev.clone() }],
     }));
-    for weapons in [vec![0], vec![7; 17]] {
+    for weapons in [vec![0], vec![7; MAX_LOADOUT_WEAPONS + 1]] {
         let bad = Packet::new(1, 0, 0, 0, Payload::ReliableEvents(ReliableEventsMsg {
             events: vec![ReliableEvent { payload: EventPayload::Loadout { weapons }, ..ev.clone() }],
         }));

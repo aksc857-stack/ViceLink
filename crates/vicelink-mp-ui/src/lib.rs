@@ -29,10 +29,10 @@ pub use font::{
     ResolvedGlyph, TextExtent, TierMetrics, canonical_charset,
 };
 pub use input::{InputEvent, InputState, PressTimer, handle_menu_input, handle_ui_input};
-pub use layout::{LayoutOutput, Rect, build_layout, resolution_scale};
+pub use layout::{Hit, HitTarget, LayoutOutput, Rect, build_layout, hit_at, last_hits, resolution_scale};
 pub use model::{
-    ConfirmDialog, DeathCard, NoticePhase, NoticeView, ServerNotice, format_countdown, NOTICE_RECONNECTING_MS, NOTICE_RESTARTING_MS, DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone, Hud, ScoreRow, Scoreboard, Toast, ToastTone, StatusPill, PillState, format_elapsed, MAX_OFFSET_PCT, MIN_OFFSET_PCT, Menu, MenuAnchor, MenuItem,
-    MenuItemKind, MenuPage, MenuPlacement, NewsFeed, NewsItem, ServerDetails, ServerEntry, TextInputField, UiAction, UiState, PlayerBanner, VoiceRow,
+    Announcement, MoneyView, money_text, ConfirmDialog, DeathCard, NoticePhase, NoticeView, ServerNotice, format_countdown, NOTICE_RECONNECTING_MS, NOTICE_RESTARTING_MS, DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone, Hud, ScoreRow, Scoreboard, Toast, ToastTone, StatusPill, PillState, format_elapsed, MAX_OFFSET_PCT, MIN_OFFSET_PCT, Menu, MenuAnchor, MenuItem,
+    MenuItemKind, MenuPage, MenuPlacement, TerminalView, NewsFeed, NewsItem, ServerDetails, ServerEntry, TextInputField, UiAction, UiState, PlayerBanner, VoiceRow,
 };
 pub use nameplates::{
     COLOR_NAMEPLATE, MAX_NAMEPLATE_LABEL_CHARS, MAX_NAMEPLATE_QUADS, MAX_NAMEPLATES,
@@ -197,6 +197,27 @@ mod tests {
         let live = StatusPill { state: PillState::Live, title: "Sunset".into(), ..Default::default() };
         state.set_hud(Hud::new("", "").with_status(live).with_server_notice(Some(&n), 10_000_000));
         assert_eq!(build_layout(&state, &atlas, 1920, 1080).hud_top_left.unwrap().y, 10.0);
+    }
+
+    #[test]
+    fn every_menu_row_is_a_mouse_target_and_the_pointer_draws_on_top() {
+        let atlas = FontAtlas::builtin();
+        let mut state = UiState::new();
+        state.menu.open = true;
+        let page = state.menu.current_page().unwrap().clone();
+        let out = build_layout(&state, &atlas, 1920, 1080);
+        let selectable = page.items.iter().filter(|i| i.is_selectable()).count();
+        let items: Vec<_> = out.hits.iter().filter(|h| matches!(h.target, HitTarget::Item(_))).collect();
+        assert_eq!(items.len(), selectable.min(page.max_visible_rows.max(selectable)), "{:?}", out.hits);
+        for h in &items {
+            let HitTarget::Item(i) = h.target else { unreachable!() };
+            let c = [h.rect.x + h.rect.w * 0.5, h.rect.y + h.rect.h * 0.5];
+            assert_eq!(hit_at(&out.hits, c), Some(HitTarget::Item(i)), "the middle of a row is that row");
+        }
+        assert_eq!(hit_at(&out.hits, [-5.0, -5.0]), None);
+        let before = out.quads.len();
+        state.set_pointer(Some([100, 100]));
+        assert!(build_layout(&state, &atlas, 1920, 1080).quads.len() > before, "pointer drawn");
     }
 
     #[test]
@@ -695,7 +716,7 @@ mod tests {
             ndc_y: 0.0,
             dist_m: 15.0,
             health_pct: None,
-            friend: false,
+            friend: false, ..Default::default()
         }]);
         assert!(renderer.wants_draw_flag().load(Ordering::Acquire));
         clear_nameplates();

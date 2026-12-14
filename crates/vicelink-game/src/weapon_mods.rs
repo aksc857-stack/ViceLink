@@ -23,6 +23,9 @@ pub const INVENTORY_GET_INVENTORY_ID_FROM_PED: u64 = 0x03E8_A2D0;
 pub const INVENTORY_FIND_GUID_FROM_ITEMID: u64 = 0x03E8_9E90;
 /// `joaat("default")`, the reason scripts pass when they take a weapon.
 pub const REASON_DEFAULT: u32 = 0xE4DF_46D5;
+pub const GET_DEFAULT_AMMO_TYPE_FOR_WEAPON: u64 = 0x04A8_2C20;
+pub const GET_MAX_AMMO_BY_TYPE: u64 = 0x04A8_4070;
+pub const SET_PED_AMMO_BY_TYPE: u64 = 0x04A9_0910;
 /// Keys our array holds (the game keeps at most 40 per weapon).
 pub const CAPACITY: usize = 256;
 
@@ -75,13 +78,28 @@ pub fn remove_weapon(gt: &GameThread, base: u64, ped: ScriptHandle, weapon: u32)
     if inv < 0 {
         return false;
     }
-    let Some(guid) = natives::call(gt, base, INVENTORY_FIND_GUID_FROM_ITEMID, &[Arg::I32(inv), Arg::U32(weapon)]) else {
+    let find = || natives::call(gt, base, INVENTORY_FIND_GUID_FROM_ITEMID, &[Arg::I32(inv), Arg::U32(weapon)]).filter(|g| *g != [0, 0]);
+    let Some(guid) = find() else {
         return false;
     };
-    if guid == [0, 0] {
-        return false;
-    }
-    natives::call(gt, base, REMOVE_WEAPON_FROM_PED_BY_GUID, &[Arg::Handle(ped), Arg::U64(guid.as_ptr() as u64), Arg::U32(REASON_DEFAULT)]).is_some()
+    // The handler reads the GUID by value from slots 0-1, an optional out pointer from slot 2 and the
+    // reason from slot 3; the ped comes from the item itself (0x04A8D3D0 -> 0x04AA4F90).
+    natives::call(gt, base, REMOVE_WEAPON_FROM_PED_BY_GUID, &[Arg::U64(guid[0]), Arg::U64(guid[1]), Arg::U64(0), Arg::U32(REASON_DEFAULT)]);
+    // Its status code is not proven, so the inventory is asked again.
+    find().is_none()
+}
+
+/// Fills `ped`'s ammo for `weapon` up to the game's maximum for its ammo type. `None` when the
+/// weapon has no ammo type (melee, tools); else the amount set. Slots read from the 1.0.2.1
+/// handlers: `(weapon) -> type`, `(ped[2], *out, type) -> bool`, `(ped[2], type, amount, reason)`.
+pub fn fill_ammo(gt: &GameThread, base: u64, ped: ScriptHandle, weapon: u32) -> Option<i32> {
+    let ty = natives::call(gt, base, GET_DEFAULT_AMMO_TYPE_FOR_WEAPON, &[Arg::U32(weapon)]).map(natives::ret_u32).filter(|&t| t != 0)?;
+    let mut max: i32 = 0;
+    let ok = natives::call(gt, base, GET_MAX_AMMO_BY_TYPE, &[Arg::Handle(ped), Arg::U64(&mut max as *mut i32 as u64), Arg::U32(ty)]).is_some_and(natives::ret_bool);
+    // shortcut: 250 when the game gives no maximum for the type; raise if a type needs more.
+    let amount = if ok && max > 0 { max } else { 250 };
+    natives::call(gt, base, SET_PED_AMMO_BY_TYPE, &[Arg::Handle(ped), Arg::U32(ty), Arg::I32(amount), Arg::U32(REASON_DEFAULT)])?;
+    Some(amount)
 }
 
 #[cfg(test)]

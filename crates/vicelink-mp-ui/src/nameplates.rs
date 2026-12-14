@@ -39,7 +39,7 @@ pub const COLOR_NAMEPLATE: Rgba = Rgba::new(255, 255, 255, 240);
 pub const NAMEPLATE_FONT_BASE_PX: f32 = 13.0;
 
 /// One projected remote player nameplate published from `MainTick`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct NameplateEntry {
     /// Sanitized, truncated player name.
     pub label: String,
@@ -53,7 +53,121 @@ pub struct NameplateEntry {
     pub health_pct: Option<u8>,
     /// Friend: the name is drawn green.
     pub friend: bool,
+    /// Armour `0..=100` for a second bar (`None` or 0 = no bar, 0.20.0).
+    pub armor_pct: Option<u8>,
+    /// The player's id, shown before the name on a card (0 = a plain label: drops).
+    pub player_id: u16,
+    /// Our map waypoint: drawn as a pin with its distance (0.20.0).
+    pub waypoint: bool,
 }
+
+const BAR_ARMOR: Rgba = Rgba::new(96, 170, 255, 240);
+
+/// How strongly a plate is drawn at `dist_m`: full up close, down to 55% at the far limit.
+fn distance_alpha(dist_m: f32) -> u8 {
+    let k = ((dist_m - 40.0) / 110.0).clamp(0.0, 1.0);
+    (255.0 * (1.0 - 0.45 * k)).round() as u8
+}
+
+/// One stat bar: a dark rounded track with a thin rim, the fill with a lighter top half (a
+/// soft sheen), and the game's icon before it.
+#[allow(clippy::too_many_arguments)]
+fn stat_bar(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, row_h: f32, pct: u8, icon: u32, color: Rgba, a: u8, scale: f32) {
+    use crate::theme::fade;
+    let s = |v: f32| (v * scale).round();
+    let iw = b.push_icon_tinted(x, y, row_h, icon, fade(color, a));
+    let left = x + if iw > 0.0 { iw + s(4.0) } else { 0.0 };
+    let bw = (x + w - left).max(s(20.0)).round();
+    let bh = s(6.0).max(3.0);
+    let by = (y + (row_h - bh) * 0.5).round();
+    b.push_round_rect(left - 1.0, by - 1.0, bw + 2.0, bh + 2.0, (bh + 2.0) * 0.5, fade(Rgba::new(0, 0, 0, 150), a));
+    b.push_round_rect(left, by, bw, bh, bh * 0.5, fade(Rgba::new(255, 255, 255, 34), a));
+    let fill = (bw * f32::from(pct.min(100)) / 100.0).round();
+    if fill > 0.0 {
+        let fw = fill.max(bh);
+        b.push_round_rect(left, by, fw, bh, bh * 0.5, fade(color, a));
+        let sheen = Rgba::new(255, 255, 255, 60);
+        b.push_round_rect(left + 1.0, by + 1.0, (fw - 2.0).max(1.0), (bh * 0.4).round().max(1.0), bh * 0.25, fade(sheen, a));
+    }
+}
+
+/// A player's info over their head, with no card behind it: an id chip and the name (a star for
+/// a friend), then a heart with the health bar and a shield with the armour bar. Text and bars
+/// carry their own shadow; it all fades with distance.
+fn draw_player_card(b: &mut QuadBuilder<'_>, e: &NameplateEntry, ax: f32, ay: f32, font_px: f32, scale: f32) {
+    use crate::icons::ui;
+    use crate::theme::{self as t, fade};
+    let a = distance_alpha(e.dist_m);
+    let atlas = b.atlas();
+    let id = e.player_id.to_string();
+    let id_px = (font_px * 0.82).round();
+    let name = atlas.measure_text(font_px, &e.label);
+    let id_ext = atlas.measure_text(id_px, &id);
+    let s = |v: f32| (v * scale).round();
+    let gap = s(5.0);
+    let chip_h = (name.height + s(2.0)).round();
+    let chip_w = (id_ext.width + s(9.0)).round().max(chip_h);
+    let star = if e.friend { (name.height * 0.9).round() } else { 0.0 };
+    let row1_w = chip_w + gap + name.width + if e.friend { gap + star } else { 0.0 };
+    let bars: Vec<(u8, u32, Rgba)> = [
+        e.health_pct.map(|p| (p, u32::from(ui::HEART), health_bar_color(p))),
+        e.armor_pct.filter(|&p| p > 0).map(|p| (p, u32::from(ui::SHIELD), BAR_ARMOR)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let row_h = s(11.0);
+    let row_gap = s(3.0);
+    let bar_w = s(92.0);
+    let h = (chip_h + bars.len() as f32 * (row_h + row_gap)).round();
+    let top = (ay - h).round();
+    // Row 1: id chip, name, friend star.
+    let mut cx = (ax - row1_w * 0.5).round();
+    b.push_round_rect(cx, top, chip_w, chip_h, s(5.0), fade(t::alpha(t::ACCENT, 150), a));
+    b.push_text((cx + (chip_w - id_ext.width) * 0.5).round(), (top + (chip_h - id_ext.height) * 0.5).round(), id_px, &id, fade(t::TEXT, a), false);
+    cx += chip_w + gap;
+    let name_col = if e.friend { COLOR_NAMEPLATE_FRIEND } else { COLOR_NAMEPLATE };
+    b.push_text(cx, (top + (chip_h - name.height) * 0.5).round(), font_px, &e.label, fade(name_col, a), true);
+    if e.friend {
+        b.push_icon_tinted((cx + name.width + gap).round(), (top + (chip_h - star) * 0.5).round(), star, u32::from(ui::STAR), fade(COLOR_NAMEPLATE_FRIEND, a));
+    }
+    // Rows 2-3: icon + bar, centred under the name.
+    let mut ry = top + chip_h + row_gap;
+    for (pct, icon, color) in bars {
+        stat_bar(b, (ax - bar_w * 0.5).round(), ry, bar_w, row_h, pct, icon, color, a, scale);
+        ry += row_h + row_gap;
+    }
+}
+
+/// The waypoint: the game's own map pin in rose over the spot, the distance on a glass pill
+/// above it. Without the icons file a drawn pin stands in.
+fn draw_waypoint_pin(b: &mut QuadBuilder<'_>, e: &NameplateEntry, ax: f32, ay: f32, font_px: f32, scale: f32) {
+    // 0.20.0 (after the test): the game's pin in a calm gold, the distance as plain text with a
+    // shadow above it, no card: like the money, it sits on the world instead of covering it.
+    let s = |v: f32| (v * scale).round();
+    let ih = s(28.0);
+    let top = ay - ih;
+    let iw = crate::icons::icon_atlas().map_or(0.0, |at| (ih * at.aspect(u32::from(crate::icons::ui::PIN))).round());
+    let drawn = iw > 0.0 && b.push_icon_tinted((ax - iw * 0.5).round(), top, ih, u32::from(crate::icons::ui::PIN), WAYPOINT) > 0.0;
+    if !drawn {
+        let r = s(8.0);
+        let cy = top + r;
+        let rows = (r * 1.2).round().max(4.0) as i32;
+        for i in 0..rows {
+            let w = (r * 1.3 * (1.0 - i as f32 / rows as f32)).max(1.0);
+            b.push_rect((ax - w * 0.5).round(), cy + r * 0.6 + i as f32, w.round(), 1.0, WAYPOINT);
+        }
+        b.push_round_rect(ax - r, cy - r, r * 2.0, r * 2.0, r, WAYPOINT);
+        let dot = (r * 0.45).round().max(2.0);
+        b.push_round_rect(ax - dot, cy - dot, dot * 2.0, dot * 2.0, dot, Rgba::new(20, 16, 8, 230));
+    }
+    let px = (font_px * 0.95).round();
+    let ext = b.atlas().measure_text(px, &e.label);
+    b.push_text((ax - ext.width * 0.5).round(), (top - s(4.0) - ext.height).round(), px, &e.label, COLOR_NAMEPLATE, true);
+}
+
+/// The waypoint pin's colour: a calm gold, apart from the rose of the menus.
+const WAYPOINT: Rgba = Rgba::new(242, 196, 84, 245);
 
 /// Friend name color (matches the menu's signal green).
 pub const COLOR_NAMEPLATE_FRIEND: Rgba = Rgba::new(120, 230, 150, 245);
@@ -162,6 +276,14 @@ pub fn build_nameplate_quads(
             continue;
         }
 
+        if entry.waypoint {
+            draw_waypoint_pin(&mut builder, entry, anchor_x, anchor_y, font_px, scale);
+            continue;
+        }
+        if entry.player_id != 0 {
+            draw_player_card(&mut builder, entry, anchor_x, anchor_y, font_px, scale);
+            continue;
+        }
         let color = if entry.friend { COLOR_NAMEPLATE_FRIEND } else { COLOR_NAMEPLATE };
         if let Some(pct) = entry.health_pct {
             let bw = (46.0 * scale).round().max(ext.width.min(80.0 * scale)).round();
@@ -358,7 +480,7 @@ mod tests {
                 ndc_y: 0.0,
                 dist_m: 12.0,
                 health_pct: None,
-                friend: false,
+                friend: false, ..Default::default()
             },
             // Off-screen right (aspect 16/9 = 1.777, x_by_aspect 3.0 -> ndc_x > 1.0).
             NameplateEntry {
@@ -367,7 +489,7 @@ mod tests {
                 ndc_y: 0.0,
                 dist_m: 15.0,
                 health_pct: None,
-                friend: false,
+                friend: false, ..Default::default()
             },
             // Off-screen top (ndc_y > 1.0).
             NameplateEntry {
@@ -376,7 +498,7 @@ mod tests {
                 ndc_y: 1.2,
                 dist_m: 20.0,
                 health_pct: None,
-                friend: false,
+                friend: false, ..Default::default()
             },
         ];
 
@@ -415,7 +537,7 @@ mod tests {
             ndc_y: 0.0,
             dist_m: 5.0,
             health_pct: pct,
-            friend: false,
+            friend: false, ..Default::default()
         };
         let plain = build_nameplate_quads(&[e(None)], &atlas, 1920, 1080, 160).len();
         let full = build_nameplate_quads(&[e(Some(80))], &atlas, 1920, 1080, 160);
@@ -442,7 +564,7 @@ mod tests {
             ndc_y: 0.2,
             dist_m: 8.5,
             health_pct: None,
-                friend: false,
+                friend: false, ..Default::default()
         }];
         publish_nameplates(&sample);
         assert_eq!(active_nameplate_count(), 1);

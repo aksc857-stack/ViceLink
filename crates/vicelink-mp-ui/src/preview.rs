@@ -396,11 +396,14 @@ mod tests {
             .with_people(vec![VoiceRow { name: "Nova".into(), me: true }, VoiceRow { name: "Kai".into(), me: false }], None)
             .with_duel(None, Some("E\tKai".into()));
         h.status.as_mut().unwrap().event = Some("Remy is now the host".into());
+        h.announcement = Some(crate::model::Announcement { text: "Car meet at the pier in 5 minutes: bring your best ride, prizes for the top three".into(), alpha: 255, slide: 0 });
+        h.money = Some(crate::model::MoneyView { cash: 12_450, bank: 85_000, alpha: 255, change: Some((500, 0, 255)) });
         hud.set_hud(h);
         let plates = vec![
-            NameplateEntry { label: "Kai".into(), x_by_aspect: -0.35, ndc_y: 0.05, dist_m: 12.0, health_pct: Some(82), friend: true },
-            NameplateEntry { label: "Remy".into(), x_by_aspect: 0.55, ndc_y: 0.12, dist_m: 20.0, health_pct: Some(34), friend: false },
-            NameplateEntry { label: "Lumi".into(), x_by_aspect: 0.1, ndc_y: 0.2, dist_m: 30.0, health_pct: None, friend: false },
+            NameplateEntry { label: "Kai".into(), x_by_aspect: -0.35, ndc_y: 0.05, dist_m: 12.0, health_pct: Some(82), friend: true, armor_pct: Some(60), player_id: 3, ..Default::default() },
+            NameplateEntry { label: "Remy".into(), x_by_aspect: 0.55, ndc_y: 0.12, dist_m: 20.0, health_pct: Some(34), friend: false, player_id: 12, ..Default::default() },
+            NameplateEntry { label: "240 m".into(), x_by_aspect: 0.95, ndc_y: -0.1, dist_m: 120.0, waypoint: true, ..Default::default() },
+            NameplateEntry { label: "Lumi".into(), x_by_aspect: 0.1, ndc_y: 0.2, dist_m: 30.0, health_pct: None, friend: false, ..Default::default() },
         ];
         v.push(("07-hud-live", hud, plates));
 

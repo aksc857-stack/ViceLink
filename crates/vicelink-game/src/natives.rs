@@ -98,6 +98,8 @@ pub fn call(_gt: &GameThread, title_base: u64, handler_rva: u64, args: &[Arg]) -
             return None;
         }
     }
+    // A crash inside the game's handler names it in the crash log (open steps).
+    let _s = vicelink_diag::quiet_n("native", handler_rva);
     let (packed, n) = pack_args(args)?;
     let mut slots = Slots(packed);
     let mut ret = Ret([0; 2]);

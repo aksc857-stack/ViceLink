@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -84,6 +84,9 @@ pub struct InputSuppressState {
     /// Optional XInput toggle-chord mask (e.g. `RB | DPAD_LEFT = 0x0204`, `RB | DPAD_RIGHT = 0x0208`).
     /// When all bits in this mask are down simultaneously, the D-Pad bit (`& 0x000F`) is stripped.
     pub block_pad_toggle_chord: AtomicU32,
+    /// Keeps mouse buttons, movement and wheel from the host (raw input and mouse `VK_*`) while a
+    /// menu uses the mouse; the movement is kept for the menu ([`take_menu_mouse`]).
+    pub block_mouse: AtomicBool,
 }
 
 impl InputSuppressState {
@@ -98,6 +101,7 @@ impl InputSuppressState {
             block_dpad: AtomicBool::new(false),
             block_pad_capture: AtomicBool::new(false),
             block_pad_toggle_chord: AtomicU32::new(0),
+            block_mouse: AtomicBool::new(false),
         }
     }
 }
@@ -253,6 +257,8 @@ pub(crate) fn any_blocks_vk(mapping: &SharedMapping, vk: u32) -> bool {
                         blocked = true;
                     } else if st.block_menu_nav.load(Ordering::Acquire) && is_menu_nav_vk(vk) {
                         blocked = true;
+                    } else if st.block_mouse.load(Ordering::Acquire) && matches!(vk, 0x01 | 0x02 | 0x04..=0x06) {
+                        blocked = true;
                     }
                 }
             }
@@ -273,6 +279,66 @@ pub(crate) fn any_blocks_vk(mapping: &SharedMapping, vk: u32) -> bool {
         }
     }
     false
+}
+
+/// Returns `true` if ANY active registered DLL keeps the mouse from the host.
+pub(crate) fn any_blocks_mouse(mapping: &SharedMapping) -> bool {
+    let ih = &mapping.shared().input;
+    for slot in &ih.slots {
+        if slot.active.load(Ordering::Acquire) == 0 {
+            continue;
+        }
+        slot.in_flight.fetch_add(1, Ordering::AcqRel);
+        let st_ptr = slot.state_ptr.load(Ordering::Acquire);
+        let blocked = slot.active.load(Ordering::Acquire) != 0
+            && st_ptr != 0
+            && unsafe { &*(st_ptr as *const InputSuppressState) }.block_mouse.load(Ordering::Acquire);
+        slot.in_flight.fetch_sub(1, Ordering::AcqRel);
+        if blocked {
+            return true;
+        }
+    }
+    false
+}
+
+/// Mouse input taken from the host while blocked: movement, buttons pressed, wheel.
+static MENU_MOUSE_DX: AtomicI32 = AtomicI32::new(0);
+static MENU_MOUSE_DY: AtomicI32 = AtomicI32::new(0);
+static MENU_MOUSE_DOWNS: AtomicU32 = AtomicU32::new(0);
+static MENU_MOUSE_WHEEL: AtomicI32 = AtomicI32::new(0);
+
+/// Raw mouse button-down flags: left, right, middle, X1, X2.
+pub const RI_MOUSE_DOWNS: u16 = 0x0001 | 0x0004 | 0x0010 | 0x0040 | 0x0100;
+const RI_MOUSE_WHEELS: u16 = 0x0400 | 0x0800;
+
+/// Takes the mouse input gathered since the last call: `(dx, dy, button-down flags, wheel)`.
+/// Down flags use [`RI_MOUSE_DOWNS`] bits (`0x1` left, `0x4` right); the wheel is in notches * 120.
+pub fn take_menu_mouse() -> (i32, i32, u32, i32) {
+    (
+        MENU_MOUSE_DX.swap(0, Ordering::AcqRel),
+        MENU_MOUSE_DY.swap(0, Ordering::AcqRel),
+        MENU_MOUSE_DOWNS.swap(0, Ordering::AcqRel),
+        MENU_MOUSE_WHEEL.swap(0, Ordering::AcqRel),
+    )
+}
+
+/// Keeps one raw mouse packet from the host and stores it for the menu. Button releases still
+/// pass, so a button held when the menu opened is never left stuck down in the game.
+fn take_raw_mouse(m: &mut RawMouse) {
+    if m.us_flags & 1 == 0 {
+        MENU_MOUSE_DX.fetch_add(m.l_last_x, Ordering::AcqRel);
+        MENU_MOUSE_DY.fetch_add(m.l_last_y, Ordering::AcqRel);
+    }
+    MENU_MOUSE_DOWNS.fetch_or(u32::from(m.us_button_flags & RI_MOUSE_DOWNS), Ordering::AcqRel);
+    if m.us_button_flags & 0x0400 != 0 {
+        MENU_MOUSE_WHEEL.fetch_add(i32::from(m.us_button_data as i16), Ordering::AcqRel);
+    }
+    m.l_last_x = 0;
+    m.l_last_y = 0;
+    m.us_button_flags &= !(RI_MOUSE_DOWNS | RI_MOUSE_WHEELS);
+    if m.us_button_flags == 0 {
+        m.us_button_data = 0;
+    }
 }
 
 /// Returns `true` if ANY active registered DLL suppresses `WM_CHAR` / `WM_SYSCHAR`.
@@ -1371,6 +1437,27 @@ pub struct RawInputKeyboardPacket {
     pub keyboard: RawKeyboard,
 }
 
+/// `RAWMOUSE` (the button flags/data form of its union).
+#[repr(C)]
+pub struct RawMouse {
+    pub us_flags: u16,
+    pub _pad: u16,
+    pub us_button_flags: u16,
+    pub us_button_data: u16,
+    pub ul_raw_buttons: u32,
+    pub l_last_x: i32,
+    pub l_last_y: i32,
+    pub ul_extra_information: u32,
+}
+
+#[repr(C)]
+pub struct RawInputMousePacket {
+    pub header: RawInputHeader,
+    pub mouse: RawMouse,
+}
+
+const RIM_TYPEMOUSE: u32 = 0;
+
 #[repr(C)]
 pub struct XInputGamepad {
     pub w_buttons: u16,
@@ -1703,6 +1790,13 @@ pub unsafe extern "system" fn hook_get_raw_input_data(
     let Ok(hub) = HookHub::attach_or_create() else {
         return res;
     };
+    let dw_type = unsafe { (*(p_data as *const RawInputHeader)).dw_type };
+    if dw_type == RIM_TYPEMOUSE {
+        if (res as usize) >= std::mem::size_of::<RawInputMousePacket>() && hub.blocks_mouse() {
+            take_raw_mouse(unsafe { &mut (*(p_data as *mut RawInputMousePacket)).mouse });
+        }
+        return res;
+    }
     let pkt = unsafe { &mut *(p_data as *mut RawInputKeyboardPacket) };
     if pkt.header.dw_type == RIM_TYPEKEYBOARD {
         let vkey = u32::from(pkt.keyboard.vkey);
@@ -2342,5 +2436,23 @@ mod ps_hid_tests {
             match_iat_by_name("kernel32.dll", "CloseHandle"),
             Some(IatHookTarget::CloseHandle)
         );
+    }
+}
+
+#[cfg(test)]
+mod menu_mouse_tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_mouse_packet_is_stored_and_only_releases_pass() {
+        let _ = take_menu_mouse();
+        // left down + right up + wheel one notch down, moved (5, -3)
+        let mut m = RawMouse { us_flags: 0, _pad: 0, us_button_flags: 0x0001 | 0x0008 | 0x0400, us_button_data: (-120i16) as u16, ul_raw_buttons: 0, l_last_x: 5, l_last_y: -3, ul_extra_information: 0 };
+        take_raw_mouse(&mut m);
+        assert_eq!((m.l_last_x, m.l_last_y), (0, 0), "the host sees no movement");
+        assert_eq!(m.us_button_flags, 0x0008, "only the release reaches the host");
+        assert_eq!(take_menu_mouse(), (5, -3, 0x0001, -120));
+        assert_eq!(take_menu_mouse(), (0, 0, 0, 0), "taken once");
+        assert_eq!(std::mem::size_of::<RawInputMousePacket>(), 48, "RAWINPUTHEADER 24 + RAWMOUSE 24 on x64");
     }
 }
