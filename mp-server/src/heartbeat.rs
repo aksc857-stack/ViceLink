@@ -488,6 +488,7 @@ mod tests {
             public: true,
             uses_tunnel: false,
             coop: false,
+            password: false,
             port: 27460,
             ws_port: None,
             tunnel_url: None,

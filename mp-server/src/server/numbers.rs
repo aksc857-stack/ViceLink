@@ -88,6 +88,14 @@ impl PlayerBook {
         self.by_key.iter().find(|(_, e)| e.number == number).map(|(k, e)| (k.as_str(), e))
     }
 
+    pub fn number_of(&self, key: &str) -> Option<u32> {
+        self.by_key.get(key).map(|e| e.number)
+    }
+
+    pub fn name_of_key(&self, key: &str) -> Option<&str> {
+        self.by_key.get(key).map(|e| e.name.as_str())
+    }
+
     fn save(&mut self) {
         let Some(f) = &self.file else { return };
         let mut rows: Vec<(&String, &Entry)> = self.by_key.iter().collect();

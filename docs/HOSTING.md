@@ -69,7 +69,7 @@ A VPS gives a fixed address and plain UDP straight to the server, which is the s
 | One command without the console | `echo "say Back in 5 minutes" \| sudo tee /opt/vicelink/data/console.cmd` |
 | Stop / start | `cd /opt/vicelink/src/mp-server/deploy && sudo docker compose stop` / `sudo docker compose up -d` |
 
-Everything the server keeps is in `/opt/vicelink/data`: `server.ini` (settings), `bans.txt`, `economy.txt` (money and weapons of every player), `server.id` (the server's identity in the public list), `logs/` and `backups/`. Settings in `.env` (name, players, listed, address) win over the same settings in `server.ini`.
+Everything the server keeps is in `/opt/vicelink/data`: `server.ini` (settings), `bans.txt`, `economy.txt` (money and weapons of every player), `players.txt` (player numbers), `staff.txt` (staff roles), `audit.txt` (what the staff did), `reports.txt` (player reports), `server.id` (the server's identity in the public list), `logs/` and `backups/`. Settings in `.env` (name, players, listed, address) win over the same settings in `server.ini`.
 
 ### 3.3 Without Docker (systemd)
 
@@ -109,15 +109,45 @@ Every line typed in the console (or written to `console.cmd`) runs as the owner,
 | `who` | Who can join right now, and why |
 | `invite` | The line to send a friend |
 | `say <text>`, `announce <text>` | Message to everyone as "Server" |
-| `kick <player> [reason]`, `ban <player or name> [reason]`, `unban <name>`, `bans` | Moderation (`ban` also works for someone offline) |
+| `kick <player> [reason]` | Kick (they can join again) |
+| `ban <player> [30m\|2h\|7d\|2w\|perm] [reason]`, `unban <name\|number\|#ban id>`, `bans` | Bans with an end time and a reason (no time = permanent). `ban` also works for someone offline, by player number or name |
+| `player <number>` | Who has that player number, their role and ban |
+| `staff`, `staff add <player> <role>`, `staff remove <player>`, `staff perms <player> +ban -kick` | Staff (see below) |
+| `audit [n]`, `undo <id>`, `reports [n]` | What the staff did, undo it, player reports |
+| `password <new>`, `password off` | Change the join password now (saved to `server.ini`; see Private server) |
 | `money <player>`, `inv <player>`, `give`/`take <player> cash\|bank <amount>`, `give`/`take <player> weapon <name>` | Economy |
 | `save` | Write bans and economy to disk now |
-| `backup` | Copy `server.ini`, `bans.txt`, `economy.txt` and `server.id` to `backups/<date>_<time>/` (the last 14 are kept) |
+| `backup` | Copy `server.ini`, `bans.txt`, `economy.txt`, `players.txt`, `staff.txt`, `audit.txt`, `reports.txt` and `server.id` to `backups/<date>_<time>/` (the last 14 are kept) |
 | `update-notice <seconds> <reason>` | Countdown for every player ("Server update in 60 s: <reason>" at 60, 30, 10, 5 to 1 s), then a clean stop |
 | `update-cancel` | Stop the countdown |
 | `stop` | Clean stop |
 
-Admins in game can use `/update-notice` and `/update-cancel` too, after `/login`.
+`<player>` is a name, a player number (`17` or `No.17`, shown in `/players`) or `#` and the session id.
+
+Staff in game use the same commands with `/` in front (`/ban 17 7d spam`), as far as their role allows. `/help` shows each player only what they may do.
+
+### Staff, bans and reports
+
+- **Roles:** Owner > Admin > Moderator > Helper.
+  - Owner: everything. Admin: everything except changing the staff. Moderator: kick, ban (up to 30 days), unban, tp, bring, spectate, invisible, inventory, announce, logs. Helper: kick, tp, spectate, logs.
+  - Change one member: `staff perms <player> +ban_perm -kick`. Permissions: `kick ban ban_perm unban tp bring invisible noclip spectate economy see_inventory announce rules staff logs update`.
+  - Nobody acts on someone of the same or a higher rank. Only the console acts on an owner.
+- **Owners** are set in `server.ini`: `owners = fluxer:123, fluxer:456`. A signed-in player sees their id with `/whoami`. Other staff: `staff add <player> admin|moderator|helper` (kept in `staff.txt`).
+- Staff are known by their Vice Link account. A server with no account checks knows them by name only, so anyone using that name gets the role: keep accounts on.
+- `admin_password` still works: `/login <password>` makes a player Admin until they leave.
+- **Bans** hold the account, the name and the address. A banned player sees until when and why. Timed bans end by themselves.
+- **`audit.txt`** has one line per staff action. `undo <id>` reverses a ban, an unban or a staff change (a kick can't be undone).
+- **`/report <player> <what happened>`** (once a minute per player) goes to `reports.txt` and to staff online with the `logs` permission.
+
+### Private server
+
+Only players who know the password get in:
+
+1. In `server.ini` set `private = true` and `password = <a strong password>`. With `private = true` and no password the server does not start.
+2. Give the password only to your players. They type it on the Join page.
+3. Change it any time in the console: `password <new>`. Players already in stay. `password off` only works with `private = false`.
+
+5 wrong passwords in 10 minutes from one address or one name wait 15 minutes (the player is told how long). This is not a ban and is forgotten at restart. Wrong `/login` passwords are limited the same way.
 
 A clean stop (`stop`, the end of a countdown, Ctrl+C, `docker stop`, `systemctl stop`) saves, tells the players, removes the server from the public list and exits with code 0.
 
@@ -152,7 +182,7 @@ On Windows: write `update-notice 60 <reason>` to `console.cmd`, wait for the tas
 - Open only SSH and the game's UDP port.
 - Keep automatic security updates on.
 - Use a strong `admin_password` in `server.ini`, or leave it empty and use only the console.
-- Never share `server.ini`, `server.id`, `bans.txt` or `economy.txt`. `server.id` holds the secret that proves the list entry is yours.
+- Never share `server.ini`, `server.id`, `bans.txt`, `economy.txt`, `players.txt`, `staff.txt`, `audit.txt` or `reports.txt`. `server.id` holds the secret that proves the list entry is yours.
 - The server never writes secrets on a command line or in its log.
 
 ## 9. Hosting from home without opening ports (fallback)

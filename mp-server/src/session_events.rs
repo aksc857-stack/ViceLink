@@ -97,6 +97,70 @@ pub enum SessionEvent {
     FreeTools { on: bool },
     /// The server restarts for an update in `secs` seconds, for `reason` (`0`: cancelled).
     UpdateNotice { secs: u32, reason: String },
+    /// Our staff role on this server ([`role`]) and permission bits ([`perm`]) (0.20.0).
+    /// Only for showing buttons: the server checks every command itself.
+    Role { role: u8, perms: u32 },
+}
+
+/// Staff roles in `$VLMP:ROLE` (higher outranks lower).
+pub mod role {
+    pub const PLAYER: u8 = 0;
+    pub const HELPER: u8 = 1;
+    pub const MODERATOR: u8 = 2;
+    pub const ADMIN: u8 = 3;
+    pub const OWNER: u8 = 4;
+    /// Names by role number, as typed in commands and `staff.txt`.
+    pub const NAMES: [&str; 5] = ["player", "helper", "moderator", "admin", "owner"];
+}
+
+/// Staff permission bits in `$VLMP:ROLE`.
+pub mod perm {
+    pub const KICK: u32 = 1 << 0;
+    pub const BAN: u32 = 1 << 1;
+    /// Permanent bans (and timed bans longer than 30 days).
+    pub const BAN_PERM: u32 = 1 << 2;
+    pub const UNBAN: u32 = 1 << 3;
+    /// `/tp` without asking.
+    pub const TP: u32 = 1 << 4;
+    pub const BRING: u32 = 1 << 5;
+    pub const INVISIBLE: u32 = 1 << 6;
+    pub const NOCLIP: u32 = 1 << 7;
+    pub const SPECTATE: u32 = 1 << 8;
+    /// `/give`, `/take`.
+    pub const ECONOMY: u32 = 1 << 9;
+    /// `/inv`.
+    pub const SEE_INVENTORY: u32 = 1 << 10;
+    pub const ANNOUNCE: u32 = 1 << 11;
+    /// Server rules (and `/duelrules`).
+    pub const RULES: u32 = 1 << 12;
+    /// `/staff add|remove|perms`.
+    pub const STAFF: u32 = 1 << 13;
+    /// `/audit`, `/reports`, report alerts.
+    pub const LOGS: u32 = 1 << 14;
+    /// `/update-notice`, `/update-cancel`.
+    pub const UPDATE: u32 = 1 << 15;
+    pub const ALL: u32 = (1 << 16) - 1;
+    /// Names in bit order, as typed in `/staff perms <player> +ban -kick`.
+    pub const NAMES: [&str; 16] = [
+        "kick", "ban", "ban_perm", "unban", "tp", "bring", "invisible", "noclip", "spectate", "economy", "see_inventory", "announce", "rules", "staff", "logs",
+        "update",
+    ];
+
+    /// The bit called `name` (case ignored).
+    pub fn by_name(name: &str) -> Option<u32> {
+        NAMES.iter().position(|n| n.eq_ignore_ascii_case(name)).map(|i| 1 << i)
+    }
+
+    /// `kick, ban, ...` for the bits in `bits`.
+    pub fn names(bits: u32) -> String {
+        let v: Vec<&str> = NAMES.iter().enumerate().filter(|(i, _)| bits & (1 << i) != 0).map(|(_, n)| *n).collect();
+        if v.is_empty() { "none".to_owned() } else { v.join(", ") }
+    }
+}
+
+/// `$VLMP:ROLE:<role>:<perms hex>`.
+pub fn encode_role(role: u8, perms: u32) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}ROLE:{role}:{perms:x}") }
 }
 
 /// Most attachment keys one `$VLMP:EG` / `$VLMP:EDS` line (or a `/drop` command) carries
@@ -566,6 +630,11 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
             let (secs, reason) = body.split_once(':')?;
             Some(SessionEvent::UpdateNotice { secs: secs.parse().ok()?, reason: unescape_field(reason)? })
         }
+        "ROLE" => {
+            let (r, p) = body.split_once(':')?;
+            let role = r.parse::<u8>().ok().filter(|&r| r <= role::OWNER)?;
+            Some(SessionEvent::Role { role, perms: u32::from_str_radix(p, 16).ok()? })
+        }
         "S" => Some(SessionEvent::SpawnPoints(
             body.split(';').filter(|s| !s.is_empty()).map(parse_point).collect::<Option<Vec<_>>>()?,
         )),
@@ -624,6 +693,20 @@ mod tests {
         for on in [true, false] {
             assert_eq!(decode_session_event(&server_ev(encode_free_tools(on))), Some(SessionEvent::FreeTools { on }));
         }
+    }
+
+    #[test]
+    fn role_roundtrips_and_perm_names_parse() {
+        let d = |p| decode_session_event(&server_ev(p));
+        assert_eq!(d(encode_role(role::OWNER, perm::ALL)), Some(SessionEvent::Role { role: 4, perms: 0xffff }));
+        assert_eq!(d(encode_role(role::PLAYER, 0)), Some(SessionEvent::Role { role: 0, perms: 0 }));
+        assert_eq!(d(EventPayload::Chat { text: "$VLMP:ROLE:9:1".into() }), None, "no such role");
+        assert_eq!(d(EventPayload::Chat { text: "$VLMP:ROLE:1:zz".into() }), None);
+        assert_eq!(perm::by_name("BAN_PERM"), Some(perm::BAN_PERM));
+        assert_eq!(perm::by_name("update"), Some(perm::UPDATE));
+        assert_eq!(perm::by_name("fly"), None);
+        assert_eq!(perm::names(perm::KICK | perm::LOGS), "kick, logs");
+        assert_eq!(perm::NAMES.len(), perm::ALL.count_ones() as usize);
     }
 
     #[test]

@@ -284,11 +284,23 @@ pub struct Config {
     pub economy_file: Option<PathBuf>,
     /// `players.txt`: player numbers (0.20.0).
     pub players_file: Option<PathBuf>,
+    /// Staff roles (`staff.txt`), staff actions (`audit.txt`) and player reports (`reports.txt`), 0.20.0.
+    pub staff_file: Option<PathBuf>,
+    pub audit_file: Option<PathBuf>,
+    pub reports_file: Option<PathBuf>,
+    /// Owners (0.20.0): account ids (`fluxer:<sub>`), or `name:<name>` keys on a server without
+    /// account checks. Owners can do everything and only the console can act on them.
+    pub owners: Vec<String>,
     /// When `true`, `HELLO::mp_version` must exactly match [`vicelink_mp_proto::MP_VERSION`].
     /// When `false` (default), non-empty versions only need to match the major version number.
     pub strict_mp_version: bool,
     /// Password every joining client must send in `HELLO` (empty = open server).
     pub password: String,
+    /// Private server (0.20.0): only players with the join `password` get in; the server
+    /// refuses to start without one.
+    pub private: bool,
+    /// The `server.ini` this came from (dedicated server), for `password <new>`.
+    pub ini_file: Option<PathBuf>,
     /// Enable Cloudflare Tunnel hosting (`cloudflared` + loopback WebSocket bridge).
     pub tunnel: bool,
     /// Start the loopback WebSocket bridge even when `tunnel == false` (useful for tests or
@@ -358,8 +370,14 @@ impl Default for Config {
             bans_file: None,
             economy_file: None,
             players_file: None,
+            staff_file: None,
+            audit_file: None,
+            reports_file: None,
+            owners: Vec::new(),
             strict_mp_version: false,
             password: String::new(),
+            private: false,
+            ini_file: None,
             tunnel: false,
             ws_bridge: false,
             ws_port: 0,
@@ -408,9 +426,23 @@ require_character = false
 ; Reach of nearby chat (/l message) in metres.
 nearby_chat_m = 40
 
-; Password for /login in chat. An admin can /kick, /ban, /unban and /announce. Leave blank to
-; have no admins. Bans are kept in bans.txt next to this file.
+; Password for /login in chat: whoever types it is Admin until they leave. Leave blank to have
+; no password admins. Bans are kept in bans.txt next to this file.
 ; admin_password =
+
+; Join password: players type it on the Join page. Empty = anyone with the address can join.
+; Change it while running with the console command: password <new> (or password off).
+; password =
+
+; Private server: nobody joins without the password above, and the server will not start
+; without one. 5 wrong passwords in 10 minutes from one address or name wait 15 minutes.
+private = false
+
+; Owners: can do everything, and only the console can act on them. Their account ids, comma
+; separated (a player sees theirs with /whoami when signed in), e.g. owners = fluxer:123, fluxer:456
+; Other staff (Admin, Moderator, Helper) are added with /staff add <player> <role> or the
+; console, and kept in staff.txt next to this file.
+; owners =
 
 ; Proximity voice: how far players hear each other, in metres (0 turns voice off).
 voice_range_m = 60
@@ -581,6 +613,19 @@ impl Config {
             "admin_password" => {
                 self.admin_password = v.trim().to_owned();
             }
+            "password" => {
+                self.password = valid_password(v.trim())?.to_owned();
+            }
+            "private" => {
+                self.private = parse_bool(v).ok_or_else(|| format!("private: true or false, not {v}"))?;
+            }
+            "owners" | "owner" => {
+                let mut list = Vec::new();
+                for o in v.split(',').map(str::trim).filter(|o| !o.is_empty()) {
+                    list.push(crate::server::staff_key(o).ok_or_else(|| format!("owners: {o} is not an account id (fluxer:<number>) or name:<name>"))?);
+                }
+                self.owners = list;
+            }
             // 0.9.0: renamed so the 0.8.0 template's `npc_sync = true` turns off; old key ignored.
             "npc_sync" => {}
             "shared_npcs" => {
@@ -697,7 +742,19 @@ impl Config {
         Ok(())
     }
 
-    /// Reads `path`, or writes [`DEFAULT_INI`] if missing.
+    /// Players need a password to join (for the server list's lock icon).
+    pub fn needs_password(&self) -> bool {
+        self.private || !self.password.is_empty()
+    }
+
+    /// Settings the server can't start with.
+    pub fn check_start(&self) -> Result<(), String> {
+        if self.private && self.password.is_empty() {
+            return Err("private = true needs a join password: set password = <something> in server.ini (or private = false)".into());
+        }
+        Ok(())
+    }
+
     /// Co-op sessions hold [`COOP_MAX_PLAYERS`] at most (the story world is shared with each of them).
     pub fn cap_coop_players(&mut self) {
         if self.coop {
@@ -708,6 +765,10 @@ impl Config {
     pub fn load_or_create(path: &Path) -> (Self, Vec<String>) {
         let mut cfg = Self { bans_file: Some(path.with_file_name("bans.txt")), economy_file: Some(path.with_file_name("economy.txt")),
             players_file: Some(path.with_file_name("players.txt")),
+            staff_file: Some(path.with_file_name("staff.txt")),
+            audit_file: Some(path.with_file_name("audit.txt")),
+            reports_file: Some(path.with_file_name("reports.txt")),
+            ini_file: Some(path.to_path_buf()),
             ..Self::default()
         };
         if let Ok(text) = std::fs::read_to_string(path) {
@@ -743,6 +804,40 @@ impl Config {
     }
 }
 
+/// A join password `server.ini` can hold: no `;` (starts a comment there), no control
+/// characters, at most 64 bytes.
+pub fn valid_password(p: &str) -> Result<&str, String> {
+    if p.contains(';') || p.chars().any(char::is_control) || p.len() > 64 {
+        return Err("password: at most 64 bytes, no ; and no control characters".into());
+    }
+    Ok(p)
+}
+
+/// `text` (an INI file) with `key = value` set: the first line setting `key` is replaced (its
+/// trailing `; comment` kept), else a commented-out `; key =` line, else the line goes before
+/// the first `[section]`. Every other line, comments included, stays as it was.
+pub fn set_ini_value(text: &str, key: &str, value: &str) -> String {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let key_of = |l: &str| l.split(';').next().and_then(|b| b.split_once('=')).map(|(k, _)| k.trim().to_ascii_lowercase());
+    let new_line = format!("{key} = {value}");
+    if let Some(i) = lines.iter().position(|l| key_of(l).as_deref() == Some(key)) {
+        let comment = lines[i].find(';').map(|c| format!(" {}", lines[i][c..].trim_end())).unwrap_or_default();
+        lines[i] = format!("{new_line}{comment}");
+    } else if let Some(i) = lines.iter().position(|l| {
+        let t = l.trim_start();
+        t.starts_with(';') && key_of(t.trim_start_matches(';')).as_deref() == Some(key)
+    }) {
+        lines[i] = new_line;
+    } else {
+        let at = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
+        lines.insert(at, new_line);
+    }
+    let mut out = lines.join(eol);
+    out.push_str(eol);
+    out
+}
+
 /// Default INI path (`vicelink-mp-server.ini` beside the executable).
 pub fn default_ini_path() -> PathBuf {
     std::env::current_exe()
@@ -755,6 +850,33 @@ pub fn default_ini_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_needs_a_password_and_passwords_are_ini_safe() {
+        let mut cfg = Config::default();
+        assert!(cfg.apply_ini("private = true").is_empty());
+        assert!(cfg.check_start().is_err());
+        assert!(cfg.needs_password());
+        assert!(cfg.apply_ini("password = hunter2  ; the comment").is_empty());
+        assert_eq!(cfg.password, "hunter2");
+        assert!(cfg.check_start().is_ok());
+        assert!(cfg.set("password", "a;b").is_err());
+        assert!(!Config::default().needs_password());
+    }
+
+    #[test]
+    fn set_ini_value_keeps_comments() {
+        let text = "; top\nname = X\n; password =\nport = 1 ; keep me\n[network]\ntunnel = false\n";
+        let a = set_ini_value(text, "password", "pw");
+        assert_eq!(a, "; top\nname = X\npassword = pw\nport = 1 ; keep me\n[network]\ntunnel = false\n");
+        let b = set_ini_value(&a, "password", "");
+        assert!(b.contains("\npassword = \n"));
+        assert!(set_ini_value(text, "port", "2").contains("port = 2 ; keep me"));
+        assert_eq!(set_ini_value("a = 1\r\n[n]\r\n", "private", "true"), "a = 1\r\nprivate = true\r\n[n]\r\n");
+        let mut cfg = Config::default();
+        assert!(cfg.apply_ini(&set_ini_value(DEFAULT_INI, "password", "pw")).is_empty());
+        assert_eq!(cfg.password, "pw");
+    }
 
     #[test]
     fn default_ini_parses_cleanly() {

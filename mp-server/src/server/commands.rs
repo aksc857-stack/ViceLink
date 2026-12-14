@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Chat commands (0.5.0): `/w` `/me` `/l` `/players` `/help`, and for admins (`/login`)
-//! `/kick` `/ban` `/unban` `/announce`. Only clients that negotiated [`caps::SERVER_EXTRAS`] send
+//! Chat commands (0.5.0): `/w` `/me` `/l` `/players` `/help`, and for staff (0.20.0, roles in
+//! `staff.rs`, or `/login`) `/kick` `/ban` `/unban` `/bans` `/bring` `/announce` `/staff`
+//! `/audit` `/undo` `/reports`; `/report` and `/whoami` for everyone. Only clients that negotiated [`caps::SERVER_EXTRAS`] send
 //! them, so an older server never relays a whisper to everyone. Replies and notices go out as
 //! server (`sender_id == 0`) session events, which players can't fake. Message text is never
 //! logged, only who talked to whom.
 
-use std::collections::BTreeSet;
-use std::net::IpAddr;
-use std::path::PathBuf;
 use std::time::Instant;
 
 use vicelink_mp_proto::math::vec3_dist;
 use vicelink_mp_proto::{EventPayload, caps};
 
+use super::bans::{BanEntry, MAX_TEMP_BAN_SECS, parse_duration};
+use super::staff::{outranks, role_name};
 use super::{Datagram, Server};
 use crate::config::TeleportMode;
+use crate::logging::unix_now;
+use crate::session_events::{perm, role};
 use crate::session_events::{encode_emote, encode_info, encode_nearby, encode_teleport, encode_teleport_ask, encode_update_notice, encode_whisper};
 
 /// How long a `/tp` ask waits for `/accept`.
@@ -23,7 +25,25 @@ pub const TELEPORT_ASK_TTL: std::time::Duration = std::time::Duration::from_secs
 /// Wrong `/login` passwords before the player is kicked.
 pub const MAX_LOGIN_FAILURES: u8 = 3;
 
-const HELP: &str = "/w <player> <text>   /r <text>   /me <action>   /l <text> (nearby)   /players   /tp <player>   /duel <player>   /forfeit   /accept   /deny   /money   /pay <player> <amount>   /deposit <amount>   /withdraw <amount>";
+/// `<player>` is a name, a player number (`17` or `No.17`, see `/players`) or `#<session id>`.
+const HELP: &str = "/w <player> <text>   /r <text>   /me <action>   /l <text> (nearby)   /players   /tp <player>   /duel <player>   /forfeit   /accept   /deny   /money   /pay <player> <amount>   /deposit <amount>   /withdraw <amount>   /report <player> <what happened>   /whoami";
+
+/// Staff commands and the permission each needs, for a role-aware `/help`.
+const STAFF_HELP: [(u32, &str); 13] = [
+    (perm::KICK, "/kick <player> [reason]"),
+    (perm::BAN, "/ban <player|number> [30m|2h|7d|2w|perm] [reason]   /bans"),
+    (perm::UNBAN, "/unban <name|number|#ban id>"),
+    (perm::TP, "/tp <player> (no asking)"),
+    (perm::BRING, "/bring <player>"),
+    (perm::ECONOMY, "/give <player> cash|bank <amount>   /give <player> weapon <name>   /take <player> cash|bank|weapon ..."),
+    (perm::SEE_INVENTORY, "/inv <player>"),
+    (perm::ANNOUNCE, "/announce <text>"),
+    (perm::RULES, "/duelrules <kills> <minutes> <arena m> [own|set]"),
+    (perm::STAFF, "/staff add <player|number> <admin|moderator|helper>   /staff remove <player|number>   /staff perms <player|number> +ban -kick"),
+    (perm::LOGS, "/audit [n]   /reports [n]   /staff"),
+    (perm::BAN | perm::UNBAN | perm::STAFF, "/undo <audit id>"),
+    (perm::UPDATE, "/update-notice <seconds> <reason>   /update-cancel"),
+];
 
 /// Checks a ticket against the list service; returns the account id (`fluxer:<sub>`) and the
 /// Fluxer name it vouches for.
@@ -90,14 +110,15 @@ fn json_str_field(json: &str, key: &str) -> Option<String> {
     }
     None
 }
-const ADMIN_HELP: &str = "Admin: /kick <player> [reason]   /ban <player> [reason]   /unban <name>   /announce <text>   /give <player> cash|bank <amount>   /give <player> weapon <name>   /take <player> cash|bank|weapon ...   /inv <player>   /update-notice <seconds> <reason>   /update-cancel";
 
 /// The sender id of commands typed in the server console. Never given to a player.
 pub const CONSOLE_ID: u16 = 0;
 
 /// Console commands run on the server thread (the rest are handled by the executable).
-pub const CONSOLE_SERVER_COMMANDS: [&str; 14] =
-    ["ban", "unban", "bans", "announce", "say", "give", "take", "inv", "money", "player", "kick", "save", "update-notice", "update-cancel"];
+pub const CONSOLE_SERVER_COMMANDS: [&str; 19] = [
+    "ban", "unban", "bans", "announce", "say", "give", "take", "inv", "money", "player", "kick", "save", "update-notice", "update-cancel", "staff", "audit", "undo",
+    "reports", "password",
+];
 
 /// Seconds left at which an update countdown tells everyone.
 const NOTICE_MARKS: [u32; 8] = [60, 30, 10, 5, 4, 3, 2, 1];
@@ -159,86 +180,33 @@ pub struct Ops {
     shutdown_requested: bool,
 }
 
-/// Names (lowercase) and IPs refused at the door, kept in `bans.txt` (`name` or `ip:<addr>` lines).
-#[derive(Clone, Debug, Default)]
-pub struct Bans {
-    names: BTreeSet<String>,
-    ips: BTreeSet<IpAddr>,
-    file: Option<PathBuf>,
-}
-
-impl Bans {
-    pub fn load(file: Option<PathBuf>) -> Self {
-        let mut b = Self { file, ..Self::default() };
-        if let Some(text) = b.file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()) {
-            for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(';') && !l.starts_with('#')) {
-                match line.strip_prefix("ip:").map(|ip| ip.trim().parse::<IpAddr>()) {
-                    Some(Ok(ip)) => {
-                        b.ips.insert(ip);
-                    }
-                    Some(Err(_)) => {}
-                    None => {
-                        b.names.insert(line.to_lowercase());
-                    }
-                }
-            }
-        }
-        b
-    }
-
-    pub fn len(&self) -> usize {
-        self.names.len() + self.ips.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Loopback (tunnel, LAN bridge) addresses are never matched: everyone shares them.
-    pub fn is_banned(&self, name: &str, ip: IpAddr) -> bool {
-        self.names.contains(&name.to_lowercase()) || (!ip.is_loopback() && self.ips.contains(&ip))
-    }
-
-    fn add(&mut self, name: &str, ip: Option<IpAddr>) -> std::io::Result<()> {
-        self.names.insert(name.to_lowercase());
-        if let Some(ip) = ip.filter(|ip| !ip.is_loopback()) {
-            self.ips.insert(ip);
-        }
-        self.save()
-    }
-
-    /// Removes `name` (and the IP banned with it is kept: unban by IP by editing the file).
-    fn remove(&mut self, name: &str) -> std::io::Result<bool> {
-        let gone = self.names.remove(&name.to_lowercase());
-        if gone {
-            self.save()?;
-        }
-        Ok(gone)
-    }
-
-    /// Every entry as written in the file.
-    pub fn entries(&self) -> Vec<String> {
-        self.names.iter().cloned().chain(self.ips.iter().map(|ip| format!("ip:{ip}"))).collect()
-    }
-
-    /// Writes the file (crash-safe).
-    pub fn save(&self) -> std::io::Result<()> {
-        let Some(f) = &self.file else { return Ok(()) };
-        let mut text = String::from("; Vice Link bans: one player name or ip:<address> per line\n");
-        for n in &self.names {
-            text.push_str(n);
-            text.push('\n');
-        }
-        for ip in &self.ips {
-            text.push_str(&format!("ip:{ip}\n"));
-        }
-        crate::fsutil::write_atomic(f, text.as_bytes())
-    }
-}
-
 /// [`split_target`] for the other command modules.
 pub(super) fn split_target_pub(rest: &str) -> (String, String) {
     split_target(rest)
+}
+
+/// `17` or `No.17` → 17.
+fn player_number(t: &str) -> Option<u32> {
+    let d = t.get(..3).filter(|p| p.eq_ignore_ascii_case("no.")).map_or(t, |_| &t[3..]);
+    (!d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).then(|| d.parse().ok()).flatten().filter(|&n| n > 0)
+}
+
+/// Who a moderation command is about: online, or offline by player number.
+#[derive(Clone, Debug)]
+pub(super) struct Target {
+    pub online: Option<u16>,
+    /// `players.txt` key (`None`: online but not identified yet, e.g. not verified).
+    pub key: Option<String>,
+    pub name: String,
+    pub number: Option<u32>,
+    pub rank: u8,
+}
+
+impl Target {
+    /// `Bob (No.5)`.
+    pub fn label(&self) -> String {
+        self.number.map_or_else(|| self.name.clone(), |n| format!("{} (No.{n})", self.name))
+    }
 }
 
 /// Drops control characters and outer spaces.
@@ -261,11 +229,21 @@ fn split_target(rest: &str) -> (String, String) {
 }
 
 impl Server {
-    /// A player by `#id`, id, exact name (case ignored) or a prefix only one name has.
+    /// An online player by player number (`17` or `No.17`), session id (`#5`, or plain digits
+    /// no one online has as number), exact name (case ignored) or a prefix only one name has.
     pub(super) fn find_player(&self, token: &str) -> Option<u16> {
-        let t = token.trim().trim_start_matches('#');
+        let t = token.trim();
+        if let Some(id) = t.strip_prefix('#').and_then(|d| d.parse::<u16>().ok()) {
+            return self.clients.iter().any(|c| c.id == id).then_some(id);
+        }
+        let t = t.trim_start_matches('#');
         if t.is_empty() {
             return None;
+        }
+        if let Some(n) = player_number(t)
+            && let Some(c) = self.clients.iter().find(|c| c.number == Some(n))
+        {
+            return Some(c.id);
         }
         if let Ok(id) = t.parse::<u16>()
             && self.clients.iter().any(|c| c.id == id)
@@ -281,6 +259,48 @@ impl Server {
             (Some(c), None) => Some(c.id),
             _ => None,
         }
+    }
+
+    /// A player online ([`Self::find_player`]) or, by player number, one in `players.txt`.
+    pub(super) fn resolve_target(&self, token: &str) -> Option<Target> {
+        if let Some(id) = self.find_player(token) {
+            let c = self.clients.iter().find(|c| c.id == id)?;
+            return Some(Target { online: Some(id), key: c.number_key.clone(), name: c.name.clone(), number: c.number, rank: self.role_of(id).0 });
+        }
+        let t = token.trim();
+        let n = if t.starts_with('#') { None } else { player_number(t) }?;
+        let (key, e) = self.players.find(n)?;
+        Some(Target { online: None, key: Some(key.to_owned()), name: e.name.clone(), number: Some(n), rank: self.role_of_key(key).0 })
+    }
+
+    /// `/kick` `/ban` `/bring` checks: not yourself, and only someone of lower rank.
+    fn may_act_on(&self, sender: u16, t: &Target) -> Result<(), String> {
+        if t.online == Some(sender) {
+            return Err("You can't do that to yourself".to_owned());
+        }
+        if !outranks(self.actor_rank(sender), t.rank) {
+            return Err(if t.rank == role::OWNER { format!("{} is an owner: only the server console can do that", t.name) } else { format!("{} has the same rank as you or higher", t.name) });
+        }
+        Ok(())
+    }
+
+    /// Sends `items` to `id` joined by `sep`, as few chat lines as fit.
+    fn tell_packed(&mut self, id: u16, items: Vec<String>, sep: &str, now: Instant) -> Vec<Datagram> {
+        let mut out = Vec::new();
+        let mut line = String::new();
+        for item in items {
+            if !line.is_empty() && line.len() + item.len() + sep.len() > 150 {
+                out.extend(self.tell(id, &std::mem::take(&mut line), now));
+            }
+            if !line.is_empty() {
+                line.push_str(sep);
+            }
+            line.push_str(&item);
+        }
+        if !line.is_empty() {
+            out.extend(self.tell(id, &line, now));
+        }
+        out
     }
 
     pub(super) fn name_of(&self, id: u16) -> String {
@@ -322,10 +342,17 @@ impl Server {
                         .collect();
                     self.cfg.logger.info(format!("[account] {asked_as} (id={id}) verified as Fluxer {account}"));
                     c.account = Some(account.clone());
-                    c.account_id = Some(account_id);
+                    c.account_id = Some(account_id.clone());
+                    // A ban on the account holds whatever name they joined with.
+                    if let Some(ban) = self.bans.find(&[&account_id], None, unix_now()) {
+                        self.cfg.logger.warn(format!("[account] {asked_as} (id={id}) is banned (ban #{} {})", ban.id, ban.how_long()));
+                        out.extend(self.kick(id, Some(&ban.refusal()), now));
+                        continue;
+                    }
                     out.extend(self.tell(id, &format!("Account verified: {account}"), now));
                     out.extend(self.econ_attach(id, now));
                     out.extend(self.number_attach(id, now));
+                    out.extend(self.send_role(id, now));
                 }
                 Err(e) => {
                     self.cfg.logger.warn(format!("[account] {asked_as} (id={id}) not verified: {e}"));
@@ -554,9 +581,9 @@ impl Server {
             Some((c, r)) => (c.to_lowercase(), r.trim().to_owned()),
             None => (raw.to_lowercase(), String::new()),
         };
-        let admin = sender == CONSOLE_ID || self.clients.iter().any(|c| c.id == sender && c.is_admin);
+        let perms = self.perms_of(sender);
         let me = self.name_of(sender);
-        if let Some(out) = self.econ_command(sender, &cmd, &rest, admin, now) {
+        if let Some(out) = self.econ_command(sender, &cmd, &rest, perms, now) {
             return out;
         }
         if cmd == "/coopstory" {
@@ -641,7 +668,7 @@ impl Server {
                 if to == sender {
                     return self.tell(sender, "That's you", now);
                 }
-                let mode = if admin { TeleportMode::On } else { self.cfg.teleport };
+                let mode = if perms & perm::TP != 0 { TeleportMode::On } else { self.cfg.teleport };
                 match mode {
                     TeleportMode::Off => return self.tell(sender, "Teleport is off on this server", now),
                     TeleportMode::On => out.extend(self.grant_teleport(sender, to, now)),
@@ -658,7 +685,7 @@ impl Server {
                 }
             }
             "/duel" | "/1v1" => out.extend(self.duel_command(sender, &rest, now)),
-            "/duelrules" => out.extend(self.duel_rules(sender, &rest, admin, now)),
+            "/duelrules" => out.extend(self.duel_rules(sender, &rest, perms & perm::RULES != 0, now)),
             "/forfeit" | "/giveup" => out.extend(self.end_duel_of(sender, "forfeited", now)),
             "/accept" | "/deny" if self.duel_answer_pending(sender, now) => {
                 out.extend(self.duel_answer(sender, cmd == "/accept", now));
@@ -726,113 +753,155 @@ impl Server {
             }
             "/help" | "/?" => {
                 out.extend(self.tell(sender, HELP, now));
-                if admin {
-                    out.extend(self.tell(sender, ADMIN_HELP, now));
+                let (r, _) = self.role_of(sender);
+                let mine: Vec<String> = STAFF_HELP.iter().filter(|(need, _)| perms & need != 0).map(|(_, h)| (*h).to_owned()).collect();
+                if !mine.is_empty() {
+                    out.extend(self.tell(sender, &format!("{} commands (<player> = name or number):", role_name(r)), now));
+                    out.extend(self.tell_packed(sender, mine, "   ", now));
                 }
             }
+            "/whoami" => {
+                let (r, p) = self.role_of(sender);
+                let Some(c) = self.clients.iter().find(|c| c.id == sender) else { return self.tell(sender, "You are the server console", now) };
+                let no = c.number.map_or_else(|| "no player number yet".to_owned(), |n| format!("player No.{n}"));
+                let acc = c.account_id.clone().unwrap_or_else(|| "not signed in".to_owned());
+                let line = format!("{}, {no}, account {acc}, role {}{}", c.name, role_name(r), if p != 0 { format!(" (can: {})", perm::names(p)) } else { String::new() });
+                out.extend(self.tell(sender, &line, now));
+            }
+            "/report" => out.extend(self.report_command(sender, &rest, now)),
+            "/reports" => out.extend(self.reports_command(sender, &rest, now)),
+            "/audit" | "/log" => out.extend(self.audit_command(sender, &rest, now)),
+            "/undo" => out.extend(self.undo_command(sender, &rest, now)),
+            "/staff" => out.extend(self.staff_command(sender, &rest, now)),
             "/login" => {
                 if self.cfg.admin_password.is_empty() {
                     return self.tell(sender, "This server has no admins", now);
                 }
-                if admin {
+                if sender == CONSOLE_ID || self.clients.iter().any(|c| c.id == sender && c.is_admin) {
                     return self.tell(sender, "You are already admin", now);
                 }
+                // Kicked after 3 wrong ones, so also counted per IP and name across rejoins.
+                let keys = self.clients.iter().find(|c| c.id == sender).map_or_else(Vec::new, |c| super::guard::try_keys(c.addr.ip(), &c.name));
+                if let Some(wait) = self.login_tries.locked(&keys, now) {
+                    return self.tell(sender, &format!("Too many wrong admin passwords: try again in {}", super::guard::wait_text(wait)), now);
+                }
                 if super::same_secret(&rest, &self.cfg.admin_password) {
+                    self.login_tries.success(&keys);
                     if let Some(c) = self.clients.iter_mut().find(|c| c.id == sender) {
                         c.is_admin = true;
                     }
                     self.cfg.logger.info(format!("[admin] {me} (id={sender}) logged in as admin"));
+                    self.audit(sender, "login", "", "Admin by password until they leave", None);
                     out.extend(self.tell(sender, "You are admin now. /help lists your commands", now));
+                    out.extend(self.send_role(sender, now));
                 } else {
                     let fails = self.clients.iter_mut().find(|c| c.id == sender).map_or(0, |c| {
                         c.login_failures = c.login_failures.saturating_add(1);
                         c.login_failures
                     });
                     self.cfg.logger.warn(format!("[admin] wrong /login password from {me} (id={sender}), {fails}/{MAX_LOGIN_FAILURES}"));
+                    if self.login_tries.fail(&keys, now) {
+                        self.cfg.logger.warn(format!(
+                            "[security] {} wrong /login passwords from <ip> as '{me}': that address and name wait {}",
+                            super::guard::MAX_TRIES,
+                            super::guard::wait_text(super::guard::LOCKOUT)
+                        ));
+                    }
                     if fails >= MAX_LOGIN_FAILURES {
                         return self.kick(sender, Some("Too many wrong admin passwords"), now);
                     }
                     out.extend(self.tell(sender, "Wrong password", now));
                 }
             }
-            "/kick" | "/ban" if admin => {
+            "/password" => out.extend(self.password_command(sender, &rest, now)),
+            "/kick" => {
+                if perms & perm::KICK == 0 {
+                    return self.tell(sender, "You can't kick (needs the kick permission)", now);
+                }
                 let (who, reason) = split_target(&rest);
-                let Some(target) = self.find_player(&who) else {
+                let Some(t) = self.find_player(&who).and_then(|id| self.resolve_target(&format!("#{id}"))) else {
                     return self.tell(sender, &format!("No player called '{who}' here"), now);
                 };
-                if target == sender {
-                    return self.tell(sender, "You can't do that to yourself", now);
+                if let Err(e) = self.may_act_on(sender, &t) {
+                    return self.tell(sender, &e, now);
                 }
-                let name = self.name_of(target);
-                let ban = cmd == "/ban";
-                let note = match (ban, reason.is_empty()) {
-                    (true, true) => "Banned by an admin".to_owned(),
-                    (true, false) => format!("Banned: {reason}"),
-                    (false, true) => "Kicked by an admin".to_owned(),
-                    (false, false) => format!("Kicked: {reason}"),
-                };
-                if ban {
-                    let ip = self.clients.iter().find(|c| c.id == target).map(|c| c.addr.ip());
-                    if let Err(e) = self.bans.add(&name, ip) {
-                        self.cfg.logger.error(format!("[admin] cannot save bans: {e}"));
-                    }
+                let note = if reason.is_empty() { "Kicked by the staff".to_owned() } else { format!("Kicked: {reason}") };
+                self.audit(sender, "kick", &t.label(), &reason, None);
+                out.extend(self.kick(t.online.unwrap_or_default(), Some(&note), now));
+                out.extend(self.tell_all(&format!("{} was kicked by {me}", t.name), now));
+            }
+            "/ban" => out.extend(self.ban_command(sender, &rest, now)),
+            "/unban" => out.extend(self.unban_command(sender, &rest, now)),
+            "/bans" => {
+                if perms & (perm::BAN | perm::UNBAN) == 0 {
+                    return self.tell(sender, "You can't see the bans (needs the ban or unban permission)", now);
                 }
-                self.cfg.logger.info(format!("[admin] {me} {} {name} (id={target}){}", if ban { "banned" } else { "kicked" }, if reason.is_empty() { String::new() } else { format!(": {reason}") }));
-                out.extend(self.kick(target, Some(&note), now));
-                let text = format!("{name} was {} by {me}", if ban { "banned" } else { "kicked" });
-                let ids: Vec<u16> = self.clients.iter().map(|c| c.id).collect();
-                for id in ids {
-                    out.extend(self.tell(id, &text, now));
+                self.bans.prune(unix_now());
+                let list: Vec<String> = self.bans.entries().iter().map(|e| e.describe()).collect();
+                if list.is_empty() {
+                    return self.tell(sender, "Nobody is banned", now);
+                }
+                out.extend(self.tell(sender, &format!("Banned ({}), /unban #<id> lifts one:", list.len()), now));
+                for l in list {
+                    out.extend(self.tell(sender, &l, now));
                 }
             }
-            "/unban" if admin => {
-                let (who, _) = split_target(&rest);
-                let text = match self.bans.remove(&who) {
-                    Ok(true) => format!("{who} can join again"),
-                    Ok(false) => format!("'{who}' is not banned"),
-                    Err(e) => {
-                        self.cfg.logger.error(format!("[admin] cannot save bans: {e}"));
-                        format!("{who} can join again (not saved: {e})")
-                    }
+            "/bring" => {
+                if perms & perm::BRING == 0 {
+                    return self.tell(sender, "You can't bring players (needs the bring permission)", now);
+                }
+                let Some(t) = self.find_player(rest.trim()).and_then(|id| self.resolve_target(&format!("#{id}"))) else {
+                    return self.tell(sender, &format!("No player called '{}' here", rest.trim()), now);
                 };
-                self.cfg.logger.info(format!("[admin] {me} /unban {who}"));
-                out.extend(self.tell(sender, &text, now));
+                if let Err(e) = self.may_act_on(sender, &t) {
+                    return self.tell(sender, &e, now);
+                }
+                if self.clients.iter().find(|c| c.id == sender).and_then(|c| c.pos()).is_none() {
+                    return self.tell(sender, "Your position isn't known yet; try again in a moment", now);
+                }
+                let target = t.online.unwrap_or_default();
+                self.audit(sender, "bring", &t.label(), "", None);
+                out.extend(self.grant_teleport(target, sender, now));
+                out.extend(self.tell(target, &format!("{me} brought you to them"), now));
+                out.extend(self.tell(sender, &format!("Bringing {}", t.name), now));
             }
-            "/announce" if admin => {
+            "/announce" => {
+                if perms & perm::ANNOUNCE == 0 {
+                    return self.tell(sender, "You can't announce (needs the announce permission)", now);
+                }
                 if rest.is_empty() {
                     return self.tell(sender, "Usage: /announce <text>", now);
                 }
-                self.cfg.logger.info(format!("[admin] {me} announced"));
-                let ids: Vec<u16> = self.clients.iter().map(|c| c.id).collect();
-                for id in ids {
-                    out.extend(self.tell(id, &format!("[Server] {rest}"), now));
-                }
+                self.audit(sender, "announce", "", &rest, None);
+                out.extend(self.tell_all(&format!("[Server] {rest}"), now));
             }
-            "/update-notice" if admin => {
+            "/update-notice" | "/update-cancel" if perms & perm::UPDATE == 0 => {
+                out.extend(self.tell(sender, "You can't do that (needs the update permission)", now));
+            }
+            "/update-notice" => {
                 let (secs, reason) = split_target(&rest);
                 let Ok(secs) = secs.parse::<u32>() else {
                     return self.tell(sender, "Usage: /update-notice <seconds> <reason>", now);
                 };
                 let reason = if reason.is_empty() { "Server update".to_owned() } else { reason };
                 self.cfg.logger.info(format!("[admin] {me} started an update countdown: {secs} s, {reason}"));
+                self.audit(sender, "update-notice", "", &format!("{secs} s: {reason}"), None);
                 self.ops.restart = Some(RestartCountdown::new(now, secs, &reason));
                 out.extend(self.restart_tick(now));
                 out.extend(self.tell(sender, "Countdown started (/update-cancel stops it)", now));
             }
-            "/update-cancel" if admin => {
+            "/update-cancel" => {
                 if self.ops.restart.take().is_none() {
                     return self.tell(sender, "No update countdown is running", now);
                 }
                 self.cfg.logger.info(format!("[admin] {me} cancelled the update countdown"));
+                self.audit(sender, "update-cancel", "", "", None);
                 let ids: Vec<u16> = self.clients.iter().map(|c| c.id).collect();
                 for id in ids {
                     out.extend(self.send_event(id, 0, encode_update_notice(0, ""), now));
                     out.extend(self.tell(id, "[Server] Update cancelled", now));
                 }
                 out.extend(self.tell(sender, "Update countdown cancelled", now));
-            }
-            "/kick" | "/ban" | "/unban" | "/announce" | "/update-notice" | "/update-cancel" => {
-                out.extend(self.tell(sender, "Admins only (/login <password>)", now));
             }
             _ => {
                 out.extend(self.tell(sender, &format!("Unknown command {cmd}. Type /help"), now));
@@ -843,6 +912,160 @@ impl Server {
 }
 
 impl Server {
+    /// A line from the server to every player.
+    fn tell_all(&mut self, text: &str, now: Instant) -> Vec<Datagram> {
+        let ids: Vec<u16> = self.clients.iter().map(|c| c.id).collect();
+        let mut out = Vec::new();
+        for id in ids {
+            out.extend(self.tell(id, text, now));
+        }
+        out
+    }
+
+    /// `/ban <player|number|name> [30m|2h|7d|2w|perm] [reason]`. Online players are banned by
+    /// their key and IP and kicked; offline ones by their number, or by a name nobody has.
+    fn ban_command(&mut self, sender: u16, rest: &str, now: Instant) -> Vec<Datagram> {
+        let perms = self.perms_of(sender);
+        if perms & perm::BAN == 0 {
+            return self.tell(sender, "You can't ban (needs the ban permission)", now);
+        }
+        let (who, after) = split_target(rest);
+        if who.is_empty() {
+            return self.tell(sender, "Usage: /ban <player|number> [30m|2h|7d|2w|perm] [reason]", now);
+        }
+        let (first, more) = after.split_once(char::is_whitespace).map_or((after.as_str(), ""), |(a, b)| (a, b.trim()));
+        let (secs, reason) = match parse_duration(first) {
+            Some(d) => (d, more.to_owned()),
+            None => (0, after.clone()),
+        };
+        if (secs == 0 || secs > MAX_TEMP_BAN_SECS) && perms & perm::BAN_PERM == 0 {
+            return self.tell(sender, "You can ban for up to 30 days, e.g. /ban <player> 7d <reason> (longer and permanent bans need ban_perm)", now);
+        }
+        let t = match self.resolve_target(&who) {
+            Some(t) => t,
+            // Not here and not a number: the name, so it can't come back.
+            None if player_number(&who).is_none() && !who.starts_with('#') => {
+                let key = format!("name:{}", who.to_lowercase());
+                Target { online: None, rank: self.role_of_key(&key).0, number: self.players.number_of(&key), key: Some(key), name: who.clone() }
+            }
+            None => return self.tell(sender, &format!("No player '{who}' here or in the player list"), now),
+        };
+        if let Err(e) = self.may_act_on(sender, &t) {
+            return self.tell(sender, &e, now);
+        }
+        let key = t.key.clone().unwrap_or_else(|| format!("name:{}", t.name.to_lowercase()));
+        let ip = t.online.and_then(|id| self.clients.iter().find(|c| c.id == id)).map(|c| c.addr.ip());
+        let at = unix_now();
+        let entry = BanEntry { id: 0, key: key.clone(), name: t.name.clone(), ip, until: if secs == 0 { 0 } else { at + secs }, reason, by: self.name_of(sender), at };
+        let (refusal, how_long, reason) = (entry.refusal(), entry.how_long(), entry.reason.clone());
+        let mut out = Vec::new();
+        let id = match self.bans.add(entry) {
+            Ok(id) => id,
+            Err(e) => {
+                self.cfg.logger.error(format!("[admin] cannot save bans: {e}"));
+                out.extend(self.tell(sender, &format!("Not saved to bans.txt: {e}"), now));
+                self.bans.by_key(&key).map_or(0, |b| b.id)
+            }
+        };
+        let details = format!("{}{}", if secs == 0 { "permanent".to_owned() } else { first.to_ascii_lowercase() }, if reason.is_empty() { String::new() } else { format!(": {reason}") });
+        self.audit(sender, "ban", &t.label(), &details, Some(super::audit::Undo::Ban { id }));
+        let online: Vec<u16> = self.clients.iter().filter(|c| Some(c.id) == t.online || c.number_key.as_deref() == Some(key.as_str())).map(|c| c.id).collect();
+        for id in &online {
+            out.extend(self.kick(*id, Some(&refusal), now));
+        }
+        if !online.is_empty() {
+            out.extend(self.tell_all(&format!("{} was banned by {}", t.name, self.name_of(sender)), now));
+        }
+        out.extend(self.tell(sender, &format!("Ban #{id}: {} {how_long}{}", t.label(), if online.is_empty() { " (not online)" } else { "" }), now));
+        out
+    }
+
+    /// `password <new>` / `password off` (console, or an owner in chat): changes the join
+    /// password at once and saves it to `server.ini` (comments kept). Never repeated back.
+    fn password_command(&mut self, sender: u16, rest: &str, now: Instant) -> Vec<Datagram> {
+        if self.role_of(sender).0 != role::OWNER {
+            return self.tell(sender, "Only an owner or the server console can change the join password", now);
+        }
+        let new = rest.trim();
+        if new.is_empty() {
+            let state = if self.cfg.password.is_empty() { "no join password".to_owned() } else { format!("a join password ({} characters)", self.cfg.password.chars().count()) };
+            return self.tell(sender, &format!("The server has {state}{}. password <new> | password off", if self.cfg.private { " and is private" } else { "" }), now);
+        }
+        let new = if new.eq_ignore_ascii_case("off") { "" } else { new };
+        if new.is_empty() && self.cfg.private {
+            return self.tell(sender, "This server is private (private = true): it needs a password. Set private = false first", now);
+        }
+        if let Err(e) = crate::config::valid_password(new) {
+            return self.tell(sender, &e, now);
+        }
+        let mut note = String::new();
+        if let Some(ini) = self.cfg.ini_file.clone() {
+            let saved = std::fs::read_to_string(&ini)
+                .and_then(|text| crate::fsutil::write_atomic(&ini, crate::config::set_ini_value(&text, "password", new).as_bytes()));
+            if let Err(e) = saved {
+                self.cfg.logger.error(format!("[admin] cannot save the join password to {}: {e}", ini.display()));
+                return self.tell(sender, &format!("Not changed: could not save server.ini ({e})"), now);
+            }
+        } else {
+            note = " (this session only: no server.ini)".to_owned();
+        }
+        self.cfg.password = new.to_owned();
+        let what = if new.is_empty() { "turned off".to_owned() } else { format!("set ({} characters)", new.chars().count()) };
+        self.audit(sender, "password", "", &what, None);
+        self.tell(sender, &format!("Join password {what}{note}. Players already here stay"), now)
+    }
+
+    /// `/unban <name|number|#ban id>`: removes the whole ban (account, name and IP).
+    fn unban_command(&mut self, sender: u16, rest: &str, now: Instant) -> Vec<Datagram> {
+        if self.perms_of(sender) & perm::UNBAN == 0 {
+            return self.tell(sender, "You can't unban (needs the unban permission)", now);
+        }
+        let (who, _) = split_target(rest);
+        if who.is_empty() {
+            return self.tell(sender, "Usage: /unban <name|number|#ban id> (/bans lists them)", now);
+        }
+        self.bans.prune(unix_now());
+        let by_number = player_number(&who).and_then(|n| self.players.find(n)).and_then(|(k, _)| self.bans.by_key(k)).map(|b| b.id);
+        let by_id = who.trim_start_matches('#').parse::<u32>().ok().filter(|id| self.bans.by_id(*id).is_some());
+        let found: Vec<u32> = if who.starts_with('#') {
+            by_id.into_iter().collect()
+        } else if let Some(id) = by_number.or(by_id) {
+            vec![id]
+        } else {
+            let mut ids: Vec<u32> = self.bans.by_name(&who).iter().map(|b| b.id).collect();
+            if let Some(b) = self.bans.by_key(&format!("name:{}", who.to_lowercase())) {
+                ids.push(b.id);
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        };
+        match found[..] {
+            [] => self.tell(sender, &format!("'{who}' is not banned (/bans lists the bans)"), now),
+            [id] => {
+                let entry = match self.bans.remove_id(id) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        self.cfg.logger.error(format!("[admin] cannot save bans: {e}"));
+                        return self.tell(sender, &format!("Could not save bans.txt: {e}"), now);
+                    }
+                };
+                let Some(entry) = entry else { return self.tell(sender, &format!("'{who}' is not banned"), now) };
+                let name = if entry.name.is_empty() { "That address".to_owned() } else { entry.name.clone() };
+                self.audit(sender, "unban", &name, &format!("ban #{id}"), Some(super::audit::Undo::Unban(entry)));
+                self.tell(sender, &format!("{name} can join again (ban #{id} removed)"), now)
+            }
+            _ => {
+                let list: Vec<String> = found.iter().filter_map(|id| self.bans.by_id(*id)).map(|b| b.describe()).collect();
+                let mut out = self.tell(sender, &format!("More than one ban for '{who}': /unban #<id>"), now);
+                for l in list {
+                    out.extend(self.tell(sender, &l, now));
+                }
+                out
+            }
+        }
+    }
+
     /// Tells everyone a restart is coming. The single place restart notices go out (a later
     /// version may send a countdown event here instead of a chat line).
     pub fn broadcast_restart_notice(&mut self, seconds_left: u32, reason: &str, now: Instant) -> Vec<Datagram> {
@@ -894,11 +1117,6 @@ impl Server {
             None => (line.to_lowercase(), String::new()),
         };
         match cmd.as_str() {
-            "bans" => {
-                let list = self.bans.entries();
-                let text = if list.is_empty() { "Nobody is banned".to_owned() } else { format!("Banned ({}): {}", list.len(), list.join(", ")) };
-                self.tell(CONSOLE_ID, &text, now)
-            }
             "save" => {
                 self.economy.ledger.save();
                 let text = match self.bans.save() {
@@ -920,19 +1138,21 @@ impl Server {
                 out.extend(self.tell(CONSOLE_ID, &format!("Said to {} players", self.clients.len()), now));
                 out
             }
-            "ban" if !rest.is_empty() && self.find_player(&split_target(&rest).0).is_none() => {
-                // Not here: ban the name so they can't come back.
-                let (who, _) = split_target(&rest);
-                if let Err(e) = self.bans.add(&who, None) {
-                    self.cfg.logger.error(format!("[admin] cannot save bans: {e}"));
-                }
-                self.cfg.logger.info(format!("[admin] Server banned {who} (not online)"));
-                self.tell(CONSOLE_ID, &format!("{who} is not online; the name is banned"), now)
-            }
             "money" => self.run_command(CONSOLE_ID, &format!("/inv {rest}"), now),
             "player" => {
                 let line = match rest.trim().trim_start_matches("No.").parse::<u32>().ok().and_then(|n| self.players.find(n)) {
-                    Some((key, e)) => format!("No.{}: {} ({key}), first seen {}, last seen {} (unix seconds)", e.number, e.name, e.first_seen, e.last_seen),
+                    Some((key, e)) => {
+                        let (r, _) = self.role_of_key(key);
+                        let ban = self.bans.by_key(key).map_or(String::new(), |b| format!(", banned {} (ban #{})", b.how_long(), b.id));
+                        format!(
+                            "No.{}: {} ({key}), {}, first seen {}, last seen {} UTC{ban}",
+                            e.number,
+                            e.name,
+                            role_name(r),
+                            super::bans::utc_date(e.first_seen),
+                            super::bans::utc_date(e.last_seen)
+                        )
+                    }
                     None => "Usage: player <number> (a player number on this server)".to_owned(),
                 };
                 self.tell(CONSOLE_ID, &line, now)
@@ -987,27 +1207,6 @@ mod tests {
     }
 
     #[test]
-    fn bans_roundtrip_and_skip_loopback() {
-        let dir = std::env::temp_dir().join(format!("g2mp_bans_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let f = dir.join("bans.txt");
-        let _ = std::fs::remove_file(&f);
-        let mut b = Bans::load(Some(f.clone()));
-        let lo: IpAddr = "127.0.0.1".parse().unwrap();
-        let ext: IpAddr = "8.8.4.4".parse().unwrap();
-        b.add("Griefer", Some(lo)).unwrap();
-        b.add("Other", Some(ext)).unwrap();
-        assert!(b.is_banned("griefer", "1.2.3.4".parse().unwrap()));
-        assert!(!b.is_banned("Someone", lo), "loopback is never banned");
-        assert!(b.is_banned("Someone", ext));
-        let again = Bans::load(Some(f.clone()));
-        assert_eq!(again.len(), 3);
-        let mut again = again;
-        assert!(again.remove("GRIEFER").unwrap());
-        assert!(!Bans::load(Some(f)).is_banned("griefer", lo));
-    }
-
-    #[test]
     fn countdown_notices_then_done() {
         let t0 = Instant::now();
         let s = std::time::Duration::from_secs;
@@ -1033,11 +1232,12 @@ mod tests {
         let t0 = Instant::now();
         let mut srv = Server::new(crate::Config::default(), t0);
         srv.console_command("ban Ghost", t0);
-        assert!(srv.bans.is_banned("ghost", "203.0.113.9".parse().unwrap()));
+        assert_eq!(srv.take_console_out(), vec!["Ban #1: Ghost permanently (not online)".to_owned()]);
+        assert!(srv.bans.find(&["name:ghost"], None, unix_now()).is_some());
         srv.console_command("bans", t0);
-        assert_eq!(srv.take_console_out().last().map(String::as_str), Some("Banned (1): ghost"));
+        assert_eq!(srv.take_console_out().last().map(String::as_str), Some("#1 Ghost permanently by Server"));
         srv.console_command("unban ghost", t0);
-        assert_eq!(srv.take_console_out(), vec!["ghost can join again".to_owned()]);
+        assert_eq!(srv.take_console_out(), vec!["Ghost can join again (ban #1 removed)".to_owned()]);
         srv.console_command("kick Nobody", t0);
         assert_eq!(srv.take_console_out(), vec!["No player called 'Nobody' here".to_owned()]);
         srv.console_command("w Bob hi", t0);

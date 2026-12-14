@@ -46,7 +46,7 @@ pub use server::{Client, Datagram, Server, ServerInfo};
 pub use session_events::{
     MAX_LINE_KEYS, MAX_SPAWN_POINTS, MORE_KEYS_PER_LINE, hex_list, parse_hex_list, RosterAssembler, RosterEntry, SessionEvent, decode_session_event, encode_emote, encode_info,
     encode_nearby, encode_player_joined, encode_player_left, encode_roster_events, encode_duel_draw, encode_duel_end, encode_duel_invite, encode_duel_score, encode_duel_start, encode_spawn_points, encode_teleport, encode_teleport_ask, encode_update_notice, encode_whisper,
-    parse_spawn_points,
+    parse_spawn_points, encode_role, perm, role,
 };
 pub use tunnel::{TunnelOptions, TunnelState, TunnelStatus};
 pub use upnp::{UpnpState, UpnpStatus};
@@ -133,6 +133,7 @@ pub struct ServerHandle {
 /// UDP socket binding happens synchronously before returning so port-in-use errors are surfaced
 /// immediately to the caller.
 pub fn start(mut cfg: Config) -> io::Result<ServerHandle> {
+    cfg.check_start().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     cfg.cap_coop_players();
     let (socks, port) = Sockets::bind(cfg.port)?;
     let (v4, v6) = (socks.v4.is_some(), socks.v6.is_some());
@@ -161,6 +162,7 @@ pub fn start(mut cfg: Config) -> io::Result<ServerHandle> {
         public: cfg.public,
         uses_tunnel: cfg.tunnel,
         coop: cfg.coop,
+        password: cfg.needs_password(),
         port,
         ws_port: None,
         tunnel_url: None,
