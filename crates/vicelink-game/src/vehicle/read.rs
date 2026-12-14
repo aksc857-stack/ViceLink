@@ -1267,6 +1267,11 @@ pub fn read_vehicle(
     if veh_u < USER_MIN_ADDR {
         return None;
     }
+    // A slot the pool marks free holds a freed car (host crash 2026-12-15 while flying: a
+    // street car kept by address between scans was freed, then read here).
+    if veh_slab.is_some_and(|s| s.slot_if_live(veh_u, None).is_none()) {
+        return None;
+    }
 
     let transform: EntityTransform = match veh_slab {
         Some(s) => read_matrix_in_slab(s, veh_u, rvas)?,

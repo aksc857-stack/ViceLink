@@ -18,7 +18,7 @@ use core::hash::{BuildHasher, Hasher};
 use std::collections::HashMap;
 
 use crate::entity::unpack_sector_pos;
-use crate::mem::{GEN_MASK, GEN_SHIFT, PoolSlab, USER_MAX_ADDR, USER_MIN_ADDR, veh_read};
+use crate::mem::{GEN_MASK, GEN_SHIFT, PoolSlab, USER_MIN_ADDR, veh_read};
 use crate::rva::RvaTable;
 
 /// Identifies one of the three primary RAGE world entity pools.
@@ -419,14 +419,7 @@ impl PoolIndex {
         let Some(vt) = self.slab.read_field_in_entity::<u64>(ent, 0) else {
             return false;
         };
-        let vt_usize = vt as usize;
-        if !(USER_MIN_ADDR..USER_MAX_ADDR).contains(&vt_usize) {
-            return false;
-        }
-        veh_read::<u64>(vt_usize + 8).is_some_and(|fn_ptr| {
-            let p = fn_ptr as usize;
-            (USER_MIN_ADDR..USER_MAX_ADDR).contains(&p)
-        })
+        crate::mem::vtable_looks_live(vt, veh_read::<u64>((vt as usize).wrapping_add(8)))
     }
 
     /// O(1), zero-syscall liveness + generation check for an [`EntityKey`].

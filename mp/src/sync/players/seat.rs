@@ -258,9 +258,13 @@ pub const ENTER_TASK_MAX: Duration = Duration::from_secs(6);
 /// args[0..2] ped handle, [2..4] vehicle handle, [4] timeout, [5] seat, [6] f32 speed, [7] flags).
 pub const RVA_TASK_ENTER_VEHICLE_H: u64 = 0x0580_3700;
 
-/// Script seat index for `TASK_ENTER_VEHICLE`: `-1` driver, `0..` passengers.
-pub fn script_seat(seat: u8) -> i32 {
-    i32::from(seat) - 1
+/// Seat argument for `TASK_ENTER_VEHICLE` for logical `seat` (`0` = driver) of a car whose
+/// driver sits in raw seat `driver_raw`. The task asks for raw seat `arg + 1` (exe 0x0580384E:
+/// `inc` of the argument, no layout lookup), so the argument is `raw - 1`: `-1` is raw seat 0,
+/// which is the driver only when `driver_raw == 0`. 2026-12-15 log: on a plane with
+/// `driver_raw=1` the old `seat - 1` sent a passenger to raw 1, the pilot's seat (jacked him).
+pub fn script_seat(seat: u8, driver_raw: u8) -> i32 {
+    logical_to_raw_seat(seat, driver_raw) - 1
 }
 
 /// Starts the game's own walk-to-door-and-get-in task on a copy (unlocking the car first, like
@@ -284,11 +288,12 @@ pub fn task_enter_vehicle(gt: &GameThread, ctx: &PedContext<'_>, ped: u64, veh: 
         unlock(&vh, 1);
     }
     let timeout_ms = ENTER_TASK_MAX.as_millis() as i32;
+    let driver_raw = resolve_driver_seat_idx(gt, ctx, veh).clamp(0, 15) as u8;
     // SAFETY: inner signature read from the handler (see RVA_TASK_ENTER_VEHICLE_H); speed 2.0 =
     // run, flags 1 as in the game's own scripts (`TASK_ENTER_VEHICLE(ped, veh, 20000, -1, 2.0, 1)`).
     let task: extern "system" fn(*const ScriptHandle, *const ScriptHandle, i32, i32, f32, i32) =
         unsafe { core::mem::transmute((ctx.base + fn_task) as usize) };
-    task(&ph, &vh, timeout_ms, script_seat(seat), 2.0, 1);
+    task(&ph, &vh, timeout_ms, script_seat(seat, driver_raw), 2.0, 1);
     true
 }
 
@@ -582,8 +587,13 @@ mod enter_task_tests {
 
     #[test]
     fn logical_seats_map_to_script_seats() {
-        assert_eq!(script_seat(0), -1, "driver");
-        assert_eq!(script_seat(1), 0, "front passenger");
-        assert_eq!(script_seat(3), 2);
+        assert_eq!(script_seat(0, 0), -1, "driver");
+        assert_eq!(script_seat(1, 0), 0, "front passenger");
+        assert_eq!(script_seat(3, 0), 2);
+        // The plane of 2026-12-15 (driver in raw seat 1): the passenger asks for raw 0, the
+        // pilot for raw 1; never the other way round.
+        assert_eq!(script_seat(1, 1), -1, "passenger -> raw 0");
+        assert_eq!(script_seat(0, 1), 0, "pilot -> raw 1");
+        assert_eq!(script_seat(2, 1), 1, "second passenger -> raw 2");
     }
 }
