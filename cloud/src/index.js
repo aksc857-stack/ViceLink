@@ -327,8 +327,8 @@ async function postHeartbeat(req, env, now) {
   await env.DB.prepare(
     `INSERT INTO servers (server_id, secret, name, host_name, players, max_players, mp_version, proto_version,
        address, uses_tunnel, coop, region, owner_ip, last_seen_ms, description, tags, uptime_s, mods, website,
-       direct_address, requires_account, has_password, caps, encrypted, server_key)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       direct_address, requires_account, has_password, caps, encrypted, server_key, peak_today, peak_day)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(server_id) DO UPDATE SET name=excluded.name, host_name=excluded.host_name, players=excluded.players,
        max_players=excluded.max_players, mp_version=excluded.mp_version, proto_version=excluded.proto_version,
        address=excluded.address, uses_tunnel=excluded.uses_tunnel, coop=excluded.coop, region=excluded.region,
@@ -336,13 +336,16 @@ async function postHeartbeat(req, env, now) {
        tags=excluded.tags, uptime_s=excluded.uptime_s, mods=excluded.mods, website=excluded.website,
        direct_address=excluded.direct_address, requires_account=excluded.requires_account,
        has_password=excluded.has_password, caps=excluded.caps, encrypted=excluded.encrypted,
-       server_key=excluded.server_key`,
+       server_key=excluded.server_key,
+       peak_today=CASE WHEN servers.peak_day = excluded.peak_day
+         THEN MAX(COALESCE(servers.peak_today, 0), excluded.players) ELSE excluded.players END,
+       peak_day=excluded.peak_day`,
   )
     .bind(hb.server_id, hb.secret, hb.name, hb.host_name, hb.players, hb.max_players, hb.mp_version, hb.proto_version,
       hb.address, hb.uses_tunnel ? 1 : 0, hb.coop ? 1 : 0, hb.region, ip, now, hb.description,
       hb.tags.length ? JSON.stringify(hb.tags) : null, hb.uptime_s, hb.mods.length ? JSON.stringify(hb.mods) : null,
       hb.website, hb.direct_address, hb.requires_account ? 1 : 0, hb.password ? 1 : 0, hb.caps, hb.encrypted ? 1 : 0,
-      hb.server_key)
+      hb.server_key, hb.players, utcDay(now))
     .run();
   const icon = await env.DB.prepare("SELECT hash FROM icons WHERE server_id = ?").bind(hb.server_id).first();
   return json(200, {
@@ -384,11 +387,14 @@ async function deleteHeartbeat(req, env, now, rawId) {
 
 const LIST_COLUMNS = `s.server_id, s.name, s.host_name, s.players, s.max_players, s.mp_version, s.proto_version, s.address,
   s.uses_tunnel, s.coop, s.region, s.last_seen_ms, s.description, s.tags, s.uptime_s, s.mods, s.website, s.direct_address,
-  s.requires_account, s.has_password, s.caps, s.encrypted, s.server_key, i.hash AS icon_hash`;
+  s.requires_account, s.has_password, s.caps, s.encrypted, s.server_key, s.peak_today, s.peak_day, i.hash AS icon_hash`;
+
+// "2026-12-14": the day (UTC) a peak belongs to.
+const utcDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 
 // One public entry. New fields only appear when set, so old clients see the same shape as before.
 // `mods` only in the single-server reply; the list has `mods_count` (keeps the list small).
-function publicEntry(r, withMods) {
+function publicEntry(r, withMods, now) {
   const e = {
     server_id: r.server_id, name: r.name, host_name: r.host_name, players: r.players, max_players: r.max_players,
     mp_version: r.mp_version, proto_version: r.proto_version, address: r.address, uses_tunnel: !!r.uses_tunnel,
@@ -410,6 +416,8 @@ function publicEntry(r, withMods) {
   if (r.encrypted) e.encrypted = true;
   if (r.server_key) e.server_key = r.server_key;
   if (r.icon_hash) e.icon_hash = r.icon_hash;
+  // Most players seen today (UTC), when it says more than `players`; yesterday's peak is not shown.
+  if (r.peak_today > r.players && r.peak_day === utcDay(now)) e.peak_today = r.peak_today;
   return e;
 }
 
@@ -425,7 +433,7 @@ async function getServers(url, env, now) {
      WHERE s.last_seen_ms >= ?1 AND (?2 IS NULL OR s.proto_version = ?2)
      ORDER BY s.players DESC, lower(s.name) ASC, s.name ASC, s.server_id ASC LIMIT 2000`,
   ).bind(now - LIMITS.ttlMs, proto).all();
-  const servers = results.map((r) => publicEntry(r, false));
+  const servers = results.map((r) => publicEntry(r, false, now));
   return json(200, { servers, server_time: Math.floor(now / 1000), count: servers.length });
 }
 
@@ -436,7 +444,7 @@ async function getServer(env, now, rawId) {
      WHERE s.server_id = ? AND s.last_seen_ms >= ?`,
   ).bind(rawId.toLowerCase(), now - LIMITS.ttlMs).first();
   if (!r) return err(404, "server not found");
-  return json(200, { server: publicEntry(r, true), server_time: Math.floor(now / 1000) });
+  return json(200, { server: publicEntry(r, true, now), server_time: Math.floor(now / 1000) });
 }
 
 // ---------- server icons (0.20.0) ----------

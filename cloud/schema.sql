@@ -26,7 +26,9 @@ CREATE TABLE IF NOT EXISTS servers (
   has_password     INTEGER NOT NULL DEFAULT 0, -- a flag only, never the password
   caps             INTEGER,
   encrypted        INTEGER NOT NULL DEFAULT 0,
-  server_key       TEXT                       -- 64 hex, the server's public encryption key; migrate-0.20.0-server-key.sql
+  server_key       TEXT,                      -- 64 hex, the server's public encryption key; migrate-0.20.0-server-key.sql
+  peak_today       INTEGER,                   -- most players on peak_day (UTC); migrate-0.20.0-peak.sql
+  peak_day         TEXT                       -- "YYYY-MM-DD"
 );
 CREATE INDEX IF NOT EXISTS servers_seen ON servers(last_seen_ms);
 CREATE INDEX IF NOT EXISTS servers_ip ON servers(owner_ip);

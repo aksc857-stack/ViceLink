@@ -220,10 +220,12 @@ test("listing fields: stored, listed compactly, mods in the single-server reply,
   r = await handle(req("GET", "/v1/servers/xyz"), env, { now: 2000 });
   assert.equal(r.status, 400);
 
-  // A later heartbeat without the fields clears them.
+  // A later heartbeat without the fields clears them (today's peak is the server's, not a field it sent).
   await handle(req("POST", "/v1/heartbeat", hb()), env, { now: 12_000 });
   r = await handle(req("GET", "/v1/servers/" + "a".repeat(32)), env, { now: 12_000 });
-  assert.deepEqual(Object.keys((await r.json()).server), [...OLD_KEYS, "mods"]);
+  const later = (await r.json()).server;
+  assert.deepEqual(Object.keys(later), [...OLD_KEYS, "mods", "peak_today"]);
+  assert.equal(later.peak_today, rich().players);
 });
 
 test("listing fields are validated strictly", async () => {
@@ -369,7 +371,7 @@ test("migrate-0.20.0-listing.sql upgrades a 0.17 database in place", async () =>
     last_seen_ms INTEGER NOT NULL);
     INSERT INTO servers VALUES ('${"d".repeat(32)}','s3cret-token','Old one','Tide',1,8,'0.17.1',4,'203.0.113.8:27460',0,0,NULL,'203.0.113.8',1);`;
   const mig = (f) => readFileSync(new URL("../" + f, import.meta.url), "utf8");
-  const env = { ...env0(), DB: makeDb(old + mig("migrate-0.20.0-listing.sql") + mig("migrate-0.20.0-server-key.sql")) };
+  const env = { ...env0(), DB: makeDb(old + mig("migrate-0.20.0-listing.sql") + mig("migrate-0.20.0-server-key.sql") + mig("migrate-0.20.0-peak.sql")) };
   let r = await handle(req("GET", "/v1/servers"), env, { now: 2 });
   assert.deepEqual(Object.keys((await r.json()).servers[0]), OLD_KEYS, "rows from before the migration list as before");
   r = await handle(req("POST", "/v1/heartbeat", rich()), env, { now: 2 });
@@ -394,4 +396,22 @@ test("server_key: listed lowercase, bound to the entry's secret, absent for old 
   assert.ok(!("server_key" in old), "an older server without a key lists as before");
   r = await handle(req("GET", "/v1/servers/" + "a".repeat(32)), env, { now: 20_000 });
   assert.equal((await r.json()).server.server_key, "ab".repeat(32));
+});
+
+test("peak_today: the most players today (UTC), only when above players, gone after midnight", async () => {
+  const env = env0();
+  const t = Date.UTC(2026, 11, 14, 23, 59, 0);
+  const beat = (players, now) => handle(req("POST", "/v1/heartbeat", hb({ players })), env, { now });
+  const peak = async (now) => (await (await handle(req("GET", "/v1/servers"), env, { now })).json()).servers[0].peak_today;
+  assert.equal((await beat(3, t)).status, 200);
+  assert.equal(await peak(t + 1000), undefined, "nothing above the current count: the entry keeps its old shape");
+  assert.equal((await beat(9, t + 15_000)).status, 200);
+  assert.equal((await beat(4, t + 30_000)).status, 200);
+  assert.equal(await peak(t + 40_000), 9, "the highest count today, not the last");
+  // Past midnight UTC: yesterday's peak is not shown; the next heartbeat starts a new day.
+  assert.equal(await peak(t + 65_000), undefined);
+  for (const [players, at] of [[2, 70_000], [5, 85_000], [3, 100_000]]) assert.equal((await beat(players, t + at)).status, 200);
+  assert.equal(await peak(t + 101_000), 5);
+  const single = await (await handle(req("GET", "/v1/servers/" + "a".repeat(32)), env, { now: t + 101_000 })).json();
+  assert.equal(single.server.peak_today, 5);
 });
