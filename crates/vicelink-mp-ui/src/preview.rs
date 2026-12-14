@@ -463,6 +463,156 @@ mod tests {
         v
     }
 
+    /// The 0.20.0 menu proposal (Online / Co-op Story / Me), drawn with today's widgets only.
+    fn proposal_screens() -> Vec<(&'static str, UiState)> {
+        let tile = |id: &str, icon: u8, label: &str, target: &str, detail: &str| MenuItem::submenu(id, format!("{}{label}", ic(icon)), target).with_detail(detail);
+        let sec = |id: &str, icon: u8, title: &str| MenuItem::label(id, format!("{}{title}", ic(icon)), "");
+        let go = |id: &str, icon: u8, label: &str, target: &str, detail: &str| MenuItem::submenu(id, format!("{}{label}", ic(icon)), target).with_detail(detail);
+        let home = MenuPage::new(
+            "root",
+            "Main Menu",
+            vec![
+                tile("online", ui::MAP, "Online", "online", "Free roam with everyone"),
+                tile("coop", ui::GANGS, "Co-op Story", "coop", "Jason and Lucia together"),
+                tile("me", ui::PERSON, "Me", "me", "Character, friends"),
+                tile("settings", ui::SETTINGS, "Settings", "settings", "Keys, sound, voice"),
+                tile("about", ui::HELP, "About", "about", "Version and credits"),
+            ],
+        )
+        .with_tiles();
+        let online = MenuPage::new(
+            "online",
+            "Online",
+            vec![
+                sec("sec_play", ui::MAP, "Play"),
+                go("browser", ui::MAP, "Server Browser", "browser", "Every server, Co-op ones marked"),
+                go("join", ui::LOCATION, "Join by Link", "join", "Link or address"),
+                sec("sec_host", ui::FLAG, "Host"),
+                go("host", ui::FLAG, "Host a Free Roam Game", "host", "Friends join you"),
+                go("host_rules", ui::RACING, "Host Rules", "host_rules", "PvP, duels, world"),
+            ],
+        )
+        .with_wide(true);
+        let coop = MenuPage::new(
+            "coop",
+            "Co-op Story",
+            vec![
+                sec("sec_who", ui::PERSON, "Play as"),
+                go("story_char", ui::PERSON, "Story Character", "story_char", "Jason \u{00B7} Kai plays Lucia"),
+                sec("sec_play", ui::GANGS, "Play"),
+                go("browser", ui::MAP, "Server Browser", "browser", "Same list, Co-op servers marked"),
+                go("join", ui::LOCATION, "Join by Link", "join", "Link or address"),
+                go("host_coop", ui::FLAG, "Host a Co-op Game", "host_coop", "Up to 6 players"),
+                MenuItem::label("coop_note", format!("{}Your story", ic(ui::BRIEF)), "Chapter 1: only Jason so far"),
+            ],
+        )
+        .with_wide(true);
+        let story = MenuPage::new(
+            "story_char",
+            "Who do you play?",
+            vec![
+                tile("as_jason", ui::PERSON, "Jason", "story_char", "Free, pick to play him"),
+                tile("as_lucia", ui::PERSON, "Lucia", "story_char", "Kai plays her"),
+                tile("as_mine", ui::STAR, "My Character", "story_char", "Help with your own look"),
+            ],
+        )
+        .with_tiles();
+        let me = MenuPage::new(
+            "me",
+            "Me",
+            vec![
+                sec("sec_char", ui::PERSON, "Character"),
+                go("profile", ui::PERSON, "Online Character", "profile", "Street Vendor \u{00B7} change look"),
+                sec("sec_friends", ui::STAR, "Friends"),
+                go("friends", ui::STAR, "Friends", "friends", "3 online"),
+                sec("sec_account", ui::SHIELD, "Account"),
+                go("account", ui::SHIELD, "Account", "account", "Signed in as Nova"),
+            ],
+        )
+        .with_wide(true);
+        let in_online = MenuPage::new(
+            "root",
+            "Sunset Drive Free Roam",
+            vec![
+                tile("tools", ui::RACING, "Tools", "tools", "Weapons, cars, waypoint"),
+                tile("players", ui::GANGS, "Players", "players", "12 here"),
+                tile("me", ui::PERSON, "Me", "me", "Character, friends"),
+                tile("switch", ui::ARROW, "Switch to Co-op", "coop", "Leave and pick a story game"),
+                tile("settings", ui::SETTINGS, "Settings", "settings", "Keys, sound, voice"),
+                tile("leave", ui::QUIT, "Leave", "root", "Back to your game"),
+            ],
+        )
+        .with_tiles();
+        let in_coop = MenuPage::new(
+            "root",
+            "Kai's Story",
+            vec![
+                tile("story_char", ui::PERSON, "Story Character", "story_char", "You are Jason"),
+                tile("players", ui::GANGS, "Players", "players", "3 here"),
+                tile("switch", ui::ARROW, "Switch to Online", "online", "Leave and pick a server"),
+                tile("settings", ui::SETTINGS, "Settings", "settings", "Keys, sound, voice"),
+                tile("leave", ui::QUIT, "Leave", "root", "Back to your game"),
+            ],
+        )
+        .with_tiles();
+        let browser = MenuPage::new("browser", "Server Browser", vec![MenuItem::action("browser_refresh", "Refresh")]).with_max_visible_rows(12).with_wide(true);
+        let state = |pages: Vec<MenuPage>, open: &str, sel: usize| {
+            let mut st = UiState::new();
+            let mut m = Menu::new(pages);
+            m.set_servers(vec![
+                ServerEntry::new("Sunset Drive Free Roam", "https://sunset.trycloudflare.com", 12, 32, 38).with_host_name("Nova").with_uses_tunnel(true).with_mp_version("0.20.0").with_badge("Can join", 0),
+                ServerEntry::new("Kai's Story", "https://kai.trycloudflare.com", 3, 6, 54).with_host_name("Kai").with_uses_tunnel(true).with_mp_version("0.20.0").with_badge("Co-op \u{00B7} Can join", 0),
+                ServerEntry::new("Ocean Beach Racing", "203.0.113.5:27460", 6, 8, 92).with_host_name("Remy").with_mp_version("0.20.0").with_badge("Password", 2),
+                ServerEntry::new("Night Market Roleplay", "198.51.100.2:27460", 16, 16, 140).with_host_name("Lumi").with_is_full(true).with_mp_version("0.20.0").with_badge("Full", 2),
+            ]);
+            m.open_menu();
+            st.menu = m;
+            if open != "root" {
+                st.menu.push_page(open);
+            }
+            if let Some(p) = st.menu.current_page_mut() {
+                p.selected = sel;
+                p.sync_scroll();
+            }
+            st.set_hud(Hud::new("", "Vice Link 0.20.0"));
+            st
+        };
+        let all = || vec![home.clone(), online.clone(), coop.clone(), story.clone(), me.clone(), browser.clone()];
+        let mut v = vec![
+            ("p1-home", state(all(), "root", 0)),
+            ("p2-online", state(all(), "online", 1)),
+            ("p3-coop", state(all(), "coop", 1)),
+            ("p4-who-do-you-play", state(all(), "story_char", 0)),
+            ("p5-me", state(all(), "me", 1)),
+            ("p6-one-server-browser", state(all(), "browser", 2)),
+        ];
+        let mut live = state(vec![in_online, online.clone(), coop.clone(), me.clone()], "root", 0);
+        live.set_hud(hud_base());
+        v.push(("p7-in-online-game", live));
+        let mut live = state(vec![in_coop, online, coop, story, me], "root", 0);
+        live.set_hud(Hud::new("", "Vice Link 0.20.0").with_ping(Some(54)).with_status(StatusPill { state: PillState::Live, title: "Kai's Story".into(), players: Some((3, 6)), hosting: Some(false), elapsed_s: Some(912), event: None }));
+        v.push(("p8-in-coop-game", live));
+        v
+    }
+
+    #[test]
+    #[ignore = "writes PNG previews; run with --ignored"]
+    fn render_menu_proposal() {
+        let dir = std::path::PathBuf::from(std::env::var("VICELINK_PREVIEW_DIR").unwrap_or_else(|_| "target/ui-previews".into()));
+        std::fs::create_dir_all(&dir).expect("preview dir");
+        let icons = std::env::var("VICELINK_PREVIEW_ICONS").ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| IconAtlas::parse(&b));
+        crate::icons::set_icon_atlas(IconAtlas::with_banner(icons));
+        let icon_atlas = crate::icons::icon_atlas();
+        let atlas = FontAtlas::default_for_platform();
+        for (name, state) in proposal_screens() {
+            let out = crate::layout::build_layout(&state, &atlas, 1920, 1080);
+            assert!(out.quads.len() <= crate::quad::MAX_QUADS, "{name}");
+            let mut c = Canvas::scene(1920, 1080);
+            c.draw(&out.quads, &atlas, icon_atlas.as_deref());
+            std::fs::write(dir.join(format!("{name}.png")), c.png()).expect("write png");
+        }
+    }
+
     /// Renders every screen to PNG (run on demand; see the module docs).
     #[test]
     #[ignore = "writes PNG previews; run with --ignored"]

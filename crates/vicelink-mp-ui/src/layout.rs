@@ -1042,7 +1042,8 @@ fn draw_revamp_server_row(b: &mut QuadBuilder<'_>, name_col_x: f32, players_col_
     if !entry.region.is_empty() {
         chips.push((entry.region.as_str(), t::MUTED));
     }
-    if entry.is_full {
+    // The compatibility badge may already say "Full".
+    if entry.is_full && entry.badge != "Full" {
         chips.push(("Full", t::WARN));
     }
     for (label, col) in chips {
