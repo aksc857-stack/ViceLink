@@ -1990,7 +1990,7 @@ fn player_hit_roundtrips_and_rejects_bad_values() {
     let hit = ReliableEvent {
         event_seq: 3,
         sender_id: 2,
-        payload: EventPayload::PlayerHit { victim_id: 7, damage: 35, weapon_hash: 0x1B06_D571 },
+        payload: EventPayload::PlayerHit { victim_id: 7, damage: 35, weapon_hash: 0x1B06_D571, bone: 0 },
     };
     assert_eq!(hit.payload.wire_size(), 9);
     let raw = roundtrip(Payload::ReliableEvents(ReliableEventsMsg { events: vec![hit.clone()] }));
@@ -2000,9 +2000,10 @@ fn player_hit_roundtrips_and_rejects_bad_values() {
     assert_eq!(msg.events, vec![hit]);
 
     for bad in [
-        EventPayload::PlayerHit { victim_id: 0, damage: 10, weapon_hash: 0 },
-        EventPayload::PlayerHit { victim_id: 1, damage: 0, weapon_hash: 0 },
-        EventPayload::PlayerHit { victim_id: 1, damage: MAX_HIT_DAMAGE + 1, weapon_hash: 0 },
+        EventPayload::PlayerHit { victim_id: 0, damage: 10, weapon_hash: 0, bone: 0 },
+        EventPayload::PlayerHit { victim_id: 1, damage: 0, weapon_hash: 0, bone: 0 },
+        EventPayload::PlayerHit { victim_id: 1, damage: MAX_HIT_DAMAGE + 1, weapon_hash: 0, bone: 0 },
+        EventPayload::PlayerHit { victim_id: 1, damage: 0x8000 | 5, weapon_hash: 0, bone: 0 },
         EventPayload::Unknown { tag: 16, data: vec![1] },
     ] {
         let pkt = Packet::new(
@@ -2017,6 +2018,24 @@ fn player_hit_roundtrips_and_rejects_bad_values() {
         assert!(pkt.encode().is_err());
     }
     assert_ne!(caps::ALL_V3 & caps::PVP, 0);
+}
+
+#[test]
+fn player_hit_bone_is_optional_and_old_layout_is_unchanged() {
+    // 0.20.0 layout: tag, victim, damage, weapon. A hit without a bone is byte-for-byte that.
+    let old = EventPayload::PlayerHit { victim_id: 7, damage: 35, weapon_hash: 9, bone: 0 };
+    let ev = ReliableEvent { event_seq: 1, sender_id: 2, payload: old };
+    let raw = Packet::new(1, 0, 0, 0, Payload::ReliableEvents(ReliableEventsMsg { events: vec![ev] })).encode().unwrap();
+    assert!(raw.ends_with(&[16, 7, 0, 35, 0, 9, 0, 0, 0]), "tag 16, then the 0.20.0 fields only");
+    // With a bone: the damage carries the flag bit and 4 bytes follow.
+    let leg = EventPayload::PlayerHit { victim_id: 7, damage: 35, weapon_hash: 9, bone: 0x3314_F242 };
+    assert_eq!(leg.wire_size(), 13);
+    let hit = ReliableEvent { event_seq: 1, sender_id: 2, payload: leg.clone() };
+    let next = ReliableEvent { event_seq: 2, sender_id: 2, payload: EventPayload::Health { hp: 1, max: 2, armor: 0 } };
+    let raw = roundtrip(Payload::ReliableEvents(ReliableEventsMsg { events: vec![hit.clone(), next.clone()] }));
+    let Payload::ReliableEvents(msg) = Packet::decode(&raw).unwrap().payload else { panic!("expected ReliableEvents") };
+    assert_eq!(msg.events, vec![hit, next], "a bone hit followed by another event in the same batch");
+    assert_ne!(caps::ALL_V3 & caps::HIT_BONE, 0);
 }
 
 #[test]

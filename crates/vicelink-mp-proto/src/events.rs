@@ -411,6 +411,9 @@ mod ev_tag {
 
 /// Largest health damage one [`EventPayload::PlayerHit`] may carry.
 pub const MAX_HIT_DAMAGE: u16 = 1_000;
+/// Wire-only bit in a [`EventPayload::PlayerHit`] `damage` (0.21.0): a 4-byte `bone` follows.
+/// Sent only to peers that negotiated [`crate::caps::HIT_BONE`]; older decoders reject it.
+const HIT_HAS_BONE: u16 = 0x8000;
 
 /// One-off gameplay event payload delivered over the reliable ordered channel.
 #[derive(Clone, Debug, PartialEq)]
@@ -445,7 +448,9 @@ pub enum EventPayload {
     VehicleLooks(VehicleLooksState),
     /// Shooter -> victim: the sender's bullet hit `victim_id`'s copy for `damage` health.
     /// The victim applies it to its own ped (victim-authoritative health).
-    PlayerHit { victim_id: u16, damage: u16, weapon_hash: u32 },
+    /// `bone` (0.21.0, [`crate::caps::HIT_BONE`]): the game's bone-name hash of the body part hit
+    /// on the copy (`GET_PED_LAST_DAMAGE_BONE`), `0` = unknown (and always `0` to older peers).
+    PlayerHit { victim_id: u16, damage: u16, weapon_hash: u32, bone: u32 },
     /// The sender's own health and total armour, for nameplates (`hp <= max`, `max > 0`).
     Health { hp: u16, max: u16, armor: u16 },
     /// The sender's stable friend id (random per install, never 0). Its last 4 decimal digits
@@ -490,7 +495,7 @@ impl EventPayload {
             Self::World(_) => 7,
             Self::PedLooks(looks) => looks.payload_size(),
             Self::VehicleLooks(looks) => looks.payload_size(),
-            Self::PlayerHit { .. } => 8,
+            Self::PlayerHit { bone, .. } => if *bone == 0 { 8 } else { 12 },
             Self::Health { .. } => 6,
             Self::FriendId { .. } => 8,
             Self::ZoneState { .. } => 3,
@@ -583,11 +588,15 @@ impl EventPayload {
                 w.u8(ev_tag::VEHICLE_LOOKS);
                 looks.write(w)?;
             }
-            Self::PlayerHit { victim_id, damage, weapon_hash } => {
+            Self::PlayerHit { victim_id, damage, weapon_hash, bone } => {
                 if *victim_id == 0 || *damage == 0 || *damage > MAX_HIT_DAMAGE {
                     return Err(EncodeError::InvalidValue("invalid player hit event"));
                 }
-                w.u8(ev_tag::PLAYER_HIT).u16(*victim_id).u16(*damage).u32(*weapon_hash);
+                let flag = if *bone == 0 { 0 } else { HIT_HAS_BONE };
+                w.u8(ev_tag::PLAYER_HIT).u16(*victim_id).u16(*damage | flag).u32(*weapon_hash);
+                if *bone != 0 {
+                    w.u32(*bone);
+                }
             }
             Self::Health { hp, max, armor } => {
                 if *max == 0 || hp > max {
@@ -709,11 +718,13 @@ impl EventPayload {
             ev_tag::PED_LOOKS => Self::PedLooks(PedLooksState::read(r)?),
             ev_tag::VEHICLE_LOOKS => Self::VehicleLooks(VehicleLooksState::read(r)?),
             ev_tag::PLAYER_HIT => {
-                let (victim_id, damage, weapon_hash) = (r.u16()?, r.u16()?, r.u32()?);
-                if victim_id == 0 || damage == 0 || damage > MAX_HIT_DAMAGE {
+                let (victim_id, raw, weapon_hash) = (r.u16()?, r.u16()?, r.u32()?);
+                let damage = raw & !HIT_HAS_BONE;
+                let bone = if raw & HIT_HAS_BONE != 0 { r.u32()? } else { 0 };
+                if victim_id == 0 || damage == 0 || damage > MAX_HIT_DAMAGE || (raw & HIT_HAS_BONE != 0 && bone == 0) {
                     return Err(DecodeError::Malformed("invalid player hit event"));
                 }
-                Self::PlayerHit { victim_id, damage, weapon_hash }
+                Self::PlayerHit { victim_id, damage, weapon_hash, bone }
             }
             ev_tag::HEALTH => {
                 let (hp, max, armor) = (r.u16()?, r.u16()?, r.u16()?);

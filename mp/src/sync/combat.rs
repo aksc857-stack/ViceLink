@@ -32,6 +32,8 @@ pub const SPAWN_PROTECTION: Duration = Duration::from_secs(5);
 pub const NOTICE_DURATION: Duration = Duration::from_secs(4);
 /// How often [`CombatState::summary_due`] writes a counters line to the log.
 pub const SUMMARY_INTERVAL: Duration = Duration::from_secs(30);
+/// How long a hit's health is checked against the plan ([`CombatState::health_fix`]).
+pub const HIT_CHECK_WINDOW: Duration = Duration::from_millis(500);
 /// Health drops smaller than this are float noise, not hits.
 const MIN_REPORTED_DAMAGE: f32 = 1.0;
 
@@ -225,6 +227,10 @@ pub struct CombatState {
     /// Our own max health, from the last local read (caps incoming hits).
     local_max_health: f32,
     last_attacker: Option<(u16, Instant, u32)>,
+    /// Bone of the last hit we took (0.21.0, `0` = unknown), for the game's own hit reaction.
+    last_hit_bone: u32,
+    /// The last hit given to the game's damage: `(health before, planned health, armour, when)`.
+    hit_check: Option<(f32, f32, f32, Instant)>,
     local_dead: bool,
     /// When the local player last came back to life (spawn protection).
     revived_at: Option<Instant>,
@@ -484,12 +490,14 @@ impl CombatState {
     }
 
     /// A relayed `PlayerHit` from `attacker`. Only hits aimed at us while PvP is on count.
+    #[allow(clippy::too_many_arguments)]
     pub fn on_hit(
         &mut self,
         attacker: u16,
         victim: u16,
         damage: u16,
         weapon_hash: u32,
+        bone: u32,
         now: Instant,
         pvp: bool,
     ) {
@@ -515,6 +523,35 @@ impl CombatState {
         self.counters.damage_taken += u32::from(damage);
         self.pending_damage += f32::from(damage);
         self.last_attacker = Some((attacker, now, weapon_hash));
+        self.last_hit_bone = bone;
+    }
+
+    /// A hit went through the game's damage: health `before` should become `planned`.
+    pub fn note_damage_applied(&mut self, before: f32, planned: f32, armour: f32, now: Instant) {
+        self.hit_check = Some((before, planned, armour, now));
+    }
+
+    /// Health to set now, if the game's damage (once it shows) missed the plan. More damage than
+    /// planned is put back while alive; less is completed only without armour (which explains it).
+    /// Waits at most [`HIT_CHECK_WINDOW`] for the health to change, then gives up.
+    pub fn health_fix(&mut self, cur: f32, now: Instant) -> Option<f32> {
+        let (before, planned, armour, at) = self.hit_check?;
+        if !cur.is_finite() || now.saturating_duration_since(at) > HIT_CHECK_WINDOW {
+            self.hit_check = None;
+            return None;
+        }
+        if (cur - before).abs() < 0.5 {
+            return None; // not applied yet (or all of it went to armour)
+        }
+        self.hit_check = None;
+        let over = cur > 0.0 && cur < planned - 0.5;
+        let under = armour < 1.0 && cur > planned + 0.5;
+        (over || under).then_some(planned)
+    }
+
+    /// Bone of the last hit we took (`0` = unknown).
+    pub fn last_hit_bone(&self) -> u32 {
+        self.last_hit_bone
     }
 
     /// Whether a hit of `damage` from `weapon_hash` should knock us down: a hard fist or melee
@@ -634,9 +671,117 @@ impl CombatState {
     }
 }
 
+/// Body part of a bone (lowercase JOAAT of its `SKEL_*` name, as `GET_PED_LAST_DAMAGE_BONE` gives it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyPart {
+    Head,
+    Torso,
+    LeftArm,
+    RightArm,
+    LeftLeg,
+    RightLeg,
+}
+
+const fn j(name: &[u8]) -> u32 {
+    vicelink_game::ped::pose::joaat_lower_const(name)
+}
+
+const BONE_PARTS: [(u32, BodyPart); 33] = {
+    use BodyPart::*;
+    [
+        (j(b"SKEL_Head"), Head), (j(b"SKEL_Neck0"), Head), (j(b"SKEL_Neck1"), Head),
+        (j(b"SKEL_Pelvis"), Torso), (j(b"SKEL_Spine_Root"), Torso), (j(b"SKEL_Spine0"), Torso),
+        (j(b"SKEL_Spine1"), Torso), (j(b"SKEL_Spine2"), Torso), (j(b"SKEL_Spine3"), Torso),
+        (j(b"SKEL_Spine4"), Torso), (j(b"SKEL_Spine5"), Torso), (j(b"SKEL_Spine6"), Torso),
+        (j(b"SKEL_L_Clavicle"), LeftArm), (j(b"SKEL_L_UpperArm"), LeftArm), (j(b"SKEL_L_Forearm"), LeftArm),
+        (j(b"SKEL_L_Hand"), LeftArm), (j(b"PH_L_Hand"), LeftArm),
+        (j(b"SKEL_R_Clavicle"), RightArm), (j(b"SKEL_R_UpperArm"), RightArm), (j(b"SKEL_R_Forearm"), RightArm),
+        (j(b"SKEL_R_Hand"), RightArm), (j(b"PH_R_Hand"), RightArm),
+        (j(b"SKEL_L_Thigh"), LeftLeg), (j(b"SKEL_L_Calf"), LeftLeg), (j(b"SKEL_L_Foot"), LeftLeg),
+        (j(b"SKEL_L_Toe0"), LeftLeg),
+        (j(b"SKEL_R_Thigh"), RightLeg), (j(b"SKEL_R_Calf"), RightLeg), (j(b"SKEL_R_Foot"), RightLeg),
+        (j(b"SKEL_R_Toe0"), RightLeg),
+        (j(b"SKEL_ROOT"), Torso), (j(b"SKEL_L_Finger00"), LeftArm), (j(b"SKEL_R_Finger00"), RightArm),
+    ]
+};
+
+/// `SKEL_ROOT`: what `GET_PED_LAST_DAMAGE_BONE` writes when it has no record (exe `0x4BDD7A6`).
+pub const BONE_ROOT: u32 = j(b"SKEL_ROOT");
+
+pub fn body_part(bone: u32) -> Option<BodyPart> {
+    BONE_PARTS.iter().find(|(h, _)| *h == bone).map(|&(_, p)| p)
+}
+
+/// Bone to send in a `PlayerHit` for what the copy's game recorded: `0` when it recorded
+/// nothing (the `SKEL_ROOT` default) or a bone we do not know.
+pub fn bone_to_send(recorded: Option<u32>) -> u32 {
+    recorded.filter(|&b| b != BONE_ROOT && body_part(b).is_some()).unwrap_or(0)
+}
+
+/// `APPLY_DAMAGE_TO_PED` slot 3 for a hit on `bone`. The slot is a bone hash (exe `0x4BE1680`:
+/// `-1` = none, else `skel_bone_id_to_idx`; `0x14FDAF0` falls back to `SKEL_Pelvis` for a bone
+/// the ped lacks), so the game's damage event gets the hit body part and plays its reaction
+/// there. Before 0.21.0 this slot held `1` (not a bone: the pelvis fallback), kept for unknown
+/// hits. A head or neck hit goes to the upper chest: the shooter's number already holds any
+/// headshot bonus, and the game would add its own (`_SET_PED_HEADSHOT_DAMAGE_MULTIPLIER`).
+pub fn damage_bone_arg(bone: u32) -> u32 {
+    match body_part(bone) {
+        None => 1,
+        Some(BodyPart::Head) => j(b"SKEL_Spine6"),
+        Some(_) => bone,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_games_damage_is_brought_to_the_plan() {
+        let t0 = Instant::now();
+        let mut c = CombatState::default();
+        // 0.20.0 log: planned 69 -> 23, the game left 32.
+        c.note_damage_applied(69.0, 23.0, 0.0, t0);
+        assert_eq!(c.health_fix(69.0, t0), None, "not applied yet");
+        assert_eq!(c.health_fix(32.0, t0 + Duration::from_millis(100)), Some(23.0));
+        assert_eq!(c.health_fix(32.0, t0 + Duration::from_millis(150)), None, "once");
+        // Planned 0 (a kill) but the game left 4: the kill happens.
+        c.note_damage_applied(32.0, 0.0, 0.0, t0);
+        assert_eq!(c.health_fix(4.0, t0), Some(0.0));
+        // With armour the health may stay higher: left alone; more than planned is put back.
+        c.note_damage_applied(100.0, 60.0, 50.0, t0);
+        assert_eq!(c.health_fix(80.0, t0), None);
+        c.note_damage_applied(100.0, 60.0, 50.0, t0);
+        assert_eq!(c.health_fix(40.0, t0), Some(60.0));
+        // Dead from it: nothing to undo. Never changed: given up after the window.
+        c.note_damage_applied(100.0, 60.0, 0.0, t0);
+        assert_eq!(c.health_fix(0.0, t0), None);
+        c.note_damage_applied(100.0, 60.0, 0.0, t0);
+        assert_eq!(c.health_fix(100.0, t0 + HIT_CHECK_WINDOW + Duration::from_millis(1)), None);
+        assert_eq!(c.health_fix(70.0, t0 + HIT_CHECK_WINDOW), None, "given up");
+    }
+
+    #[test]
+    fn hit_bones_map_to_body_parts_and_safe_damage_bones() {
+        assert_eq!(BONE_ROOT, 0x6686_685C, "the exe's default bone is SKEL_ROOT");
+        assert_eq!(j(b"SKEL_Pelvis"), 0x8133_DE19, "the exe's pelvis fallback");
+        let thigh = j(b"SKEL_L_Thigh");
+        assert_eq!(body_part(thigh), Some(BodyPart::LeftLeg));
+        assert_eq!(body_part(j(b"SKEL_R_Calf")), Some(BodyPart::RightLeg));
+        assert_eq!(body_part(j(b"SKEL_Head")), Some(BodyPart::Head));
+        assert_eq!(body_part(12345), None);
+        assert_eq!(bone_to_send(Some(thigh)), thigh);
+        assert_eq!(bone_to_send(Some(BONE_ROOT)), 0, "no record");
+        assert_eq!(bone_to_send(Some(12345)), 0, "unknown bone");
+        assert_eq!(bone_to_send(None), 0);
+        assert_eq!(damage_bone_arg(thigh), thigh, "a leg hit lands on the leg");
+        assert_eq!(damage_bone_arg(j(b"SKEL_Head")), j(b"SKEL_Spine6"), "no second headshot bonus");
+        assert_eq!(damage_bone_arg(0), 1, "unknown: the 0.20.0 argument");
+        let mut c = CombatState::default();
+        c.reset(1);
+        c.on_hit(2, 1, 10, 0, thigh, Instant::now(), true);
+        assert_eq!(c.last_hit_bone(), thigh);
+    }
 
     #[test]
     fn weapon_is_read_back_soon_after_a_give() {
@@ -681,7 +826,7 @@ mod tests {
         c.on_remote_death(3, 2, 0, t0, name); // 2 killed 3
         c.on_remote_death(2, 1, 0, t0, name); // we killed 2
         c.on_remote_death(4, 0, 0, t0, name); // no killer: no score
-        c.on_hit(3, 1, 50, 0, t0, true);
+        c.on_hit(3, 1, 50, 0, 0, t0, true);
         c.on_local_state(true, t0, name); // 3 killed us
         let b = c.board.clone();
         assert_eq!(b[&2], Score { kills: 1, deaths: 1 });
@@ -699,9 +844,9 @@ mod tests {
         let name = |id: u16| format!("P{id}");
         assert!(c.on_local_state(true, t0, name).is_some());
         assert!(c.on_local_state(false, t0, name).is_none());
-        c.on_hit(2, 1, 10, 0, t0 + Duration::from_secs(1), true);
+        c.on_hit(2, 1, 10, 0, 0, t0 + Duration::from_secs(1), true);
         assert_eq!(c.take_pending_damage(), 0.0, "protected after revive");
-        c.on_hit(2, 1, 10, 0, t0 + SPAWN_PROTECTION, true);
+        c.on_hit(2, 1, 10, 0, 0, t0 + SPAWN_PROTECTION, true);
         assert_eq!(c.take_pending_damage(), 10.0, "protection ends");
     }
 
@@ -791,12 +936,12 @@ mod tests {
         let t0 = Instant::now();
         let mut c = CombatState::default();
         c.reset(1);
-        c.on_hit(3, 2, 50, 9, t0, true); // aimed at someone else
-        c.on_hit(1, 1, 50, 9, t0, true); // from ourselves
-        c.on_hit(3, 1, 50, 9, t0, false); // PvP off
+        c.on_hit(3, 2, 50, 9, 0, t0, true); // aimed at someone else
+        c.on_hit(1, 1, 50, 9, 0, t0, true); // from ourselves
+        c.on_hit(3, 1, 50, 9, 0, t0, false); // PvP off
         assert_eq!(c.take_pending_damage(), 0.0);
-        c.on_hit(3, 1, 40, 9, t0, true);
-        c.on_hit(3, 1, 25, 9, t0, true);
+        c.on_hit(3, 1, 40, 9, 0, t0, true);
+        c.on_hit(3, 1, 25, 9, 0, t0, true);
         assert_eq!(c.take_pending_damage(), 65.0);
         assert_eq!(c.take_pending_damage(), 0.0);
 
@@ -809,7 +954,7 @@ mod tests {
 
         // Respawn, then die with no recent attacker: no credit.
         assert_eq!(c.on_local_state(false, t0, name), None);
-        c.on_hit(3, 1, 10, 9, t0, true);
+        c.on_hit(3, 1, 10, 9, 0, t0, true);
         let later = t0 + KILL_CREDIT_WINDOW + Duration::from_secs(1);
         assert_eq!(c.on_local_state(true, later, name), Some((0, 0)));
         assert_eq!(c.score(3).deaths, 1);
@@ -844,7 +989,7 @@ mod tests {
         let mut c = CombatState::default();
         c.reset(1);
         let _ = c.health_to_send(200.0, 200.0, 0.0, t0);
-        c.on_hit(3, 1, 130, 9, t0, true); // takedown
+        c.on_hit(3, 1, 130, 9, 0, t0, true); // takedown
         assert_eq!(c.take_pending_damage(), 80.0, "capped at 40% of 200");
     }
 

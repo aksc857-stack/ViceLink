@@ -1668,7 +1668,14 @@ impl Server {
                     }
                     // Stamp authoritative non-zero sender_id; per-recipient ReliableChannel
                     // assigns monotonic per-sender event_seq starting at 0 for each recipient.
-                    self.clients[i].reliable.enqueue(sender_id, ev.payload.clone());
+                    let mut payload = ev.payload.clone();
+                    if let EventPayload::PlayerHit { bone, .. } = &mut payload
+                        && (self.clients[i].caps & caps::HIT_BONE) == 0
+                    {
+                        // A 0.20.0 victim cannot decode the body part (0.21.0).
+                        *bone = 0;
+                    }
+                    self.clients[i].reliable.enqueue(sender_id, payload);
                     enqueued_any = true;
                 }
                 if enqueued_any {
@@ -2269,7 +2276,7 @@ mod tests {
                 .map(|e| e.payload)
                 .collect()
         };
-        let hit = EventPayload::PlayerHit { victim_id: carol, damage: 40, weapon_hash: 7 };
+        let hit = EventPayload::PlayerHit { victim_id: carol, damage: 40, weapon_hash: 7, bone: 0 };
         let death = EventPayload::Death { pos: [1.0, 2.0, 3.0], killer_id: bob, weapon_hash: 7 };
 
         // PvP off (no host World yet): the hit is dropped and the death loses its killer.
@@ -2289,15 +2296,23 @@ mod tests {
 
         // The hit now reaches Carol only; a death keeps its killer.
         let out = send(&mut srv, 2, bob, hit.clone());
-        assert_eq!(events_for(&out, 3), vec![hit]);
+        assert_eq!(events_for(&out, 3), vec![hit.clone()]);
         assert!(events_for(&out, 1).is_empty());
         let out = send(&mut srv, 3, carol, death.clone());
         assert!(events_for(&out, 2).contains(&death));
 
+        // 0.21.0: the body part reaches a victim that knows it, and is stripped for a 0.20.0 one.
+        let leg = EventPayload::PlayerHit { victim_id: carol, damage: 40, weapon_hash: 7, bone: 0x3314_F242 };
+        let out = send(&mut srv, 2, bob, leg.clone());
+        assert_eq!(events_for(&out, 3), vec![leg]);
+        srv.clients[2].caps &= !caps::HIT_BONE;
+        let out = send(&mut srv, 2, bob, EventPayload::PlayerHit { victim_id: carol, damage: 40, weapon_hash: 7, bone: 0x3314_F242 });
+        assert_eq!(events_for(&out, 3), vec![hit]);
+
         // A player cannot hit themselves or someone who is not connected.
-        let out = send(&mut srv, 2, bob, EventPayload::PlayerHit { victim_id: bob, damage: 5, weapon_hash: 0 });
+        let out = send(&mut srv, 2, bob, EventPayload::PlayerHit { victim_id: bob, damage: 5, weapon_hash: 0, bone: 0 });
         assert!(events_for(&out, 1).is_empty() && events_for(&out, 3).is_empty());
-        let out = send(&mut srv, 2, bob, EventPayload::PlayerHit { victim_id: 999, damage: 5, weapon_hash: 0 });
+        let out = send(&mut srv, 2, bob, EventPayload::PlayerHit { victim_id: 999, damage: 5, weapon_hash: 0, bone: 0 });
         assert!(events_for(&out, 1).is_empty() && events_for(&out, 3).is_empty());
     }
 
@@ -3289,7 +3304,7 @@ mod tests {
             assert!(evs(&out, a).iter().any(|e| matches!(e, SessionEvent::DuelStart { a, b, center, .. } if *a == ann && *b == bob && center[0] == 5.0)));
         }
         // PvP is off, yet the duelists hit each other; Cal can't hit either, nor be hit.
-        let hit = |victim_id| EventPayload::PlayerHit { victim_id, damage: 30, weapon_hash: 7 };
+        let hit = |victim_id| EventPayload::PlayerHit { victim_id, damage: 30, weapon_hash: 7, bone: 0 };
         assert_eq!(events_for(&send(&mut srv, 1, hit(bob)), addr(2)).len(), 1);
         assert!(events_for(&send(&mut srv, 3, hit(ann)), addr(1)).is_empty());
         assert!(events_for(&send(&mut srv, 2, hit(cal)), addr(3)).is_empty());

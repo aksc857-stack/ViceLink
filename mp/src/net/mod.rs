@@ -826,13 +826,15 @@ fn run_net_thread(
                     OutboundEvent::Leave => {
                         user_left = true;
                     }
-                    OutboundEvent::Reliable(payload) => {
+                    OutboundEvent::Reliable(mut payload) => {
                         if let Phase::Connected {
                             player_id,
+                            negotiated_caps,
                             ref mut last_tx,
                             ..
                         } = phase
                         {
+                            strip_unsupported(&mut payload, negotiated_caps);
                             reliable.enqueue(player_id, payload);
                             for pkt in reliable.poll_send(now_ms_of(now)) {
                                 if let Ok(bytes) = pkt.encode()
@@ -1519,11 +1521,31 @@ fn run_net_thread(
     transport.shutdown();
 }
 
+/// A 0.20.0 server rejects a `PlayerHit` with a body part (the whole batch would never be
+/// acked): only a server that negotiated [`caps::HIT_BONE`] gets one (0.21.0).
+fn strip_unsupported(payload: &mut EventPayload, negotiated_caps: u32) {
+    if let EventPayload::PlayerHit { bone, .. } = payload
+        && negotiated_caps & caps::HIT_BONE == 0
+    {
+        *bone = 0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use vicelink_mp_proto::{BoneRotation, pose_flag};
     use vicelink_mp_server::{Config as ServerConfig, start as start_server};
+
+    #[test]
+    fn hit_bone_goes_only_to_a_server_that_knows_it() {
+        let hit = || EventPayload::PlayerHit { victim_id: 2, damage: 5, weapon_hash: 1, bone: 0x3314_F242 };
+        let mut p = hit();
+        strip_unsupported(&mut p, caps::ALL_V3);
+        assert_eq!(p, hit());
+        strip_unsupported(&mut p, caps::ALL_V3 & !caps::HIT_BONE);
+        assert_eq!(p, EventPayload::PlayerHit { victim_id: 2, damage: 5, weapon_hash: 1, bone: 0 });
+    }
     use std::sync::atomic::AtomicU16;
 
     #[test]

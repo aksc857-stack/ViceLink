@@ -184,6 +184,10 @@ pub mod rva {
     pub const HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY: u64 = 0x03C0_D1A0;
     /// `(entity)`: forgets who last damaged it.
     pub const CLEAR_ENTITY_LAST_DAMAGE_ENTITY: u64 = 0x03C0_63A0;
+    /// `PED::GET_PED_LAST_DAMAGE_BONE(ped, *u32 out) -> bool` (`0x42615B6328A69F09`, 0.21.0): the
+    /// handler passes slot 2 as the out pointer to `0x4BDD7A0`, which writes the lowercase JOAAT
+    /// bone-name hash (the default it writes first, `0x6686685C`, is `SKEL_ROOT`).
+    pub const GET_PED_LAST_DAMAGE_BONE: u64 = 0x04BD_CFE0;
     /// `(ped, bool)`: every weapon of the ped never runs out (duels, 0.7.0).
     pub const SET_PED_INFINITE_AMMO_ALL: u64 = 0x04A9_0BD0;
     /// `(ped) -> weapon hash` in hand.

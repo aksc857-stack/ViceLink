@@ -375,6 +375,8 @@ pub struct PlayerTrack {
     last_shots: Option<(u8, f64)>,
     /// Shots counted from packets, waiting for playback to reach their sender time (0.9.0).
     pending_shots: VecDeque<f64>,
+    /// Late shots dropped since [`Self::take_late_shots`] (0.21.0).
+    late_shots: u16,
     /// `(playback delay used, local time)` of the last sample (see [`slew_delay`]).
     delay_used: Option<(f64, f64)>,
 }
@@ -496,12 +498,25 @@ impl LocalShotCounter {
     }
 }
 
-/// Moves queued shots whose sender time playback has reached (`target_ms`) into `count`.
-fn release_shots(pending: &mut VecDeque<f64>, count: &mut u16, target_ms: f64) {
-    while pending.front().is_some_and(|&t| t <= target_ms) {
+/// A queued shot this far behind playback is late (a network gap), see [`release_shots`].
+const SHOT_LATE_MS: f64 = 250.0;
+
+/// Moves at most one queued shot whose sender time playback has reached (`target_ms`) into
+/// `count`, and drops late shots but the newest. Returns how many were dropped.
+/// 0.21.0: all due shots fired in the same frame, and every bullet plays its own fire sound at
+/// once: one loud doubled crack. The 0.20.0 log shows it right after a gap ("stutters 2",
+/// "longest gap 494 ms", "most in one frame 4").
+fn release_shots(pending: &mut VecDeque<f64>, count: &mut u16, target_ms: f64) -> u16 {
+    let mut dropped = 0u16;
+    while pending.get(1).is_some_and(|&t| t <= target_ms - SHOT_LATE_MS) {
+        pending.pop_front();
+        dropped += 1;
+    }
+    if pending.front().is_some_and(|&t| t <= target_ms) {
         pending.pop_front();
         *count = count.wrapping_add(1);
     }
+    dropped
 }
 
 /// Maximum buffered takeoff events retained per remote track.
@@ -536,6 +551,7 @@ impl PlayerTrack {
             shot_count: 0,
             last_shots: None,
             pending_shots: VecDeque::with_capacity(MAX_PENDING_SHOTS),
+            late_shots: 0,
             delay_used: None,
         }
     }
@@ -711,6 +727,11 @@ impl PlayerTrack {
     /// Samples the track at local monotonic time `local_now_ms`, playing back `delay_ms()`
     /// (~100 ms) behind estimated sender time with cubic Hermite position/velocity curves
     /// and bounded extrapolation.
+    /// Late shots dropped (not played) since the last call.
+    pub fn take_late_shots(&mut self) -> u16 {
+        std::mem::take(&mut self.late_shots)
+    }
+
     pub fn sample(&mut self, local_now_ms: f64) -> Option<SampledPlayerState> {
         let offset = self.peer_clock_offset_ms?;
         let sender_now_ms = local_now_ms - offset;
@@ -727,7 +748,8 @@ impl PlayerTrack {
         }
         self.last_target_ms = Some(target_ms);
         // Shots fire when playback reaches them, in step with the copy's animation.
-        release_shots(&mut self.pending_shots, &mut self.shot_count, target_ms);
+        let late = release_shots(&mut self.pending_shots, &mut self.shot_count, target_ms);
+        self.late_shots = self.late_shots.saturating_add(late);
 
         let (first_ms, first) = *self.hist.front()?;
         let (last_ms, last) = *self.hist.back()?;
@@ -1119,11 +1141,26 @@ mod shot_count_tests {
     fn shots_wait_for_playback() {
         let mut q: VecDeque<f64> = [100.0, 200.0, 300.0].into();
         let mut n = 0u16;
-        release_shots(&mut q, &mut n, 50.0);
+        assert_eq!(release_shots(&mut q, &mut n, 50.0), 0);
         assert_eq!(n, 0, "playback has not reached the first shot");
         release_shots(&mut q, &mut n, 210.0);
-        assert_eq!(n, 2);
-        release_shots(&mut q, &mut n, 1_000.0);
+        assert_eq!(n, 1, "one shot per frame, never two sounds at once");
+        release_shots(&mut q, &mut n, 226.0);
+        assert_eq!((n, q.len()), (2, 1));
+        assert_eq!(release_shots(&mut q, &mut n, 1_000.0), 0);
         assert_eq!((n, q.len()), (3, 0));
+    }
+
+    #[test]
+    fn shots_late_after_a_gap_play_once_not_as_a_burst() {
+        // A 500 ms gap: four shots arrive at once, all far behind playback.
+        let mut q: VecDeque<f64> = [100.0, 150.0, 200.0, 250.0, 700.0].into();
+        let mut n = 0u16;
+        assert_eq!(release_shots(&mut q, &mut n, 600.0), 3, "the old ones are dropped");
+        assert_eq!(n, 1, "the newest late shot still plays");
+        assert_eq!(release_shots(&mut q, &mut n, 616.0), 0);
+        assert_eq!(n, 1, "the next shot waits for its time");
+        release_shots(&mut q, &mut n, 700.0);
+        assert_eq!((n, q.len()), (2, 0));
     }
 }

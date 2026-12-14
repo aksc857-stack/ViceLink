@@ -203,6 +203,10 @@ pub mod caps {
     /// and the `$VLMP:GA` account form, and answers with `/rules accept` and `/account`. A
     /// server with rules or its own accounts refuses a client without it (it could never get in).
     pub const SERVER_GATE: u32 = 1 << 21;
+    /// Body part in hits (0.21.0): [`crate::EventPayload::PlayerHit`] may carry a `bone`. A client
+    /// sends one only to a server that negotiated this, and a server strips it for a victim
+    /// without it (a 0.20.0 decoder rejects the extra bytes).
+    pub const HIT_BONE: u32 = 1 << 22;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY
@@ -225,7 +229,8 @@ pub mod caps {
         | COOP
         | NPC_FULL
         | ENCRYPTED
-        | SERVER_GATE;
+        | SERVER_GATE
+        | HIT_BONE;
 }
 
 /// Returns `true` if wrapping 16-bit sequence `a` is strictly newer than `b`.

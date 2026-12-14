@@ -1165,15 +1165,15 @@ impl SyncModule for PlayerSyncModule {
                         }
                         return;
                     }
-                    EventPayload::PlayerHit { victim_id, damage, weapon_hash } => {
+                    EventPayload::PlayerHit { victim_id, damage, weapon_hash, bone } => {
                         let pvp = crate::sync::combat::pvp_with(ev.sender_id);
-                        self.combat.on_hit(ev.sender_id, victim_id, damage, weapon_hash, now, pvp);
+                        self.combat.on_hit(ev.sender_id, victim_id, damage, weapon_hash, bone, now, pvp);
                         return;
                     }
                     // A person in our zone owner's game hit us (0.18.0; the server checked we follow them).
                     EventPayload::NpcHitPlayer { victim_id, damage, weapon_hash } => {
                         if victim_id == self.local_player_id {
-                            self.combat.on_hit(0, victim_id, damage, weapon_hash, now, true);
+                            self.combat.on_hit(0, victim_id, damage, weapon_hash, 0, now, true);
                             log_line(self.logger.as_ref(), format!("[combat] a person in player #{}'s zone hit you for {damage}", ev.sender_id));
                         }
                         return;
@@ -3199,8 +3199,9 @@ impl SyncModule for PlayerSyncModule {
                     self.combat.counters.bullets_mirrored += u32::from(disc_out.bullets_fired);
                 }
                 let skipped = if remote.exit_task.is_some() { target.shot_count.wrapping_sub(prev.shot_count) } else { 0 };
-                if (disc_out.bullets_fired, disc_out.bullets_dropped, skipped) != (0, 0, 0) {
-                    remote.smooth.on_shots(disc_out.bullets_fired, disc_out.bullets_dropped, skipped);
+                let late = remote.track.take_late_shots();
+                if (disc_out.bullets_fired, disc_out.bullets_dropped + late, skipped) != (0, 0, 0) {
+                    remote.smooth.on_shots(disc_out.bullets_fired, disc_out.bullets_dropped + late, skipped);
                 }
                 if let Some(on) = disc_out.drive_by_aim {
                     drive_by_log = Some(format!(
@@ -3721,13 +3722,24 @@ fn tick_local_combat(
     {
         let _ = ctx.outbound.send_reliable_event(EventPayload::Health { hp, max, armor });
     }
+    // The game's damage differs from the number it was given (its own modifiers; the 0.20.0 log:
+    // "69 -> 23", then 32 read back; "32 -> 0", then 4 and no death): put the planned health back.
+    let mut health = local.health;
+    if !dead
+        && local.entity != 0
+        && let Some(fix) = combat.health_fix(local.health, ctx.now)
+        && set_ped_health(gt, ped_ctx, local.entity, fix)
+    {
+        log_line(log, format!("[combat] the game's damage left health {:.0}, planned {fix:.0}: set to the plan", local.health));
+        health = fix;
+    }
     let damage = combat.take_pending_damage();
     if damage > 0.0 && !(pvp && !dead && local.entity != 0 && local.health.is_finite()) {
         // Was dropped without a word before 0.21.0.
         log_line(log, format!("[combat] {damage:.0} damage from a hit dropped (pvp={pvp}, dead={dead}, have_ped={})", local.entity != 0));
     }
     if pvp && damage > 0.0 && !dead && local.entity != 0 && local.health.is_finite() {
-        let hp = (local.health - damage).max(0.0);
+        let hp = (health - damage).max(0.0);
         // Through the game's own damage (blood, flinch, the attacker's direction); 0.12.0 only set
         // the health number, so a hit showed nothing but the bar going down.
         let attacker = combat.last_hit_attacker().and_then(|id| {
@@ -3737,10 +3749,16 @@ fn tick_local_combat(
             })
         });
         let weapon = combat.last_hit_weapon().unwrap_or(0);
-        let real = apply_real_damage(gt, ped_ctx, local.entity, damage, attacker, weapon);
+        let bone = combat.last_hit_bone();
+        let real = apply_real_damage(gt, ped_ctx, local.entity, damage, attacker, weapon, bone);
+        if real {
+            // Checked on the next ticks, once the game's damage shows in the health.
+            combat.note_damage_applied(health, hp, local.armour, ctx.now);
+        }
         if real || set_ped_health(gt, ped_ctx, local.entity, hp) {
             // Armour goes first in the game's damage, so the health can stay up: logged to tell.
-            log_line(log, format!("[combat] took {damage:.0} damage: health {:.0} -> {hp:.0}, armour {:.0} ({})", local.health, local.armour, if real { "game damage" } else { "health set" }));
+            let part = crate::sync::combat::body_part(bone).map_or("unknown".to_owned(), |p| format!("{p:?}"));
+            log_line(log, format!("[combat] took {damage:.0} damage ({part}): health {health:.0} -> {hp:.0} planned, armour {:.0} ({})", local.armour, if real { "game damage" } else { "health set" }));
         } else {
             log_line(log, format!("[combat] {damage:.0} damage from a hit could not be applied (the game refused both ways)"));
         }
@@ -3802,7 +3820,8 @@ fn keep_normal_speed(base: u64, combat: &mut crate::sync::combat::CombatState, l
 }
 
 /// `PED::APPLY_DAMAGE_TO_PED` handler (`0x29C0E72B968EA831`), read for 0.13.0:
-/// `(ped, i32 damage, bool armour_first, attacker handle, bool, u32 weapon)` into `0x4BE15B0`, which
+/// `(ped, i32 damage, u32 bone, attacker handle, bool, u32 weapon)` into `0x4BE15B0`, which
+/// (0.21.0 reading: slot 3 is a bone hash, not "armour first", see `combat::damage_bone_arg`)
 /// turns the attacker handle into its entity, applies the damage (`0x2B836F0`) and raises the game's
 /// damage event (`0x152D830`) that plays the hit reaction and the blood. Weapon `-1` = none.
 const RVA_APPLY_DAMAGE_TO_PED_H: u64 = 0x04BD_88B0;
@@ -3814,6 +3833,7 @@ fn apply_real_damage(
     damage: f32,
     attacker: Option<vicelink_game::entity::ScriptHandle>,
     weapon_hash: u32,
+    bone: u32,
 ) -> bool {
     use vicelink_game::natives::{self, Arg};
     let Some(me) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped) else { return false };
@@ -3824,7 +3844,7 @@ fn apply_real_damage(
         gt,
         ped_ctx.base,
         f,
-        &[Arg::Handle(me), Arg::I32(damage.round() as i32), Arg::Bool(true), who, Arg::Bool(false), Arg::U32(weapon)],
+        &[Arg::Handle(me), Arg::I32(damage.round() as i32), Arg::U32(crate::sync::combat::damage_bone_arg(bone)), who, Arg::Bool(false), Arg::U32(weapon)],
     )
     .is_some()
 }
@@ -4000,17 +4020,30 @@ fn tick_copy_combat(
     if let Some((drop, weapon_hash)) = sample {
         let victim_max = crate::sync::combat::remote_health(player_id).map(|(_, m)| m);
         let damage = crate::sync::combat::scale_hit_damage(drop, nominal, victim_max);
+        let bone = crate::sync::combat::bone_to_send(copy_last_damage_bone(gt, ctx, ped));
         let sent = ctx.outbound.send_reliable_event(EventPayload::PlayerHit {
             victim_id: player_id,
             damage,
             weapon_hash,
+            bone,
         });
         combat.counters.hits_sent += 1;
-        log_line(log, format!("[combat] hit player {player_id} for {damage} (copy lost {drop} of {nominal:.0}, health {cur:.0}/{max:.0}, victim max {victim_max:?}, weapon {}, sent={sent})", crate::weapons::display_name(weapon_hash)));
+        let part = crate::sync::combat::body_part(bone).map_or("unknown".to_owned(), |p| format!("{p:?}"));
+        log_line(log, format!("[combat] hit player {player_id} for {damage} ({part}) (copy lost {drop} of {nominal:.0}, health {cur:.0}/{max:.0}, victim max {victim_max:?}, weapon {}, sent={sent})", crate::weapons::display_name(weapon_hash)));
     }
     if cur < max && cur > 0.0 && set_ped_health(gt, ped_ctx, ped, max) {
         combat.copy_health_reset(player_id, ped, max);
     }
+}
+
+/// The bone the game recorded for the copy's last damage (`GET_PED_LAST_DAMAGE_BONE`).
+fn copy_last_damage_bone(gt: &GameThread, ctx: &TickCtx<'_>, ped: u64) -> Option<u32> {
+    use vicelink_game::natives::{self, Arg, rva};
+    let h = vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, ped)?;
+    let mut out: u32 = 0;
+    let f = ctx.rvas.get("native.get_ped_last_damage_bone").unwrap_or(rva::GET_PED_LAST_DAMAGE_BONE);
+    let ok = natives::call(gt, ctx.title_base, f, &[Arg::Handle(h), Arg::U64(&mut out as *mut u32 as u64)]).is_some_and(natives::ret_bool);
+    ok.then_some(out)
 }
 
 /// `SET_ENTITY_MAX_HEALTH` (the native `character.rs` already uses for bodies) to
