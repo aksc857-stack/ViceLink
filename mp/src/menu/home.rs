@@ -54,6 +54,8 @@ impl HomeView {
         let here = (self.here > 0).then(|| (format!("{} here", self.here), 4));
         let friends = (self.friends_on > 0).then(|| (plural(self.friends_on, "friend on", "friends on"), 0));
         let me = chip(tile("me", ui::PERSON, "Me", "me", "Your character, friends and account"), friends);
+        // In a session the list stays reachable: this server is marked, another one asks first.
+        let browser = chip(tile("browser", ui::MAP, "Server Browser", "browser", "Every server, yours marked"), self.servers.clone());
         let mut items = Vec::new();
         if !self.connected {
             items.push(chip(tile("online", ui::MAP, "Online", "online", "Free roam with everyone on a server"), self.servers.clone()));
@@ -66,6 +68,7 @@ impl HomeView {
                 mine.map(|n| (format!("You: {n}"), 3)),
             ));
             items.push(chip(tile("players", ui::GANGS, "Players", "players", "Who plays whom in this story"), here));
+            items.push(browser);
             items.push(action_tile("switch_online", ui::ARROW, "Switch to Online", "Leave and pick a free roam server"));
             if self.tools {
                 items.push(tile("tools", ui::RACING, "Tools", "tools", "Weapons, cars, waypoint, teleport"));
@@ -76,6 +79,7 @@ impl HomeView {
             }
             items.push(chip(tile("players", ui::GANGS, "Players", "players", "Who is here, chat, scores"), here));
             items.push(me);
+            items.push(browser);
             items.push(action_tile("switch_coop", ui::ARROW, "Switch to Co-op", "Leave and pick a story game"));
         }
         if self.connected && self.hosting {
@@ -314,14 +318,14 @@ mod tests {
         v.title = "Sunset Drive".into();
         v.tools = true;
         assert_eq!(v.root().0, "Sunset Drive");
-        assert_eq!(ids(&v.root().1), ["tools", "players", "me", "switch_coop", "settings", "leave"]);
+        assert_eq!(ids(&v.root().1), ["tools", "players", "me", "browser", "switch_coop", "settings", "leave"]);
         v.hosting = true;
-        assert_eq!(ids(&v.root().1), ["tools", "players", "me", "switch_coop", "host", "settings", "leave"]);
+        assert_eq!(ids(&v.root().1), ["tools", "players", "me", "browser", "switch_coop", "host", "settings", "leave"]);
 
         v.coop = true;
         v.hosting = false;
         v.tools = false;
-        assert_eq!(ids(&v.root().1), ["story_char", "players", "switch_online", "settings", "leave"]);
+        assert_eq!(ids(&v.root().1), ["story_char", "players", "browser", "switch_online", "settings", "leave"]);
         assert!(v.root().1[0].chip.is_none(), "who you play is not known");
         v.me = "Nova".into();
         v.picks = vec![StoryPick { who: 1, players: vec!["Nova".into()], can_pick: true, note: String::new() }];
