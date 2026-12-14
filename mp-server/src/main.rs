@@ -191,7 +191,6 @@ fn main() {
     shutdown::install();
     let public_addr = public_address.as_deref().and_then(|a| parse_public_address(a).ok());
     let facts = JoinFacts {
-        join_password: !cfg.password.is_empty(),
         admins: !cfg.admin_password.is_empty(),
         strict_version: cfg.strict_mp_version,
         accounts: !cfg.accounts_url.is_empty(),
@@ -354,7 +353,6 @@ fn main() {
 
 /// What `who` and `invite` say, fixed at start.
 struct JoinFacts {
-    join_password: bool,
     admins: bool,
     strict_version: bool,
     accounts: bool,
@@ -468,7 +466,7 @@ impl Console<'_> {
                 let f = &self.facts;
                 out(&format!(
                     "Who can join now: {} ({}/{} players, {} free slots)",
-                    if f.join_password { "players who have the address AND the join password" } else { "anyone who has the address (no join password)" },
+                    if info.password { "players who have the address AND the join password" } else { "anyone who has the address (no join password)" },
                     info.players,
                     info.max_players,
                     info.max_players.saturating_sub(info.players)
@@ -492,7 +490,7 @@ impl Console<'_> {
                 out(&format!(
                     "Send this: Join my Vice Link server \"{}\": in the Vice Link menu open Join by Link and enter {addr}{}{note}",
                     info.name,
-                    if self.facts.join_password { " (I'll tell you the password)" } else { "" }
+                    if info.password { " (I'll tell you the password)" } else { "" }
                 ));
             }
             Route::Backup => {

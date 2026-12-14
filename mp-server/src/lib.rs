@@ -161,6 +161,7 @@ pub fn start(mut cfg: Config) -> io::Result<ServerHandle> {
         public: cfg.public,
         uses_tunnel: cfg.tunnel,
         coop: cfg.coop,
+        password: cfg.needs_password(),
         port,
         ws_port: None,
         tunnel_url: None,

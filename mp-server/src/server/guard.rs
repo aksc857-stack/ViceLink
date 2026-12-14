@@ -25,14 +25,15 @@ pub struct TryGuard {
     map: HashMap<String, Tries>,
 }
 
-/// The keys one attempt counts under: the name, and the IP unless it is loopback (tunnel and
-/// LAN bridge players all share 127.0.0.1, so locking it would lock everyone out).
+/// The key one attempt counts under: the IP; the name only behind a tunnel or LAN bridge, where
+/// everyone shares 127.0.0.1. Not the name on a direct link: anyone could type the owner's name
+/// with wrong passwords and lock the owner out (passwords are long, so the IP limit is enough).
 pub fn try_keys(ip: IpAddr, name: &str) -> Vec<String> {
-    let mut keys = vec![format!("name:{}", name.trim().to_lowercase())];
-    if !ip.is_loopback() {
-        keys.push(format!("ip:{ip}"));
+    if ip.is_loopback() {
+        vec![format!("name:{}", name.trim().to_lowercase())]
+    } else {
+        vec![format!("ip:{ip}")]
     }
-    keys
 }
 
 impl TryGuard {
@@ -113,9 +114,10 @@ mod tests {
         assert!(!g.fail(&keys, t0 + Duration::from_secs(6)), "one lockout, one log line");
         let left = g.locked(&keys, t0 + Duration::from_secs(5)).unwrap();
         assert_eq!(wait_text(left), "15 min");
-        // Another name from the same IP is locked too; the same name from another IP too.
+        // Another name from the same IP is locked too; the same name from another IP is not
+        // (nobody can lock a player out by typing their name).
         assert!(g.locked(&try_keys(ip, "Other"), t0).is_some());
-        assert!(g.locked(&try_keys("198.51.100.1".parse().unwrap(), "bob"), t0).is_some());
+        assert!(g.locked(&try_keys("198.51.100.1".parse().unwrap(), "bob"), t0).is_none());
         assert_eq!(g.locked(&keys, t0 + Duration::from_secs(5) + LOCKOUT), None, "ends by itself");
     }
 

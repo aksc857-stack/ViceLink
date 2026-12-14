@@ -66,6 +66,8 @@ pub struct ServerInfo {
     pub uses_tunnel: bool,
     /// Co-op server (0.17.0): shown as "Co-op" in the server list.
     pub coop: bool,
+    /// Joining needs the password (`private` or a join `password`; live after `password`).
+    pub password: bool,
     pub port: u16,
     pub ws_port: Option<u16>,
     pub tunnel_url: Option<String>,
@@ -347,6 +349,7 @@ impl Server {
             public: self.cfg.public,
             uses_tunnel: self.uses_tunnel(),
             coop: self.cfg.coop,
+            password: self.cfg.needs_password(),
             port: self.cfg.port,
             ws_port: self.ws_port,
             tunnel_url: self.tunnel_url.clone(),
