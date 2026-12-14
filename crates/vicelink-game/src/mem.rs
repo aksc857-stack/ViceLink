@@ -490,6 +490,28 @@ impl Drop for CatchGuardPageScope {
     }
 }
 
+/// `vt` (an object's first qword) and `first_fn` (`vt[1]`) look like a live object's vtable.
+/// A freed car's memory failed exactly this: its `vt[1]` was not a canonical address and the
+/// game's `call [vt+8]` (0x007BA64D, inside `GET_ENTITY_SPEED_VECTOR`) closed the game
+/// (host crashes 2026-12-14 and 2026-12-15, larp `play.log`).
+#[inline]
+pub fn vtable_looks_live(vt: u64, first_fn: Option<u64>) -> bool {
+    let user = |p: u64| (USER_MIN_ADDR..USER_MAX_ADDR).contains(&(p as usize));
+    user(vt) && first_fn.is_some_and(user)
+}
+
+/// Guarded check that `ent` still carries a live-looking vtable (see [`vtable_looks_live`]),
+/// for use before any game function is handed `ent`. Without the fault guard nothing can be
+/// read safely, so it answers `true` (the old behaviour).
+#[inline]
+pub fn entity_vtable_sane(ent: usize) -> bool {
+    if !veh_installed() {
+        return true;
+    }
+    let Some(vt) = veh_read::<u64>(ent) else { return false };
+    vtable_looks_live(vt, veh_read::<u64>((vt as usize).wrapping_add(8)))
+}
+
 /// Validates that `[addr, addr + len)` lies strictly within canonical Windows
 /// x64 user-mode address bounds without overflow.
 #[inline]
@@ -2108,5 +2130,18 @@ mod tests {
             VirtualFree(demand_page as *mut c_void, 0, MEM_RELEASE);
             VirtualFree(bad_page as *mut c_void, 0, MEM_RELEASE);
         }
+    }
+}
+
+#[cfg(test)]
+mod vtable_tests {
+    #[test]
+    fn freed_object_vtable_is_refused() {
+        use super::vtable_looks_live as ok;
+        // The crash: a module-looking first qword whose slot 1 is not canonical.
+        assert!(!ok(0x7fff_8c23_7160, Some(0xffff_ffff_ffff_ffff)));
+        assert!(!ok(0x7fff_8c23_7160, None), "slot 1 unreadable");
+        assert!(!ok(0, Some(0x7ff6_0000_1000)), "null vtable");
+        assert!(ok(0x7ff6_0123_4560, Some(0x7ff6_0000_1000)));
     }
 }

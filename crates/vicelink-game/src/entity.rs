@@ -352,6 +352,10 @@ pub fn get_script_handle(
     if base == 0 || (ent as usize) < USER_MIN_ADDR || rvas.fn_get_script_handle_for_entity == 0 {
         return None;
     }
+    // A freed entity gets no handle: every native taking it would call its broken vtable.
+    if !crate::mem::entity_vtable_sane(ent as usize) {
+        return None;
+    }
     let mut handle = ScriptHandle::default();
     // SAFETY: verified 3-arg `GetScriptHandleForEntity(CEntity*, *mut ScriptHandle, mode=2)`
     // invoked strictly on the main simulation thread (`_gt: &GameThread`).
@@ -1000,6 +1004,8 @@ mod tests {
 
         let mut vtable = [0u64; 0x200 / 8];
         vtable[0x170 / 8] = mock_tp_set_mat as *const () as usize as u64;
+        // A live object's vtable slot 1 is code (get_script_handle refuses a freed one).
+        vtable[1] = mock_tp_set_mat as *const () as usize as u64;
 
         let mut storage = vec![0u8; 2 * 256];
         let mut flags = vec![0x8000_0000u32; 2];
