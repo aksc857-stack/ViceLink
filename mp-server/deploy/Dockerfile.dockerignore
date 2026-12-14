@@ -2,6 +2,7 @@
 *
 !Cargo.lock
 !crates/vicelink-mp-proto/
+!crates/vicelink-report/
 !mp-server/
 !mp/src/weapons_table.rs
 **/target/

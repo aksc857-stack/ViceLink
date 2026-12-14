@@ -108,6 +108,8 @@ pub enum Outgoing {
     Command(String),
     /// Nothing is sent; show this note (from "You").
     Note(String),
+    /// `/sendlogs [note]`: make a private log report here (never sent to the server).
+    SendLogs(String),
 }
 
 /// Turns typed text into what is sent. `/r` becomes `/w #<id>`; commands never go to a server
@@ -117,10 +119,13 @@ pub fn prepare_outgoing(text: &str) -> Outgoing {
     if !text.starts_with('/') {
         return Outgoing::Say(text);
     }
+    let (cmd, rest) = text.split_once(char::is_whitespace).unwrap_or((&text, ""));
+    if cmd.eq_ignore_ascii_case("/sendlogs") {
+        return Outgoing::SendLogs(rest.trim().to_owned());
+    }
     if !SERVER_COMMANDS.load(Ordering::Acquire) {
         return Outgoing::Note("This server doesn't know chat commands (older version); nothing was sent".into());
     }
-    let (cmd, rest) = text.split_once(char::is_whitespace).unwrap_or((&text, ""));
     if cmd.eq_ignore_ascii_case("/r") || cmd.eq_ignore_ascii_case("/reply") {
         let to = LAST_WHISPER_FROM.load(Ordering::Acquire);
         if to == 0 {
@@ -167,6 +172,9 @@ mod tests {
         assert_eq!(prepare_outgoing("/R thanks"), Outgoing::Command("/w #7 thanks".into()));
         assert!(matches!(prepare_outgoing("/r"), Outgoing::Note(_)));
         set_server_commands(false);
+        // Local even on a server without commands: the note never goes to the server.
+        assert_eq!(prepare_outgoing("/SendLogs  car fell "), Outgoing::SendLogs("car fell".into()));
+        assert_eq!(prepare_outgoing("/sendlogs"), Outgoing::SendLogs(String::new()));
     }
 
     #[test]

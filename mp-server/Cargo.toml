@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 vicelink-mp-proto = { path = "../crates/vicelink-mp-proto" }
+vicelink-report = { path = "../crates/vicelink-report" }
 log = "0.4"
 
 [target.'cfg(windows)'.dependencies]

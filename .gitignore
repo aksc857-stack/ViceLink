@@ -33,6 +33,9 @@ node_modules/
 account.dat
 bans.txt
 icons.rgba
+# Log reports and the team's private report key (docs/REPORTS.md)
+*.vlr
+vicelink-report.key
 
 # Cloudflare: your own ids (never committed)
 cloud/wrangler.local.toml

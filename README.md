@@ -222,7 +222,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 
 - **In game:** **Host** in the menu. With Cloudflare Tunnel on (the default) you get a link to send to friends.
 - **Co-op (Experimental):** tick **Co-op** on the Host page, or `coop = true` in `server.ini`. A Co-op server holds 6 players at most. See [docs/COOP.md](docs/COOP.md).
-- **Dedicated server:** run `server\vicelink-server.exe`. The first start writes `server.ini` next to it (PvP, teleport mode, spawn points, duels, admin password, voice range, log days). Type `help` in its window for the console commands.
+- **Dedicated server:** run `server\vicelink-server.exe`. The first start writes `server.ini` next to it (PvP, teleport mode, spawn points, duels, admin password, voice range, log days). Type `help` in its window for the console commands; `sendlogs <note>` makes a private log report for the Vice Link team ([docs/REPORTS.md](docs/REPORTS.md)).
 - **Always-on server (Linux):** Docker or systemd, with a deploy script that announces the update in game, backs up, switches and rolls back on failure. Full guide: [docs/HOSTING.md](docs/HOSTING.md) · [العربية](docs/HOSTING.ar.md).
 - **Your own server list:** `vicelink-master` (`master/`) or the Cloudflare Worker in [`cloud/`](cloud/README.md).
 
@@ -242,6 +242,8 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 3. Open a **[Bug report](https://git.gtahub.st/NextMP/ViceLink/issues/new)** and drag the zip into it (or send it to the person who gave you the mod).
 
 The log holds no passwords, friend key or IP address. Never send `mp.ini`, `account.dat`, `server.ini` or `economy.txt`.
+
+**Private log report (instead of the zip):** Menu → **About** → **Send Logs to the Vice Link Team**, or `/sendlogs <what happened>` in chat. Server owners type `sendlogs <what happened>` in the server console. You get one `.vlr` file (in `mods\ViceLink\reports\`, or `reports/` next to `server.ini`), **encrypted so only the Vice Link team can open it**, with IPs, e-mails, passwords and tokens removed first (player names stay). Attach it anywhere; nothing is uploaded. What is inside: [docs/REPORTS.md](docs/REPORTS.md) · [العربية](docs/REPORTS.ar.md).
 
 Tags in the log: `[sky]`, `[empty_world]`, `[economy]`, `[weapons]`, `[smooth]`, `[server]`, `[duel]`, `[combat]`, `[character]`, `[teleport]`, `[voice]`, `[world]`.
 
