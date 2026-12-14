@@ -3,7 +3,7 @@
 <h1 align="center">Vice Link</h1>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.19.1-ff78aa">
+  <img alt="version" src="https://img.shields.io/badge/version-0.20.0--pre-ff78aa">
   <img alt="loaders" src="https://img.shields.io/badge/runs%20on-LarpCity%20%7C%20VODKA-8a5cff">
   <img alt="status" src="https://img.shields.io/badge/status-beta%20(testing)-ffd26e">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0--or--later-lightgrey">
@@ -13,7 +13,7 @@
 Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, and now the story in **Co-op** (experimental), on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** beta. Features new in 0.5.0 to 0.19.1 are **still being tested**, and **Co-op is experimental**; see [Status](#status). **Want to help?** See [TESTING.md](TESTING.md) .
+> **Status:** beta. Features new in 0.5.0 to 0.20.0 are **still being tested** (0.20.0 is a test version), and **Co-op is experimental**; see [Status](#status). **Want to help?** See [TESTING.md](TESTING.md) .
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -45,10 +45,10 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 
 | File | For |
 |---|---|
-| `ViceLink-v0.19.1-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
-| `ViceLink-v0.19.1-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
+| `ViceLink-v0.20.0-pre-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
+| `ViceLink-v0.20.0-pre-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
 | `SHA256SUMS.txt` | Checksums to confirm your download is the original, unmodified file. |
-| `ViceLink-v0.19.1-source.zip` | The source code of this release. |
+| `ViceLink-v0.20.0-pre-source.zip` | The source code of this release. |
 
 ### First install (game closed)
 
@@ -70,7 +70,7 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 ### Check your download
 
 ```powershell
-Get-FileHash .\ViceLink-v0.19.1-FULL.zip   # compare with SHA256SUMS.txt
+Get-FileHash .\ViceLink-v0.20.0-pre-FULL.zip   # compare with SHA256SUMS.txt
 ```
 
 ---
@@ -120,7 +120,7 @@ Chat, private messages, and **voice chat in stereo**: you hear your friends from
 The chat key opens a **console** with tabs: Players (search, ping, time here), Server, Report, and for staff Moderation, Bans, Staff, Rules and Logs. `/connect`, `/disconnect`, `/reconnect`, `/report` and `/rules` work there.
 
 ### 🌐 Play your way
-- Find games in the in-game **Server Browser**, or host your own and share a link. Your IP stays private.
+- Find games in the in-game **Server Browser**: description, tags, real ping, filters, and a badge that says if you can join and why not. Or host your own and share a link. Your IP stays private.
 - Add friends with a code like `Name#1234`, and jump to them with `/tp`, car and passengers included.
 - See the same people **and street cars** as the friends near you: how people walk, their clothes, weapons, aim, shots and deaths, and the cars around you with the people inside. Your shots on a shared person count, and their shots hurt you.
 - Smooth movement: other players are shown about 100–150 ms behind. **Zones:** the players near you get almost all of the network; players more than 1 km away are sent only for the map, and a player farther than 600 m gets no body in your game until they come closer.
@@ -139,6 +139,19 @@ Play the GTA VI story together: one player is **Jason**, one is **Lucia**, and u
 - Players who are not Jason or Lucia wait during story cutscenes and are brought to the story players afterwards.
 
 **This mode is experimental**: it was built from two test sessions and keeps changing. Read what works, what you need and what can go wrong: **[docs/COOP.md](docs/COOP.md)** · [العربية](docs/COOP.ar.md).
+
+### 🛡️ Safe by design (new in 0.20.0)
+- **Encrypted connection:** nobody between you and the server can read or change your password, chat or game traffic.
+- **Fake servers are refused:** your game remembers each server's key, and servers in the list publish theirs, so a server pretending to be another is caught even on your first visit.
+- Your saved sign-in is protected by Windows, and the logs never hold IP addresses or your Windows user name.
+- Crash and hang fixes from testers' logs; anything that retries now gives up with a reason instead of freezing the game.
+
+### 🏠 Run your own server (new in 0.20.0)
+- **Staff roles** (Owner, Admin, Moderator, Helper) with permissions you choose; bans with a length and a reason, undo, `/report`, mute, invisible staff, and an audit log.
+- **Owner controls** from the console or in game: `restart`, `shutdown`, `status`, mods on and off. The in-game host is known by a secret key, never by name.
+- **Private servers:** a password, or the server's own accounts with a whitelist or join requests. **Server rules** players agree to on their first join.
+- **Server scripts** for your own game modes, **`update`** to a newer version (signed by us), up to **200 players**, and one-command setup on Linux and Windows.
+- **Private log reports** (`/sendlogs`): an encrypted file only the Vice Link team can open.
 
 ### ✅ Sign in with Fluxer (optional)
 Get a **verified** name on servers and keep your **character, look and stats** (kills, deaths, duel wins) online: sign in on any PC and they come back. Your password stays with Fluxer, and everything works without an account too.
@@ -184,6 +197,10 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Weapon drop fixes (refused drops, weapon left on the ground, removed weapons), car entry, wrecked car copies | 🧪 Fixed from the 0.16.0 test session in 0.17.0, not yet played |
 | Tools page: waypoint teleport, every weapon, saved loadout, car spawner with repair, tuning and saved cars; waypoint marker on screen | 🧪 New in 0.19.0, not yet played |
 | Sky camera on every join, leave and far teleport; zones (far players map only); bullets on car copies hurt the real car; smoother duels; Host Rules hidden when joined | 🧪 New in 0.19.0, not yet played |
+| Crash fixes (refused models, people and cars being removed), limits on every retry, real-crash-only crash log | 🧪 Fixed from testers' logs in 0.20.0, not yet played |
+| Encrypted connection, server keys in the list, in-game host key, protected sign-in | 🧪 New in 0.20.0, tested with real server and client on one PC, not yet played |
+| Server owners: roles, bans, reports, owner controls, rules, server accounts, scripts, signed `update`, 200 players | 🧪 New in 0.20.0, not yet run on a live server |
+| Console tabs, staff tools, new Server Browser, private log reports, cutscene study | 🧪 New in 0.20.0, not yet played |
 
 **Known limits**
 - Only the game version that LarpCity and VODKA run (the game addresses are version-specific).
@@ -195,6 +212,8 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 - A dropped weapon is a real object only for the one who dropped it; the others see its name on the ground. The weapon's own ammo is not carried over (the game keeps ammo per type, not per weapon).
 - Weapon attachments are not shared with other players and not put back on returned weapons: the only call that reads them makes the game drop the weapon.
 - After a server update that changes the Vice Link version, players must update the mod before they can rejoin.
+- 0.20.0 does not play with older versions (the connection is now encrypted): everyone on a server needs 0.20.0.
+- Server icons are not drawn yet (each card shows the server's first letter); the spectate tool puts you next to the player, hidden, but the camera stays on you.
 - Shared people and cars: damage to a shared car is not sent back to the area owner, and objects and pickups are not shared. Each area shares up to 24 people and 16 cars.
 - **Co-op is experimental.** Each player's game runs its own copy of the story; Vice Link keeps them in step but can't share everything yet (phone calls, objects, every mission). Full list: [docs/COOP.md](docs/COOP.md).
 
@@ -202,7 +221,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 
 ## Roadmap
 
-**Where we are:** `0.19.1`. Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list, and an experimental story Co-op. Every `0.x` release is a test build that fixes what the last test session showed.
+**Where we are:** `0.20.0` (test version). Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list, and an experimental story Co-op. Every `0.x` release is a test build that fixes what the last test session showed.
 
 **Version 1.0** comes when every step below works in real sessions, not only in tests.
 
