@@ -60,6 +60,9 @@ pub enum SessionEvent {
     CoopChoice { control: u32 },
     /// Co-op (0.17.1): your story character is taken; play your own character and help.
     CoopHelper { text: String },
+    /// Co-op (0.20.0): who plays whom, sent to every co-op player whenever it changes. `you`: the
+    /// receiver's own id; `players`: `(id, role, name)`, role [`coop_role`] (Jason, Lucia, own).
+    CoopPicks { you: u16, players: Vec<(u16, u8, String)> },
     /// Where players come back after a death (position, heading in degrees).
     SpawnPoints(Vec<([f32; 3], f32)>),
     /// Teleport granted: go next to player `to`, who was at `pos` (0.5.0).
@@ -340,6 +343,30 @@ pub fn encode_coop_choice(control: u32) -> EventPayload {
 
 pub fn encode_coop_helper(text: &str) -> EventPayload {
     text_event(format!("{PREFIX}HL:"), text)
+}
+
+/// [`SessionEvent::CoopPicks`] roles.
+pub mod coop_role {
+    pub const JASON: u8 = 0;
+    pub const LUCIA: u8 = 1;
+    pub const OWN: u8 = 2;
+}
+
+/// `$VLMP:CP:<you>:<id>=<role>=<name>;...`; names are cut so the line stays under
+/// [`MAX_CHAT_BYTES`] (co-op has 6 players at most, about 25 bytes of name each).
+pub fn encode_coop_picks(you: u16, players: &[(u16, u8, String)]) -> EventPayload {
+    let head = format!("{PREFIX}CP:{you}:");
+    let per = MAX_CHAT_BYTES.saturating_sub(head.len()) / players.len().max(1);
+    let body: Vec<String> = players
+        .iter()
+        .map(|(id, role, name)| {
+            let prefix = format!("{id}={role}=");
+            let escaped = escape_field(name);
+            // `per` includes the `;` between entries.
+            format!("{prefix}{}", truncate_escaped(&escaped, per.saturating_sub(prefix.len() + 1)))
+        })
+        .collect();
+    EventPayload::Chat { text: format!("{head}{}", body.join(";")) }
 }
 
 pub fn encode_coop_skip(scene: u32) -> EventPayload {
@@ -734,6 +761,17 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
         "CK" => Some(SessionEvent::CoopSkip { scene: body.parse().ok()? }),
         "CH" => Some(SessionEvent::CoopChoice { control: u32::from_str_radix(body, 16).ok()? }),
         "HL" => Some(SessionEvent::CoopHelper { text: unescape_field(body)? }),
+        "CP" => {
+            let (you, list) = body.split_once(':')?;
+            let mut players = Vec::new();
+            for item in list.split(';').filter(|s| !s.is_empty()) {
+                let mut f = item.splitn(3, '=');
+                let id = f.next()?.parse().ok()?;
+                let role = f.next()?.parse::<u8>().ok().filter(|&r| r <= coop_role::OWN)?;
+                players.push((id, role, unescape_field(f.next()?)?));
+            }
+            Some(SessionEvent::CoopPicks { you: you.parse().ok()?, players })
+        }
         "CS" => {
             let mut f = body.split(':');
             let player = f.next()?.parse().ok()?;
@@ -951,6 +989,18 @@ mod tests {
         assert_eq!(d(encode_coop_release(3)), Some(SessionEvent::CoopRelease { scene: 3 }));
         assert_eq!(d(encode_coop_helper("A plays Jason: help")), Some(SessionEvent::CoopHelper { text: "A plays Jason: help".into() }));
         assert_eq!(d(encode_coop_skip(2)), Some(SessionEvent::CoopSkip { scene: 2 }));
+        let picks = vec![(1, coop_role::JASON, "Kai".to_owned()), (2, coop_role::JASON, "A;b=c:d%".to_owned()), (3, coop_role::OWN, "Ana".to_owned())];
+        assert_eq!(d(encode_coop_picks(2, &picks)), Some(SessionEvent::CoopPicks { you: 2, players: picks }));
+        assert_eq!(d(encode_coop_picks(9, &[])), Some(SessionEvent::CoopPicks { you: 9, players: vec![] }));
+        // Six long names still fit (cut), and still decode.
+        let long: Vec<(u16, u8, String)> = (0..6).map(|i| (60_000 + i, coop_role::LUCIA, "%:;=".repeat(20))).collect();
+        let EventPayload::Chat { text } = encode_coop_picks(65_535, &long) else { panic!() };
+        assert!(text.len() <= MAX_CHAT_BYTES, "{} bytes", text.len());
+        let Some(SessionEvent::CoopPicks { players, .. }) = d(EventPayload::Chat { text }) else { panic!() };
+        assert_eq!(players.len(), 6);
+        assert!(players.iter().all(|p| !p.2.is_empty() && p.2.len() < 80));
+        // A role this version does not know is refused, not guessed.
+        assert_eq!(d(EventPayload::Chat { text: "$VLMP:CP:1:2=7=x".into() }), None);
         assert_eq!(d(encode_coop_choice(0x26a1_8f47)), Some(SessionEvent::CoopChoice { control: 0x26a1_8f47 }));
         assert_eq!(
             d(encode_coop_story(4, true, false, 0xabc)),

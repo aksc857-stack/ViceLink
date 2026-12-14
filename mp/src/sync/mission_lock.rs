@@ -800,6 +800,7 @@ impl MissionLockModule {
         // field `_SET_PARTNER_PLAYER_CHARACTER_HASH` writes (+0x138 of [0xA94B7A8]).
         let partner = vicelink_game::natives::call(gt, ctx.title_base, ctx.rvas.get("native.get_partner_player_character_hash").unwrap_or(0x0450_09E0), &[])
             .map(vicelink_game::natives::ret_u32);
+        crate::coop::set_partner(partner);
         let state = format!(
             "on mission {} (g_bOnMission {:?}, flow {:?}, active mission {:#010x}), cutscene {:?}, character switch {:?}, partner {:?}, activity bits {:?}, player activity {:?}",
             r.new_signal, r.on_mission_flag, r.mission_flow_flag, r.active_mission_hash, cutscene, switching, partner.map(|p| format!("{p:#x}")), r.activity_bits, r.player_activity_flags

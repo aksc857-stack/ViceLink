@@ -37,6 +37,30 @@ Later in the story, when Lucia is unlocked, a second player can be Lucia: if you
 
 ---
 
+## Who plays whom (0.20.0)
+
+Everyone in a Co-op session sees who plays **Jason**, who plays **Lucia** and who plays **their own character**. The server reads it from each player's character and sends the list to everyone whenever it changes. Two or more players may be Jason (or Lucia) at the same time: nobody is kicked or forced to change.
+
+When you pick in the menu:
+
+- **Your own character:** Vice Link puts you in the character saved in **Profile** (save one first), the same way as before.
+- **Jason or Lucia, from your own character:** you go back to your story character, as with **Play My Story Character**.
+- **Jason ↔ Lucia:** Vice Link cannot switch the story character itself. It tells you to use the game's **character wheel**, and only when your story has the other one (in chapter 1 Lucia shows **Not in your story yet**).
+- A change that has not happened after 60 s is reported with the reason (for example "in a vehicle (get out to change character)").
+
+## Does a mission count for everyone?
+
+**Only for the players who finish it in their own game.** Each game runs its own copy of a story mission, and Vice Link has no proven way to pass a mission in someone else's game. What happens today when two players (two Jasons, say) play the same mission:
+
+- Each of you keeps **your own** mission enemies and objectives; the other's enemies are not shown as copies (they would be doubled). Clear your own copy to finish it.
+- The **mission car** is shared (0.19.1): you see the area owner's one, and yours stays alive under it.
+- Cutscenes, mission buttons and dialogue choices wait for each other (60 s at most), so your copies stay at the same step.
+- **New in 0.20.0:** when you start a mission another player is on (same mission in both games), the server tells you that each game runs its own copy. When one copy ends, the others still on it are told, so nobody thinks it counted for them. The game does not tell us whether a copy **passed or failed**, so the message says it ended.
+
+Helpers who are **not** on the mission (their own character, or a story character not on it) fight the area owner's enemies: their shots count in the owner's game.
+
+---
+
 ## What works now
 
 | Feature | What happens | State |
@@ -57,6 +81,9 @@ Later in the story, when Lucia is unlocked, a second player can be Lucia: if you
 | No double Jason or Lucia | In a mission you see the player; in a cutscene the story's own character plays its part and the players are hidden; a story character the mission seats in a player's seat is shown there | 🧪 New, in testing |
 | Sky camera at join and leave | The camera rises into the sky when you join or leave a Co-op server, and on a far teleport, so the place is loaded when you land | ⚗️ New in 0.19.0 |
 | Tools page | Waypoint teleport, weapons and cars from the menu, when the host allows **Free Tools** | ⚗️ New in 0.19.0 |
+| Who plays whom | Everyone sees who plays Jason, Lucia or their own character, updated within a second of any change; two or more may play the same one | ⚗️ New in 0.20.0, not yet played |
+| Pick a character from the menu | Own character ↔ story character by Vice Link; Jason ↔ Lucia with the game's character wheel (you are told to); a change not done in 60 s is reported with the reason | ⚗️ New in 0.20.0, not yet played |
+| Same mission, told when a copy ends | Players on the same mission are told when they start it together and when one copy ends; each must finish their own copy for it to count. Pass or fail is not known | ⚗️ New in 0.20.0, not yet played |
 | Co-op log | `mods\ViceLink\ViceLink-coop-<date>_<time>.log` for every session (chat text is never written) | ✅ Works |
 
 ✅ works · 🧪 in testing · ⚗️ new, not yet played
@@ -75,7 +102,7 @@ Later in the story, when Lucia is unlocked, a second player can be Lucia: if you
 ## What not to do
 
 - Don't play Co-op only on your main save without a copy.
-- Two players must not take the same story character.
+- Don't expect a mission to count for you because another player finished it: finish your own copy.
 - Don't start two different missions in the same place: two missions fight over the same area.
 - Don't expect your shots to kill another player's mission enemies: on your screen they are copies; the real ones are in the game of the player on the mission.
 - Don't quit the game during a cutscene: finish or skip it first.

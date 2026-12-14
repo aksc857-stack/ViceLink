@@ -152,6 +152,13 @@ pub fn link(out: Option<(OutboundSender, Option<LogHandle>)>) {
     if let Ok(mut v) = STAND_INS.lock() {
         v.clear();
     }
+    if let Ok(mut p) = PICKS.lock() {
+        *p = None;
+    }
+    if let Ok(mut p) = PICK_PENDING.lock() {
+        *p = None;
+    }
+    PARTNER.store(PARTNER_UNKNOWN, Ordering::Release);
     if ending {
         // A hold still on (session gone) lets go at the next pause tick.
         RELEASED_SCENE.store(u32::MAX, Ordering::Release);
@@ -164,6 +171,9 @@ pub fn link(out: Option<(OutboundSender, Option<LogHandle>)>) {
 /// Main tick: alive, and the state we just sent (repeated while paused).
 pub fn note_main_tick(sent: Option<PlayerState>) {
     MAIN_TICK_MS.store(now_ms(), Ordering::Release);
+    if let Some(s) = sent {
+        pick_progress(s.model_hash);
+    }
     if let Some(s) = sent
         && let Ok(mut l) = LINK.lock()
         && let Some(l) = l.as_mut()
@@ -277,6 +287,11 @@ pub fn on_net_event(ev: &vicelink_mp_server::SessionEvent) {
         E::CoopSkip { .. } => SKIP_FRAMES.store(SKIP_PRESS_FRAMES, Ordering::Release),
         E::CoopChoice { control } => CHOICE_DECIDED.store(*control, Ordering::Release),
         E::CoopStory { player, mission, .. } => set_listed(&OTHERS_ON_MISSION, *player, *mission),
+        E::CoopPicks { you, players } => {
+            if let Ok(mut p) = PICKS.lock() {
+                *p = Some((*you, players.clone()));
+            }
+        }
         E::PlayerLeft { player_id, .. } => {
             set_listed(&OTHERS_ON_MISSION, *player_id, false);
             set_stand_in(*player_id, None);
@@ -399,6 +414,199 @@ pub fn on_pause_safe_tick() -> bool {
     !choosing()
 }
 
+// ---- Who plays whom (0.20.0) ---------------------------------------------------------------
+//
+// The server lists who plays Jason, Lucia or their own character (`CoopPicks`, read from the
+// model each player's states show). A pick uses only what is proven: own character <-> story
+// character through the profile wish (`sync::character`, as Play My Story Character does), and
+// for Jason <-> Lucia the game's own character wheel, which the player presses (the mod has no
+// proven way to switch the story character itself).
+
+/// The last `CoopPicks`: our id and `(id, role, name)`.
+type Picks = (u16, Vec<(u16, u8, String)>);
+static PICKS: Mutex<Option<Picks>> = Mutex::new(None);
+/// A pick under way: (who, story model wanted (0: own character), given up after this ms).
+static PICK_PENDING: Mutex<Option<(u8, u64, u64)>> = Mutex::new(None);
+/// Longest a pick is watched before it is reported as not done.
+pub const PICK_MAX_MS: u64 = 60_000;
+const PARTNER_UNKNOWN: u64 = u64::MAX;
+/// `_GET_PARTNER_PLAYER_CHARACTER_HASH` as the mission watch last read it (0: our save has one
+/// story character only, e.g. chapter 1).
+static PARTNER: AtomicU64 = AtomicU64::new(PARTNER_UNKNOWN);
+
+/// Mission watch: the partner character our save can switch to (`None`: could not be read).
+pub fn set_partner(partner: Option<u32>) {
+    PARTNER.store(partner.map_or(PARTNER_UNKNOWN, u64::from), Ordering::Release);
+}
+
+fn partner() -> Option<u32> {
+    u32::try_from(PARTNER.load(Ordering::Acquire)).ok()
+}
+
+const WHO: [&str; 3] = ["Jason", "Lucia", "your own character"];
+const HIM: [&str; 3] = ["him", "her", "their own"];
+
+fn story_model_of(who: u8) -> u64 {
+    if who == 1 { crate::profile::LUCIA_MODEL } else { crate::profile::JASON_MODEL }
+}
+
+fn role_of_model(model: u64) -> Option<u8> {
+    match model {
+        0 => None,
+        crate::profile::JASON_MODEL => Some(0),
+        crate::profile::LUCIA_MODEL => Some(1),
+        _ => Some(2),
+    }
+}
+
+fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What we know of ourselves for a pick: our role now, the story character under us, the
+/// partner our save can switch to, and whether a character of our own is saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Me {
+    pub role: Option<u8>,
+    pub story_model: u64,
+    pub partner: Option<u32>,
+    pub has_own: bool,
+}
+
+/// What a pick does.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Plan {
+    /// Nothing to do, with why.
+    Stay(String),
+    PlayOwn,
+    /// Back to our story character; then, if `Some`, the player switches to that one with the wheel.
+    PlayStory(Option<u8>),
+    /// Already a story character: the player switches with the wheel.
+    Wheel(u8),
+}
+
+/// `can_pick` and `note` for `who` (pure, for tests).
+pub fn pick_state(who: u8, me: Me, others: &[String]) -> (bool, String) {
+    let held = |none: &str| if others.is_empty() { none.to_owned() } else { format!("{} {} {}", and_list(others), if others.len() == 1 { "plays" } else { "play" }, HIM[usize::from(who)]) };
+    if me.role == Some(who) {
+        let with = if others.is_empty() { String::new() } else { format!(", with {}", and_list(others)) };
+        return (false, format!("You play {}{with}", if who == 2 { "your own character" } else { HIM[usize::from(who)] }));
+    }
+    if who == 2 {
+        return if me.has_own { (true, held("Always free")) } else { (false, "Save a character in Profile first".into()) };
+    }
+    let target = story_model_of(who);
+    if me.story_model == target {
+        return (true, held("Free"));
+    }
+    match (me.story_model, me.partner) {
+        (0, _) | (_, None) => (true, format!("{}. Your story decides if you can", held("Free"))),
+        (_, Some(0)) => (false, "Not in your story yet".into()),
+        _ => (true, format!("{}. Switch with the character wheel", held("Free"))),
+    }
+}
+
+/// What picking `who` does (pure, for tests). Anything `pick_state` refuses is refused here too.
+pub fn pick_plan(who: u8, me: Me) -> Plan {
+    let (can, note) = pick_state(who, me, &[]);
+    if !can {
+        return Plan::Stay(note);
+    }
+    if who == 2 {
+        return Plan::PlayOwn;
+    }
+    let target = story_model_of(who);
+    match me.role {
+        // In our own body: back to the story character first.
+        Some(2) => Plan::PlayStory((me.story_model != 0 && me.story_model != target).then_some(who)),
+        _ => Plan::Wheel(who),
+    }
+}
+
+fn me_now() -> Me {
+    let picks = PICKS.lock().ok().and_then(|p| p.clone());
+    let sent = LINK.lock().ok().and_then(|l| l.as_ref().and_then(|l| l.last)).map_or(0, |s| s.model_hash);
+    let listed = picks.and_then(|(you, list)| list.iter().find(|p| p.0 == you).map(|p| p.1));
+    let p = crate::profile::current();
+    Me {
+        role: listed.or_else(|| role_of_model(sent)),
+        story_model: crate::sync::character::status().story_model,
+        partner: partner(),
+        has_own: p.character.is_some() || !p.saved.is_empty(),
+    }
+}
+
+fn pick_say(warn: bool, text: String) {
+    log(format!("[coop] pick: {text}"));
+    let kind = if warn { crate::toasts::ToastKind::Warn } else { crate::toasts::ToastKind::Info };
+    crate::toasts::push(kind, text, std::time::Instant::now());
+}
+
+/// Main tick: whether a pick under way is done (our state shows it) or ran out of time.
+fn pick_progress(model: u64) {
+    let Ok(mut slot) = PICK_PENDING.lock() else { return };
+    let Some((who, target, until)) = *slot else { return };
+    let done = if target == 0 { role_of_model(model) == Some(2) } else { model == target };
+    if done && !crate::sync::character::between_bodies(std::time::Instant::now()) {
+        *slot = None;
+        drop(slot);
+        pick_say(false, format!("You play {} now", WHO[usize::from(who)]));
+    } else if now_ms() >= until {
+        *slot = None;
+        drop(slot);
+        let state = crate::sync::character::status().state;
+        let why = if state.is_empty() { "the game did not change the character".to_owned() } else { state };
+        pick_say(true, format!("Could not change to {} in {} s: {why}", WHO[usize::from(who)], PICK_MAX_MS / 1000));
+    }
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+    use crate::profile::{JASON_MODEL, LUCIA_MODEL};
+
+    fn me(role: Option<u8>, story_model: u64, partner: Option<u32>, has_own: bool) -> Me {
+        Me { role, story_model, partner, has_own }
+    }
+
+    #[test]
+    fn notes_and_what_can_be_picked() {
+        let kai = ["Kai".to_owned()];
+        // Chapter 1: Jason only. Two Jasons are fine; Lucia is not in our story.
+        let j1 = me(Some(0), JASON_MODEL, Some(0), true);
+        assert_eq!(pick_state(0, j1, &kai), (false, "You play him, with Kai".into()));
+        assert_eq!(pick_state(1, j1, &[]), (false, "Not in your story yet".into()));
+        assert_eq!(pick_state(2, j1, &[]), (true, "Always free".into()));
+        // In our own body with Jason under it: Jason can be picked even if Kai plays him.
+        let own = me(Some(2), JASON_MODEL, Some(7), true);
+        assert_eq!(pick_state(0, own, &kai), (true, "Kai plays him".into()));
+        assert_eq!(pick_state(1, own, &[]), (true, "Free. Switch with the character wheel".into()));
+        assert_eq!(pick_state(2, own, &[]).0, false);
+        // Partner not read yet: allowed, with a note.
+        assert!(pick_state(1, me(Some(0), JASON_MODEL, None, false), &[]).1.contains("Your story decides"));
+        // No own character saved.
+        assert_eq!(pick_state(2, me(Some(1), LUCIA_MODEL, Some(1), false), &[]), (false, "Save a character in Profile first".into()));
+        assert_eq!(and_list(&["A".into(), "B".into(), "C".into()]), "A, B and C");
+    }
+
+    #[test]
+    fn plans_use_only_the_proven_ways() {
+        let own = me(Some(2), JASON_MODEL, Some(7), true);
+        assert_eq!(pick_plan(0, own), Plan::PlayStory(None));
+        assert_eq!(pick_plan(1, own), Plan::PlayStory(Some(1)));
+        let jason = me(Some(0), JASON_MODEL, Some(7), true);
+        assert_eq!(pick_plan(1, jason), Plan::Wheel(1));
+        assert_eq!(pick_plan(2, jason), Plan::PlayOwn);
+        assert!(matches!(pick_plan(0, jason), Plan::Stay(_)));
+        assert!(matches!(pick_plan(1, me(Some(0), JASON_MODEL, Some(0), true)), Plan::Stay(_)));
+        assert!(matches!(pick_plan(2, me(Some(0), JASON_MODEL, Some(0), false)), Plan::Stay(_)));
+    }
+}
+
 #[cfg(test)]
 mod pause_tests {
     use super::*;
@@ -414,5 +622,80 @@ mod pause_tests {
         assert_eq!(pause_step(10_000, 9_990, 0, 2, 9_000, 1).release, None);
         assert!(pause_step(10_000, 9_990, 0, 2, 9_000, 2).release.is_some());
         assert!(pause_step(9_000 + HOLD_MAX_MS, 9_990, 0, 2, 9_000, 0).release.is_some());
+    }
+}
+
+/// Who plays Jason (0), Lucia (1) and their own character (2) in this co-op session, for the
+/// story character menu.
+pub struct StoryPick {
+    pub who: u8,
+    pub players: Vec<String>,
+    pub can_pick: bool,
+    pub note: String,
+}
+
+/// The three picks (empty outside co-op). `players` lists everyone on it ("You" for us);
+/// `can_pick`: our save can play it now and we don't already; `note`: a short reason.
+pub fn story_picks() -> Vec<StoryPick> {
+    if !active() {
+        return Vec::new();
+    }
+    let me = me_now();
+    let (you, list) = PICKS.lock().ok().and_then(|p| p.clone()).unwrap_or_default();
+    (0..3u8)
+        .map(|who| {
+            let on: Vec<&(u16, u8, String)> = list.iter().filter(|p| p.1 == who).collect();
+            let others: Vec<String> = on.iter().filter(|p| p.0 != you).map(|p| p.2.clone()).collect();
+            let (can_pick, note) = pick_state(who, me, &others);
+            let players = on.iter().map(|p| if p.0 == you { "You".to_owned() } else { p.2.clone() }).collect();
+            StoryPick { who, players, can_pick, note }
+        })
+        .collect()
+}
+
+/// Switches us to Jason (0), Lucia (1) or our own character (2) the proven ways: the profile
+/// wish for own <-> story character; Jason <-> Lucia only through the game's character wheel,
+/// which the player is told to use. Watched for [`PICK_MAX_MS`], then reported.
+pub fn request_pick(who: u8) {
+    if who > 2 {
+        return;
+    }
+    if !active() {
+        pick_say(true, "Story characters are picked on a Co-op server".into());
+        return;
+    }
+    let me = me_now();
+    let plan = pick_plan(who, me);
+    log(format!("[coop] pick {}: {plan:?} (role {:?}, story {:#x}, partner {:?})", WHO[usize::from(who)], me.role, me.story_model, me.partner));
+    let watch = |target: u64| {
+        if let Ok(mut p) = PICK_PENDING.lock() {
+            *p = Some((who, target, now_ms() + PICK_MAX_MS));
+        }
+    };
+    match plan {
+        Plan::Stay(why) => pick_say(true, why),
+        Plan::PlayOwn => {
+            if crate::profile::play_own() {
+                watch(0);
+                pick_say(false, "Changing to your own character...".into());
+            } else {
+                pick_say(true, "Save a character in Profile first".into());
+            }
+        }
+        Plan::PlayStory(then) => match crate::profile::play_story() {
+            Ok(()) => {
+                let back = if me.story_model != 0 { me.story_model } else { story_model_of(who) };
+                let as_who = role_of_model(back).map_or(WHO[usize::from(who)], |r| WHO[usize::from(r)]);
+                if let Ok(mut p) = PICK_PENDING.lock() {
+                    *p = Some((role_of_model(back).unwrap_or(who), back, now_ms() + PICK_MAX_MS));
+                }
+                pick_say(false, match then {
+                    Some(t) => format!("Back to {as_who}: then switch to {} with the character wheel", WHO[usize::from(t)]),
+                    None => format!("Changing to {as_who}..."),
+                });
+            }
+            Err(e) => pick_say(true, format!("Could not save the profile: {}", e.kind())),
+        },
+        Plan::Wheel(t) => pick_say(false, format!("Switch to {} with the game's character wheel", WHO[usize::from(t)])),
     }
 }
