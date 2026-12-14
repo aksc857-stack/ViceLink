@@ -159,6 +159,8 @@ pub fn link(out: Option<(OutboundSender, Option<LogHandle>)>) {
         *p = None;
     }
     PARTNER.store(PARTNER_UNKNOWN, Ordering::Release);
+    // A Jason/Lucia body is for one co-op session only.
+    crate::profile::end_story_body();
     if ending {
         // A hold still on (session gone) lets go at the next pause tick.
         RELEASED_SCENE.store(u32::MAX, Ordering::Release);
@@ -417,10 +419,13 @@ pub fn on_pause_safe_tick() -> bool {
 // ---- Who plays whom (0.20.0) ---------------------------------------------------------------
 //
 // The server lists who plays Jason, Lucia or their own character (`CoopPicks`, read from the
-// model each player's states show). A pick uses only what is proven: own character <-> story
-// character through the profile wish (`sync::character`, as Play My Story Character does), and
-// for Jason <-> Lucia the game's own character wheel, which the player presses (the mod has no
-// proven way to switch the story character itself).
+// model each player's states show). A pick uses only what is proven: every change is a body
+// through the profile wish (`sync::character`: a ped made where we stand, control moved into it
+// with `_CHANGE_PLAYER_TO_PED` 0x044FCEA0, the story ped kept hidden for the way back). Jason <->
+// Lucia (0.20.0) is a body of the other story character's model: the story itself still counts
+// our save's character (`CHANGE_PLAYER_PED` 0x0445C5A0, which ReVIved-MP uses, only queues a
+// request through 0x2de6450 and returns nothing: not called). On a story mission, or when it
+// fails, the player is told to use the game's own character wheel.
 
 /// The last `CoopPicks`: our id and `(id, role, name)`.
 type Picks = (u16, Vec<(u16, u8, String)>);
@@ -468,13 +473,15 @@ fn and_list(names: &[String]) -> String {
 }
 
 /// What we know of ourselves for a pick: our role now, the story character under us, the
-/// partner our save can switch to, and whether a character of our own is saved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// partner our save can switch to, whether a character of our own is saved, and whether we are
+/// on a story mission.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Me {
     pub role: Option<u8>,
     pub story_model: u64,
     pub partner: Option<u32>,
     pub has_own: bool,
+    pub on_mission: bool,
 }
 
 /// What a pick does.
@@ -483,9 +490,12 @@ pub enum Plan {
     /// Nothing to do, with why.
     Stay(String),
     PlayOwn,
-    /// Back to our story character; then, if `Some`, the player switches to that one with the wheel.
-    PlayStory(Option<u8>),
-    /// Already a story character: the player switches with the wheel.
+    /// Back to the story character our save plays (any body worn goes).
+    PlayStory,
+    /// A body of the other story character (0 Jason, 1 Lucia) for this session.
+    Body(u8),
+    /// The mod does not switch now (a story mission, or the story character not seen yet): the
+    /// player is told to use the game's character wheel.
     Wheel(u8),
 }
 
@@ -506,7 +516,8 @@ pub fn pick_state(who: u8, me: Me, others: &[String]) -> (bool, String) {
     match (me.story_model, me.partner) {
         (0, _) | (_, None) => (true, format!("{}. Your story decides if you can", held("Free"))),
         (_, Some(0)) => (false, "Not in your story yet".into()),
-        _ => (true, format!("{}. Switch with the character wheel", held("Free"))),
+        _ if me.on_mission => (true, format!("{}. On a mission: use the character wheel", held("Free"))),
+        _ => (true, held("Free")),
     }
 }
 
@@ -520,10 +531,12 @@ pub fn pick_plan(who: u8, me: Me) -> Plan {
         return Plan::PlayOwn;
     }
     let target = story_model_of(who);
-    match me.role {
-        // In our own body: back to the story character first.
-        Some(2) => Plan::PlayStory((me.story_model != 0 && me.story_model != target).then_some(who)),
-        _ => Plan::Wheel(who),
+    if me.story_model == target || (me.story_model == 0 && me.role == Some(2)) {
+        Plan::PlayStory
+    } else if me.story_model == 0 || me.on_mission {
+        Plan::Wheel(who)
+    } else {
+        Plan::Body(who)
     }
 }
 
@@ -537,6 +550,7 @@ fn me_now() -> Me {
         story_model: crate::sync::character::status().story_model,
         partner: partner(),
         has_own: p.character.is_some() || !p.saved.is_empty(),
+        on_mission: on_mission(),
     }
 }
 
@@ -560,7 +574,8 @@ fn pick_progress(model: u64) {
         drop(slot);
         let state = crate::sync::character::status().state;
         let why = if state.is_empty() { "the game did not change the character".to_owned() } else { state };
-        pick_say(true, format!("Could not change to {} in {} s: {why}", WHO[usize::from(who)], PICK_MAX_MS / 1000));
+        let wheel = if who < 2 { "; try the game's character wheel" } else { "" };
+        pick_say(true, format!("Could not change to {} in {} s: {why}{wheel}", WHO[usize::from(who)], PICK_MAX_MS / 1000));
     }
 }
 
@@ -570,7 +585,7 @@ mod pick_tests {
     use crate::profile::{JASON_MODEL, LUCIA_MODEL};
 
     fn me(role: Option<u8>, story_model: u64, partner: Option<u32>, has_own: bool) -> Me {
-        Me { role, story_model, partner, has_own }
+        Me { role, story_model, partner, has_own, on_mission: false }
     }
 
     #[test]
@@ -584,8 +599,11 @@ mod pick_tests {
         // In our own body with Jason under it: Jason can be picked even if Kai plays him.
         let own = me(Some(2), JASON_MODEL, Some(7), true);
         assert_eq!(pick_state(0, own, &kai), (true, "Kai plays him".into()));
-        assert_eq!(pick_state(1, own, &[]), (true, "Free. Switch with the character wheel".into()));
+        assert_eq!(pick_state(1, own, &[]), (true, "Free".into()));
         assert_eq!(pick_state(2, own, &[]).0, false);
+        // On a story mission the mod leaves Jason <-> Lucia to the wheel.
+        let busy = Me { on_mission: true, ..me(Some(0), JASON_MODEL, Some(7), true) };
+        assert_eq!(pick_state(1, busy, &[]), (true, "Free. On a mission: use the character wheel".into()));
         // Partner not read yet: allowed, with a note.
         assert!(pick_state(1, me(Some(0), JASON_MODEL, None, false), &[]).1.contains("Your story decides"));
         // No own character saved.
@@ -595,13 +613,25 @@ mod pick_tests {
 
     #[test]
     fn plans_use_only_the_proven_ways() {
+        // Own body over Jason: Jason is the story ped back; Lucia is a body straight away.
         let own = me(Some(2), JASON_MODEL, Some(7), true);
-        assert_eq!(pick_plan(0, own), Plan::PlayStory(None));
-        assert_eq!(pick_plan(1, own), Plan::PlayStory(Some(1)));
+        assert_eq!(pick_plan(0, own), Plan::PlayStory);
+        assert_eq!(pick_plan(1, own), Plan::Body(1));
+        // Jason (the story ped): Lucia is a body; own character as before.
         let jason = me(Some(0), JASON_MODEL, Some(7), true);
-        assert_eq!(pick_plan(1, jason), Plan::Wheel(1));
+        assert_eq!(pick_plan(1, jason), Plan::Body(1));
         assert_eq!(pick_plan(2, jason), Plan::PlayOwn);
         assert!(matches!(pick_plan(0, jason), Plan::Stay(_)));
+        // A Lucia body over Jason: Jason is the story ped back.
+        let lucia_body = me(Some(1), JASON_MODEL, Some(7), true);
+        assert_eq!(pick_plan(0, lucia_body), Plan::PlayStory);
+        // Real Lucia (the save's character) wanting Jason: a Jason body.
+        assert_eq!(pick_plan(0, me(Some(1), LUCIA_MODEL, Some(7), true)), Plan::Body(0));
+        // On a mission, or the story character never seen: the wheel.
+        assert_eq!(pick_plan(1, Me { on_mission: true, ..jason }), Plan::Wheel(1));
+        assert_eq!(pick_plan(1, me(Some(0), 0, None, true)), Plan::Wheel(1));
+        assert_eq!(pick_plan(0, me(Some(2), 0, None, true)), Plan::PlayStory);
+        // Refusals.
         assert!(matches!(pick_plan(1, me(Some(0), JASON_MODEL, Some(0), true)), Plan::Stay(_)));
         assert!(matches!(pick_plan(2, me(Some(0), JASON_MODEL, Some(0), false)), Plan::Stay(_)));
     }
@@ -654,9 +684,9 @@ pub fn story_picks() -> Vec<StoryPick> {
         .collect()
 }
 
-/// Switches us to Jason (0), Lucia (1) or our own character (2) the proven ways: the profile
-/// wish for own <-> story character; Jason <-> Lucia only through the game's character wheel,
-/// which the player is told to use. Watched for [`PICK_MAX_MS`], then reported.
+/// Switches us to Jason (0), Lucia (1) or our own character (2) the proven way, a body through
+/// the profile wish (see [`pick_plan`]); on a story mission Jason <-> Lucia is left to the game's
+/// character wheel, which the player is told to use. Watched for [`PICK_MAX_MS`], then reported.
 pub fn request_pick(who: u8) {
     if who > 2 {
         return;
@@ -683,20 +713,26 @@ pub fn request_pick(who: u8) {
                 pick_say(true, "Save a character in Profile first".into());
             }
         }
-        Plan::PlayStory(then) => match crate::profile::play_story() {
+        Plan::PlayStory => match crate::profile::play_story() {
             Ok(()) => {
                 let back = if me.story_model != 0 { me.story_model } else { story_model_of(who) };
-                let as_who = role_of_model(back).map_or(WHO[usize::from(who)], |r| WHO[usize::from(r)]);
+                let as_who = role_of_model(back).unwrap_or(who);
                 if let Ok(mut p) = PICK_PENDING.lock() {
-                    *p = Some((role_of_model(back).unwrap_or(who), back, now_ms() + PICK_MAX_MS));
+                    *p = Some((as_who, back, now_ms() + PICK_MAX_MS));
                 }
-                pick_say(false, match then {
-                    Some(t) => format!("Back to {as_who}: then switch to {} with the character wheel", WHO[usize::from(t)]),
-                    None => format!("Changing to {as_who}..."),
-                });
+                pick_say(false, format!("Changing to {}...", WHO[usize::from(as_who)]));
             }
             Err(e) => pick_say(true, format!("Could not save the profile: {}", e.kind())),
         },
+        Plan::Body(t) => {
+            let model = story_model_of(t);
+            if crate::profile::wear_story_body(model) {
+                watch(model);
+                pick_say(false, format!("Changing to {}...", WHO[usize::from(t)]));
+            } else {
+                pick_say(true, format!("Switch to {} with the game's character wheel", WHO[usize::from(t)]));
+            }
+        }
         Plan::Wheel(t) => pick_say(false, format!("Switch to {} with the game's character wheel", WHO[usize::from(t)])),
     }
 }
