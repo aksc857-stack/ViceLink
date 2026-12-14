@@ -469,7 +469,13 @@ struct PendingDespawn {
     copy: Option<CopyHandle>,
     exclusive_driver_veh: u64,
     reason: &'static str,
+    /// Not deleted before this (a dead copy stays a while as the player's body, 0.21.0).
+    not_before: Option<Instant>,
 }
+
+/// 0.21.0: when a dead player comes back, their dead copy stays this long as the body (before,
+/// it was deleted in the frame they revived, so nobody saw a body after a death).
+const CORPSE_KEEP: Duration = Duration::from_secs(5);
 
 /// Built-in `players` [`SyncModule`] bridging `mp-net` and `vicelink_game::ped`.
 pub struct PlayerSyncModule {
@@ -765,6 +771,7 @@ impl PlayerSyncModule {
             copy,
             exclusive_driver_veh: remote.exclusive_driver_veh,
             reason,
+            not_before: None,
         });
     }
 
@@ -774,6 +781,7 @@ impl PlayerSyncModule {
         base: u64,
         rvas: &RvaTable,
         ctx_logger: Option<&LogHandle>,
+        now: Option<Instant>,
     ) {
         if self.pending_despawns.is_empty() {
             return;
@@ -782,6 +790,10 @@ impl PlayerSyncModule {
         let veh_slab = self.pools.vehicles.as_ref().map(|v| &v.slab);
         let ped_ctx = PedContext::new(base, rvas, ped_slab, veh_slab);
         let items = std::mem::take(&mut self.pending_despawns);
+        // `now = None` (session end) deletes everything, kept bodies too.
+        let (later, items): (Vec<_>, Vec<_>) =
+            items.into_iter().partition(|i| matches!((now, i.not_before), (Some(n), Some(t)) if n < t));
+        self.pending_despawns = later;
         for mut item in items {
             if item.exclusive_driver_veh != 0 && is_vehicle_live(veh_slab, item.exclusive_driver_veh)
             {
@@ -1033,7 +1045,7 @@ impl SyncModule for PlayerSyncModule {
             // and matches the current thread (`SessionDriver` is single-owner on `MainTick`).
             let gt = unsafe { GameThread::assert_current_thread() };
             self.pools.refresh_frame(base, &rvas);
-            self.drain_pending_despawns(&gt, base, &rvas, None);
+            self.drain_pending_despawns(&gt, base, &rvas, None, None);
             let ped_slab = self.pools.peds.as_ref().map(|p| &p.slab);
             let veh_slab = self.pools.vehicles.as_ref().map(|v| &v.slab);
             let ped_ctx = PedContext::new(base, &rvas, ped_slab, veh_slab);
@@ -1345,7 +1357,7 @@ impl SyncModule for PlayerSyncModule {
         if let Some(gt) = ctx.game
             && ctx.title_base != 0
         {
-            self.drain_pending_despawns(gt, ctx.title_base, ctx.rvas, ctx.logger);
+            self.drain_pending_despawns(gt, ctx.title_base, ctx.rvas, ctx.logger, Some(ctx.now));
         } else {
             self.pending_despawns.clear();
         }
@@ -1662,7 +1674,7 @@ impl SyncModule for PlayerSyncModule {
         if let Some(gt) = ctx.game
             && ctx.title_base != 0
         {
-            self.drain_pending_despawns(gt, ctx.title_base, ctx.rvas, ctx.logger);
+            self.drain_pending_despawns(gt, ctx.title_base, ctx.rvas, ctx.logger, Some(ctx.now));
         } else {
             self.pending_despawns.clear();
         }
@@ -1919,7 +1931,20 @@ impl SyncModule for PlayerSyncModule {
                     self.looks_queue.cancel_ped(old_entity);
                 }
                 if let Some(mut old_h) = old_copy {
-                    let _ = despawn_player_copy(gt, &ped_ctx, &mut old_h);
+                    // The game says the old copy is dead: leave it lying there as the body.
+                    if reason == "remote player revived" && is_copy_ped_dead(gt, ctx.title_base, ctx.rvas, old_h.entity, old_h.entity_id) {
+                        self.log_info(ctx.logger, format!("[players] the body of '{name}' (#{player_id}) stays {} s", CORPSE_KEEP.as_secs()));
+                        self.pending_despawns.push(PendingDespawn {
+                            player_id,
+                            name: name.clone(),
+                            copy: Some(old_h),
+                            exclusive_driver_veh: 0,
+                            reason: "body kept after a death",
+                            not_before: Some(ctx.now + CORPSE_KEEP),
+                        });
+                    } else {
+                        let _ = despawn_player_copy(gt, &ped_ctx, &mut old_h);
+                    }
                 }
                 with_world(|w| {
                     w.player_copies.insert(player_id, PlayerCopy { entity: 0 });
@@ -3145,12 +3170,7 @@ impl SyncModule for PlayerSyncModule {
                 // On first live observation after spawn, baseline takeoff/air flags from `target`
                 // so jumps/climbs that began before the copy spawned do not replay spuriously,
                 // while still letting initial stance/emote/death apply cleanly.
-                let prev = remote.prev_target.unwrap_or_else(|| RemotePedTarget {
-                    takeoff: target.takeoff,
-                    state_id: target.state_id,
-                    discrete_flags: target.discrete_flags,
-                    ..RemotePedTarget::default()
-                });
+                let prev = remote.prev_target.unwrap_or_else(|| first_prev_target(&target));
                 let disc_opts = DiscreteApplyOptions {
                     sync_jump: !use_kinematic_root,
                     sync_ragdoll: !use_kinematic_root,
@@ -3691,6 +3711,10 @@ fn tick_local_combat(
         let _ = ctx.outbound.send_reliable_event(EventPayload::Health { hp, max, armor });
     }
     let damage = combat.take_pending_damage();
+    if damage > 0.0 && !(pvp && !dead && local.entity != 0 && local.health.is_finite()) {
+        // Was dropped without a word before 0.21.0.
+        log_line(log, format!("[combat] {damage:.0} damage from a hit dropped (pvp={pvp}, dead={dead}, have_ped={})", local.entity != 0));
+    }
     if pvp && damage > 0.0 && !dead && local.entity != 0 && local.health.is_finite() {
         let hp = (local.health - damage).max(0.0);
         // Through the game's own damage (blood, flinch, the attacker's direction); 0.12.0 only set
@@ -3704,7 +3728,10 @@ fn tick_local_combat(
         let weapon = combat.last_hit_weapon().unwrap_or(0);
         let real = apply_real_damage(gt, ped_ctx, local.entity, damage, attacker, weapon);
         if real || set_ped_health(gt, ped_ctx, local.entity, hp) {
-            log_line(log, format!("[combat] took {damage:.0} damage: health {:.0} -> {hp:.0} ({})", local.health, if real { "game damage" } else { "health set" }));
+            // Armour goes first in the game's damage, so the health can stay up: logged to tell.
+            log_line(log, format!("[combat] took {damage:.0} damage: health {:.0} -> {hp:.0}, armour {:.0} ({})", local.health, local.armour, if real { "game damage" } else { "health set" }));
+        } else {
+            log_line(log, format!("[combat] {damage:.0} damage from a hit could not be applied (the game refused both ways)"));
         }
         if let Some(w) = combat.last_hit_weapon()
             && combat.knocks_down(damage, w, hp)
@@ -3830,6 +3857,20 @@ fn entering_vehicle_target(
         .map(|(id, _)| (id, seat))
 }
 
+/// Baseline "previous" state for a copy's first frame (new copy, respawn, model swap): takeoffs
+/// and flags as now, and the shot counter as now too. 0.20.0 started it at 0, so a fresh copy
+/// fired the player's whole shot count (up to 4 phantom shots while it was 1..=8) and later
+/// counted it as "not played" (the 0.20.0 log's "not played 396 / 430 / 492" with 0 played).
+fn first_prev_target(target: &RemotePedTarget) -> RemotePedTarget {
+    RemotePedTarget {
+        takeoff: target.takeoff,
+        state_id: target.state_id,
+        discrete_flags: target.discrete_flags,
+        shot_count: target.shot_count,
+        ..RemotePedTarget::default()
+    }
+}
+
 /// One-line description of a wire state for the `[local]` / `[remote]` change logs.
 fn describe_player_state(st: &vicelink_mp_proto::PlayerState) -> String {
     const NAMES: [(u16, &str); 11] = [
@@ -3906,7 +3947,15 @@ fn tick_copy_combat(
     // (their fall still shows through the synced pose).
     let _ = set_ped_can_ragdoll(gt, ped_ctx, ped, false);
     let Some((cur, max)) = read_ped_health(ctx.title_base, ctx.rvas, ped) else { return };
-    let prev = combat.last_copy_health(player_id);
+    // The copy's own bar (damage is scaled against it), read before the pool is raised.
+    let nominal = combat.copy_nominal_max(player_id, ped, max);
+    if combat.copy_pool_try_due(player_id, ped) && max < crate::sync::combat::COPY_HEALTH_POOL {
+        let ok = raise_copy_health_pool(gt, ped_ctx, ped);
+        combat.copy_respawned(player_id); // the raised health is a new baseline, not a heal
+        log_line(log, format!("[combat] copy of player {player_id}: health pool {nominal:.0} -> {:.0} so our hits never kill it here (set={ok})", crate::sync::combat::COPY_HEALTH_POOL));
+        return;
+    }
+    let prev = combat.last_copy_health(player_id, ped);
     // Did the game record our ped as the one that hurt the copy? Cleared after each read.
     let damaged_by_us = {
         use vicelink_game::natives::{self, Arg, rva};
@@ -3924,7 +3973,7 @@ fn tick_copy_combat(
             _ => false,
         }
     };
-    let sample = combat.copy_health_sample(player_id, cur, ctx.now, true, within_melee_range, damaged_by_us);
+    let sample = combat.copy_health_sample(player_id, ped, cur, ctx.now, true, within_melee_range, damaged_by_us);
     if sample.is_none()
         && let Some(prev) = prev
         && prev - cur.max(0.0) >= 1.0
@@ -3939,18 +3988,28 @@ fn tick_copy_combat(
     }
     if let Some((drop, weapon_hash)) = sample {
         let victim_max = crate::sync::combat::remote_health(player_id).map(|(_, m)| m);
-        let damage = crate::sync::combat::scale_hit_damage(drop, max, victim_max);
+        let damage = crate::sync::combat::scale_hit_damage(drop, nominal, victim_max);
         let sent = ctx.outbound.send_reliable_event(EventPayload::PlayerHit {
             victim_id: player_id,
             damage,
             weapon_hash,
         });
         combat.counters.hits_sent += 1;
-        log_line(log, format!("[combat] hit player {player_id} for {damage} (copy lost {drop} of {max:.0}, victim max {victim_max:?}, weapon {}, sent={sent})", crate::weapons::display_name(weapon_hash)));
+        log_line(log, format!("[combat] hit player {player_id} for {damage} (copy lost {drop} of {nominal:.0}, health {cur:.0}/{max:.0}, victim max {victim_max:?}, weapon {}, sent={sent})", crate::weapons::display_name(weapon_hash)));
     }
     if cur < max && cur > 0.0 && set_ped_health(gt, ped_ctx, ped, max) {
-        combat.copy_health_reset(player_id, max);
+        combat.copy_health_reset(player_id, ped, max);
     }
+}
+
+/// `SET_ENTITY_MAX_HEALTH` (the native `character.rs` already uses for bodies) to
+/// [`crate::sync::combat::COPY_HEALTH_POOL`], then the health to match.
+fn raise_copy_health_pool(gt: &GameThread, ped_ctx: &PedContext<'_>, ped: u64) -> bool {
+    use vicelink_game::natives::{self, Arg, rva};
+    let pool = crate::sync::combat::COPY_HEALTH_POOL;
+    let Some(h) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped) else { return false };
+    let f = ped_ctx.rvas.get("native.set_entity_max_health").unwrap_or(rva::SET_ENTITY_MAX_HEALTH);
+    natives::call(gt, ped_ctx.base, f, &[Arg::Handle(h), Arg::I32(pool as i32)]).is_some() && set_ped_health(gt, ped_ctx, ped, pool)
 }
 
 /// Switches a copy's damage proofs with PvP: off -> fully proofed (spawn default), on -> no
@@ -4024,12 +4083,12 @@ fn tick_copy_npc_hits(
     if !by_us {
         let drop_u = drop.round().clamp(1.0, f32::from(vicelink_mp_proto::MAX_HIT_DAMAGE)) as u16;
         let victim_max = crate::sync::combat::remote_health(player_id).map(|(_, m)| m);
-        let damage = crate::sync::combat::scale_hit_damage(drop_u, max, victim_max);
+        let damage = crate::sync::combat::scale_hit_damage(drop_u, combat.copy_nominal_max(player_id, ped, max), victim_max);
         let sent = ctx.outbound.send_reliable_event(EventPayload::NpcHitPlayer { victim_id: player_id, damage, weapon_hash: 0 });
         log_line(log, format!("[combat] a person of your zone hit player {player_id} for {damage} (copy lost {drop:.0} of {max:.0}, sent={sent})"));
     }
     if cur > 0.0 && set_ped_health(gt, ped_ctx, ped, max) {
-        combat.copy_health_reset(player_id, max);
+        combat.copy_health_reset(player_id, ped, max);
     }
 }
 
@@ -4658,6 +4717,16 @@ fn configure_friendly_copy_ped(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_copy_does_not_replay_the_whole_shot_count() {
+        let target = RemotePedTarget { shot_count: 5, ..RemotePedTarget::default() };
+        let prev = first_prev_target(&target);
+        let batch = vicelink_game::ped::plan_peer_shots(prev.shot_count, target.shot_count, 0.0, true);
+        assert_eq!((batch.spawn, batch.dropped), (0, 0), "no phantom shots, nothing counted as not played");
+        let later = RemotePedTarget { shot_count: 6, ..target };
+        assert_eq!(vicelink_game::ped::plan_peer_shots(target.shot_count, later.shot_count, 0.0, true).spawn, 1, "real shots still play");
+    }
 
     #[test]
     fn player_copy_spawn_is_given_up_after_the_bound_and_tried_again_later() {

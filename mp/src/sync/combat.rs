@@ -121,6 +121,13 @@ pub fn kill_line(killer: &str, victim: &str, weapon_hash: u32) -> String {
     )
 }
 
+/// 0.21.0: a PvP-shootable copy gets this much health, so our hits never kill it here. The
+/// 0.20.0 log showed one W-22, knife or shotgun hit taking the whole 150 of a copy ("copy lost
+/// 150 of 150"): the copy died and was deleted and made again in the same frame (seen as a
+/// burst, a full fall, or the player vanishing), while the victim's game only took the capped
+/// share. Only the victim's own death (their `Dead` state) kills the copy now.
+pub const COPY_HEALTH_POOL: f32 = 2000.0;
+
 /// Largest share of the victim's max health one hit may take. GTA takedowns and the copy dying at
 /// once sent the whole bar (1.0.2 test: "hit for 130", "took 130 damage 127->0").
 pub const MAX_HIT_SHARE: f32 = 0.4;
@@ -207,7 +214,13 @@ pub struct CombatState {
     last_local_shot: Option<(Instant, u32)>,
     /// Last punch / melee swing (credited only to copies within [`MELEE_RANGE_M`]).
     last_local_melee: Option<(Instant, u32)>,
-    copy_health: HashMap<u16, f32>,
+    /// Last health read per player's copy, with the copy entity it was read from: a new copy
+    /// (respawn or model swap) starts a new baseline instead of reading as damage.
+    copy_health: HashMap<u16, (u64, f32)>,
+    /// Max health a copy had before we raised it to [`COPY_HEALTH_POOL`] (0.21.0), per copy entity.
+    copy_nominal_max: HashMap<u16, (u64, f32)>,
+    /// Copy entity whose health pool we already tried to raise (one try per copy).
+    copy_pool_tried: HashMap<u16, u64>,
     pending_damage: f32,
     /// Our own max health, from the last local read (caps incoming hits).
     local_max_health: f32,
@@ -284,6 +297,7 @@ impl CombatState {
     pub fn copy_health_sample(
         &mut self,
         player_id: u16,
+        entity: u64,
         cur: f32,
         now: Instant,
         pvp: bool,
@@ -293,7 +307,10 @@ impl CombatState {
         if !cur.is_finite() {
             return None;
         }
-        let prev = self.copy_health.insert(player_id, cur)?;
+        let prev = match self.copy_health.insert(player_id, (entity, cur))? {
+            (e, h) if e == entity => h,
+            _ => return None, // another copy entity (respawn, model swap): a new baseline
+        };
         let drop = prev - cur.max(0.0);
         if !pvp || drop < MIN_REPORTED_DAMAGE {
             return None;
@@ -311,14 +328,14 @@ impl CombatState {
         Some(((drop.round() as u16).clamp(1, MAX_HIT_DAMAGE), weapon))
     }
 
-    /// Last health sampled for the copy of `player_id`.
-    pub fn last_copy_health(&self, player_id: u16) -> Option<f32> {
-        self.copy_health.get(&player_id).copied()
+    /// Last health sampled for `entity`, the copy of `player_id` (`None` for another entity).
+    pub fn last_copy_health(&self, player_id: u16, entity: u64) -> Option<f32> {
+        self.copy_health.get(&player_id).filter(|(e, _)| *e == entity).map(|&(_, h)| h)
     }
 
-    /// The copy of `player_id` was healed back (or respawned) to `health`.
-    pub fn copy_health_reset(&mut self, player_id: u16, health: f32) {
-        self.copy_health.insert(player_id, health);
+    /// The copy `entity` of `player_id` was healed back to `health`.
+    pub fn copy_health_reset(&mut self, player_id: u16, entity: u64, health: f32) {
+        self.copy_health.insert(player_id, (entity, health));
     }
 
     /// The copy of `player_id` was (re)spawned: its next health read is a new baseline, not damage.
@@ -326,9 +343,28 @@ impl CombatState {
         self.copy_health.remove(&player_id);
     }
 
+    /// Max health `entity` (copy of `player_id`) had before its pool was raised: the first max
+    /// read for that entity. Damage is scaled against this, never against the pool.
+    pub fn copy_nominal_max(&mut self, player_id: u16, entity: u64, max_read: f32) -> f32 {
+        match self.copy_nominal_max.get(&player_id) {
+            Some(&(e, m)) if e == entity => m,
+            _ => {
+                self.copy_nominal_max.insert(player_id, (entity, max_read));
+                max_read
+            }
+        }
+    }
+
+    /// `true` once per copy entity: time to raise its health pool (bounded: one try per copy).
+    pub fn copy_pool_try_due(&mut self, player_id: u16, entity: u64) -> bool {
+        self.copy_pool_tried.insert(player_id, entity) != Some(entity)
+    }
+
     /// Forgets a player who left.
     pub fn forget_player(&mut self, player_id: u16) {
         self.copy_health.remove(&player_id);
+        self.copy_nominal_max.remove(&player_id);
+        self.copy_pool_tried.remove(&player_id);
         self.copy_armour.remove(&player_id);
         self.copy_weapons.remove(&player_id);
     }
@@ -720,34 +756,34 @@ mod tests {
         let t0 = Instant::now();
         let mut c = CombatState::default();
         c.reset(1);
-        assert_eq!(c.copy_health_sample(2, 200.0, t0, true, false, false), None, "first sample is a baseline");
+        assert_eq!(c.copy_health_sample(2, 0xA, 200.0, t0, true, false, false), None, "first sample is a baseline");
         // Health dropped but we never fired: not ours (car, fall, NPC).
-        assert_eq!(c.copy_health_sample(2, 180.0, t0, true, false, false), None);
+        assert_eq!(c.copy_health_sample(2, 0xA, 180.0, t0, true, false, false), None);
         c.note_local_firing(t0, 0xAB);
-        assert_eq!(c.copy_health_sample(2, 150.0, t0, true, false, false), Some((30, 0xAB)));
+        assert_eq!(c.copy_health_sample(2, 0xA, 150.0, t0, true, false, false), Some((30, 0xAB)));
         // PvP off: nothing reported even right after a shot.
-        assert_eq!(c.copy_health_sample(2, 120.0, t0, false, false, false), None);
+        assert_eq!(c.copy_health_sample(2, 0xA, 120.0, t0, false, false, false), None);
         // Healing back is not a hit; a shot too long ago is not ours.
-        assert_eq!(c.copy_health_sample(2, 200.0, t0, true, false, false), None);
+        assert_eq!(c.copy_health_sample(2, 0xA, 200.0, t0, true, false, false), None);
         let late = t0 + SHOT_ATTRIBUTION_WINDOW + Duration::from_millis(1);
-        assert_eq!(c.copy_health_sample(2, 190.0, late, true, false, false), None, "small late drop: not ours");
+        assert_eq!(c.copy_health_sample(2, 0xA, 190.0, late, true, false, false), None, "small late drop: not ours");
         // A big drop (explosion) still counts a few seconds after we attacked, then not.
-        assert_eq!(c.copy_health_sample(2, 100.0, late, true, false, false), Some((90, 0xAB)));
+        assert_eq!(c.copy_health_sample(2, 0xA, 100.0, late, true, false, false), Some((90, 0xAB)));
         let too_late = t0 + EXPLOSIVE_ATTRIBUTION_WINDOW + Duration::from_millis(1);
-        assert_eq!(c.copy_health_sample(2, 10.0, too_late, true, false, false), None);
+        assert_eq!(c.copy_health_sample(2, 0xA, 10.0, too_late, true, false, false), None);
         // A punch counts only for a copy within melee range.
-        c.copy_health_reset(2, 200.0);
+        c.copy_health_reset(2, 0xA, 200.0);
         c.note_local_melee(late, 0xA2);
-        assert_eq!(c.copy_health_sample(2, 190.0, late, true, false, false), None, "far away: not our punch");
-        assert_eq!(c.copy_health_sample(2, 180.0, late, true, true, false), Some((10, 0xA2)));
+        assert_eq!(c.copy_health_sample(2, 0xA, 190.0, late, true, false, false), None, "far away: not our punch");
+        assert_eq!(c.copy_health_sample(2, 0xA, 180.0, late, true, true, false), Some((10, 0xA2)));
         // Overkill clamps to 0 health and the cap.
-        c.copy_health_reset(2, 5_000.0);
+        c.copy_health_reset(2, 0xA, 5_000.0);
         c.note_local_firing(late, 1);
-        assert_eq!(c.copy_health_sample(2, -50.0, late, true, false, false), Some((MAX_HIT_DAMAGE, 1)));
+        assert_eq!(c.copy_health_sample(2, 0xA, -50.0, late, true, false, false), Some((MAX_HIT_DAMAGE, 1)));
         // The game says we did it: counted even long after our last attack, with our last weapon.
-        c.copy_health_reset(2, 200.0);
-        assert_eq!(c.copy_health_sample(2, 150.0, too_late, true, false, true), Some((50, 1)));
-        assert_eq!(c.copy_health_sample(2, 100.0, too_late, false, false, true), None, "never without PvP");
+        c.copy_health_reset(2, 0xA, 200.0);
+        assert_eq!(c.copy_health_sample(2, 0xA, 150.0, too_late, true, false, true), Some((50, 1)));
+        assert_eq!(c.copy_health_sample(2, 0xA, 100.0, too_late, false, false, true), None, "never without PvP");
     }
 
     #[test]
@@ -817,9 +853,35 @@ mod tests {
         let t0 = Instant::now();
         let mut c = CombatState::default();
         c.note_local_firing(t0, 0xAB);
-        let _ = c.copy_health_sample(2, 130.0, t0, true, false, false);
+        let _ = c.copy_health_sample(2, 0xA, 130.0, t0, true, false, false);
         c.copy_respawned(2);
-        assert_eq!(c.copy_health_sample(2, 0.0, t0, true, false, false), None, "no 130 drop after respawn");
+        assert_eq!(c.copy_health_sample(2, 0xA, 0.0, t0, true, false, false), None, "no 130 drop after respawn");
     }
 
+    #[test]
+    fn a_new_copy_entity_is_a_baseline_not_a_hit() {
+        // 0.20.0 log, 01:19:12: a model swap made a new 130-health copy where the old one had 150;
+        // the old baseline sent "hit player 2 for 20 (weapon Flashlight)" though nobody was hit.
+        let t0 = Instant::now();
+        let mut c = CombatState::default();
+        c.note_local_melee(t0, 0xF1);
+        assert_eq!(c.copy_health_sample(2, 0xA, 150.0, t0, true, true, false), None, "baseline");
+        assert_eq!(c.copy_health_sample(2, 0xB, 130.0, t0, true, true, false), None, "swapped copy: new baseline");
+        assert_eq!(c.copy_health_sample(2, 0xB, 120.0, t0, true, true, false), Some((10, 0xF1)), "then real hits count");
+        assert_eq!(c.last_copy_health(2, 0xA), None);
+        assert_eq!(c.last_copy_health(2, 0xB), Some(120.0));
+    }
+
+    #[test]
+    fn copy_pool_keeps_the_nominal_max_and_is_tried_once_per_copy() {
+        let mut c = CombatState::default();
+        assert_eq!(c.copy_nominal_max(2, 0xA, 150.0), 150.0);
+        assert_eq!(c.copy_nominal_max(2, 0xA, COPY_HEALTH_POOL), 150.0, "the raised pool is not the bar");
+        assert_eq!(c.copy_nominal_max(2, 0xB, 130.0), 130.0, "a new copy is read again");
+        assert!(c.copy_pool_try_due(2, 0xA));
+        assert!(!c.copy_pool_try_due(2, 0xA), "one try per copy");
+        assert!(c.copy_pool_try_due(2, 0xB));
+        c.forget_player(2);
+        assert!(c.copy_pool_try_due(2, 0xB));
+    }
 }
