@@ -151,6 +151,69 @@ fn replays_are_dropped_and_reordering_inside_the_window_is_accepted() {
 }
 
 #[test]
+fn short_counter_rebuilds_exactly_within_half_the_32_bit_space() {
+    const HALF: u64 = 1 << 31;
+    let tops = [0u64, 1, 959, 960, HALF - 1, HALF, (1 << 32) - 961, (1 << 32) - 1, 1 << 32, (1 << 32) + 5, 7 << 32, (1 << 48) - 1];
+    let offsets = [0i64, 1, -1, 2, -(REPLAY_WINDOW as i64), -(REPLAY_WINDOW as i64) - 1, 64_000, -(HALF as i64) + 1, HALF as i64];
+    for next in tops {
+        for d in offsets {
+            let Some(n) = next.checked_add_signed(d) else { continue };
+            assert_eq!(rebuild_counter(next, n as u32), n, "next={next} d={d}");
+        }
+        // One step past half the space is ambiguous by design: it rebuilds 2^32 away, never to itself.
+        if let Some(n) = next.checked_sub(HALF)
+            && n > 0
+        {
+            assert_eq!(rebuild_counter(next, n as u32), n + (1 << 32));
+        }
+    }
+    assert_eq!(SEAL_OVERHEAD, 21, "kind 1 + counter 4 + tag 16");
+}
+
+#[test]
+fn sealing_across_the_32_bit_wrap_reorders_and_rejects_replays() {
+    let (mut cli, mut srv) = session_pair();
+    let ping = |n: u32| Packet::new(n as u16, 0, 0, n, Payload::Ping(Ping { client_time_ms: n, nonce: n })).encode().unwrap();
+    let start = (1u64 << 32) - 1000;
+    cli.tx_next = start;
+    let sealed: Vec<Vec<u8>> = (0..2000).map(|n| cli.seal(&ping(n)).unwrap()).collect();
+    // Low 32 bits wrap between packet 999 and 1000; the wire counters are 0xFFFF_FC18.. and 0..
+    assert_eq!(&sealed[999][PREFIX_LEN..DATA_HEADER_LEN], &u32::MAX.to_le_bytes());
+    assert_eq!(&sealed[1000][PREFIX_LEN..DATA_HEADER_LEN], &0u32.to_le_bytes());
+    // The receiver follows the sender's counter (packet 0 rebuilds from a fresh window: it is
+    // within 2^31 of 0). Then newest first (past the wrap), then older ones from before it.
+    for &i in &[0usize, 1100, 1000, 999, 1050, 500, 998, 1001] {
+        assert_eq!(srv.open(&sealed[i]).unwrap(), ping(i as u32), "packet {i}");
+    }
+    assert_eq!(srv.window.next, start + 1101);
+    for &i in &[999usize, 1000, 1100] {
+        assert_eq!(srv.open(&sealed[i]), Err(SecureError::Replayed), "replay of {i}");
+    }
+    // Window edge, measured on the rebuilt 64-bit counters.
+    let edge = 1100 - REPLAY_WINDOW as usize + 1;
+    assert_eq!(srv.open(&sealed[edge - 1]), Err(SecureError::Replayed), "too old");
+    assert_eq!(srv.open(&sealed[edge]).unwrap(), ping(edge as u32));
+    assert_eq!(srv.open(&sealed[1999]).unwrap(), ping(1999));
+}
+
+#[test]
+fn an_old_packet_never_opens_once_its_short_counter_comes_round_again() {
+    let (mut cli, mut srv) = session_pair();
+    let first = cli.seal(&hello_bytes()).unwrap();
+    assert!(srv.open(&first).is_ok());
+    // Pretend 2^31 .. 2^32 more packets went by: counter 0's low bits now rebuild to 2^32, whose
+    // nonce differs from the one it was sealed with, so the tag fails and nothing is marked.
+    for top in [1u64 << 31, (1 << 31) + 1, (1 << 32) - 5, 1 << 32, (1 << 32) + 500] {
+        srv.window = ReplayWindow { next: top, bits: [0; WINDOW_WORDS] };
+        assert_eq!(srv.open(&first), Err(SecureError::BadTag), "top={top}");
+        assert_eq!(srv.window.next, top, "a failed open marks nothing");
+    }
+    // Less than half the space later it still rebuilds to 0, which is far too old.
+    srv.window = ReplayWindow { next: (1 << 31) - 1, bits: [0; WINDOW_WORDS] };
+    assert_eq!(srv.open(&first), Err(SecureError::Replayed));
+}
+
+#[test]
 fn replay_window_matches_a_simple_model() {
     let mut w = ReplayWindow::default();
     let mut seen = std::collections::HashSet::new();

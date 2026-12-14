@@ -650,23 +650,23 @@ fn max_packet_sizes_never_exceed_1200_bytes() {
         codec: voice::CODEC_IMA_ADPCM,
         data: vec![0x5A; voice::FRAME_BYTES],
     }));
-    // Worst-case PlayerPose: the bitmask ceiling, and a 165-bone keyframe (the game's network
-    // bone cap) spread over a 1024-bone skeleton (128 B bitmask).
+    // Worst-case PlayerPose: the bitmask ceiling (186 bones in 0..186: 1173 B), and a 168-bone
+    // keyframe (the game's network bone cap) spread over a 1024-bone skeleton (128 B bitmask).
     let raw = roundtrip(Payload::PlayerPose(PlayerPoseMsg {
         flags: pose_flag::KEYFRAME | pose_flag::HAS_ROOT_QUAT,
         bones: sample_pose_bones(0..MAX_BONES_PER_PACKET as u16, 7),
         ..PlayerPoseMsg::default()
     }
     .quantized()));
-    assert!(raw.len() + 6 > MAX_PACKET_SIZE, "one more bone would not fit");
-    let spread: Vec<u16> = (0..165u16).map(|i| if i == 164 { 1023 } else { i * 6 }).collect();
+    assert_eq!(raw.len(), 1173);
+    let spread: Vec<u16> = (0..168u16).map(|i| if i == 167 { 1023 } else { i * 6 }).collect();
     let raw = roundtrip(Payload::PlayerPose(PlayerPoseMsg {
         flags: pose_flag::KEYFRAME | pose_flag::HAS_ROOT_QUAT,
         bones: sample_pose_bones(spread, 9),
         ..PlayerPoseMsg::default()
     }
     .quantized()));
-    assert_eq!(raw.len(), 1174);
+    assert_eq!(raw.len(), 1171, "53 + 3 + 128 + ceil(168 * 47 / 8)");
     // Worst-case Unknown future event
     roundtrip(Payload::ReliableEvents(ReliableEventsMsg {
         events: vec![ReliableEvent {
@@ -801,7 +801,7 @@ fn max_packet_sizes_never_exceed_1200_bytes() {
     }));
     assert!(raw.len() <= MAX_PACKET_SIZE);
 
-    // Worst-case EntityStateMsg (39 cars)
+    // Worst-case EntityStateMsg (40 cars: exactly MAX_PACKET_SIZE)
     let max_cars: Vec<EntityStateEntry> = (1..=MAX_ENTITY_STATES_PER_PACKET as u32)
         .map(|net_id| EntityStateEntry {
             net_id,
@@ -809,7 +809,7 @@ fn max_packet_sizes_never_exceed_1200_bytes() {
         })
         .collect();
     let raw = roundtrip(Payload::EntityState(EntityStateMsg { entries: max_cars }));
-    assert!(raw.len() <= MAX_PACKET_SIZE);
+    assert_eq!(raw.len(), MAX_PACKET_SIZE);
 
     // Worst-case EntityListDigest (256 ids)
     let max_ids: Vec<u32> = (1..=MAX_DIGEST_IDS_PER_PACKET as u32).collect();
@@ -1695,7 +1695,7 @@ fn player_pose_caps_roundtrip_and_precision_under_0_05_deg() {
 
 #[test]
 fn player_pose_budget_150_plus_bones_keyframes_deltas_and_clothing_trim() {
-    // 1. 182 bones (hard ceiling) in canonical 0..182 ordering fits inside 1175 B (1200 B sealed).
+    // 1. 186 bones (hard ceiling) in canonical 0..186 ordering fits inside 1179 B (1200 B sealed).
     let max_pose = PlayerPoseMsg {
         flags: pose_flag::KEYFRAME,
         bones: sample_pose_bones(0..MAX_BONES_PER_PACKET as u16, 100),
@@ -1703,7 +1703,7 @@ fn player_pose_budget_150_plus_bones_keyframes_deltas_and_clothing_trim() {
     };
     let raw_max = Packet::new(1, 0, 0, 0, Payload::PlayerPose(max_pose.clone()))
         .encode()
-        .expect("MAX_BONES_PER_PACKET (182) must fit in 1175 B");
+        .expect("MAX_BONES_PER_PACKET (186) must fit in 1179 B");
     assert!(raw_max.len() <= MAX_PACKET_SIZE);
     assert_eq!(raw_max.len(), max_pose.wire_packet_size());
     assert!(max_pose.bones.len() >= 150);
@@ -1745,7 +1745,7 @@ fn player_pose_budget_150_plus_bones_keyframes_deltas_and_clothing_trim() {
         .expect("trimmed pose must encode within 1200 B");
     assert!(raw_trimmed.len() <= MAX_PACKET_SIZE);
 
-    // When part0 already consumes almost the whole datagram (182 bones = 1172 B), clothing is
+    // When part0 already consumes almost the whole datagram (186 bones = 1173 B), clothing is
     // dropped completely (receiver uses rigid-follow).
     let mut full_body_plus_cloth = max_pose.clone();
     full_body_plus_cloth.clothing_parts.push(ClothingPartPose {
@@ -2173,4 +2173,29 @@ fn shared_world_events_and_full_npc_state_roundtrip_and_reject_bad_values() {
     assert_eq!(back.state.kind(), EntityKind::Npc);
     assert!(is_world_car((2 << 16) | WORLD_CAR_BIT | 1) && !is_world_car((2 << 16) | 1));
     assert_ne!(caps::ALL_V3 & caps::NPC_FULL, 0);
+}
+
+#[test]
+fn packed_47_bit_rotations_keep_the_48_bit_precision_exactly() {
+    use crate::wire::{
+        Reader, Writer, dequantize_quat_48, quantize_quat_48, quat_block_len, read_quat_block, write_quat_block,
+    };
+    for n in [0usize, 1, 7, 8, 9, 168, 186] {
+        let quats: Vec<[f32; 4]> = sample_pose_bones(0..n as u16, 42).iter().map(|b| b.quat).collect();
+        let mut w = Writer::with_capacity(0);
+        write_quat_block(&mut w, quats.iter().copied()).unwrap();
+        let bytes = w.into_bytes().unwrap();
+        assert_eq!(bytes.len(), quat_block_len(n));
+        assert_eq!(bytes.len(), (n * 47).div_ceil(8), "1 bit per rotation less than 6 bytes");
+        let back = read_quat_block(&mut Reader::new(&bytes, 0), n).unwrap();
+        // Bit for bit the 48-bit value: same 15-bit smallest-three, same < 0.009 degree error.
+        for (q, b) in quats.iter().zip(&back) {
+            assert_eq!(*b, dequantize_quat_48(quantize_quat_48(*q)));
+        }
+        if n % 8 != 0 {
+            let mut bad = bytes.clone();
+            *bad.last_mut().unwrap() |= 0x80; // a padding bit
+            assert!(matches!(read_quat_block(&mut Reader::new(&bad, 0), n), Err(DecodeError::Malformed(_))));
+        }
+    }
 }

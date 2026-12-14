@@ -16,13 +16,13 @@ use crate::wire::{
 use crate::{DecodeError, EncodeError, HEADER_SIZE, MAX_PACKET_SIZE};
 
 /// Maximum net ids carried in a single [`EntityListDigest`] packet
-/// (`18 + 8 + 256 * 4 = 1050 <= 1175` bytes).
+/// (`18 + 8 + 256 * 4 = 1050 <= 1179` bytes).
 pub const MAX_DIGEST_IDS_PER_PACKET: usize = 256;
 
 /// Maximum compact entity state entries carried in a single [`EntityStateMsg`] packet.
-/// Even if all entries are cars (`4 + 1 + 24 = 29` bytes each), `18 + 1 + 39 * 29 = 1150 <= 1175`
-/// (40 until 0.20.0, when sealing took 25 of the 1200 bytes).
-pub const MAX_ENTITY_STATES_PER_PACKET: usize = 39;
+/// Even if all entries are cars (`4 + 1 + 24 = 29` bytes each), `18 + 1 + 40 * 29 = 1179 <= 1179`
+/// (sealing takes 21 of the 1200 bytes).
+pub const MAX_ENTITY_STATES_PER_PACKET: usize = 40;
 
 /// Kind of entity tracked by the traffic registry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

@@ -403,3 +403,56 @@ pub fn dequantize_quat_48(bytes: [u8; 6]) -> [f32; 4] {
     let len = q.iter().map(|v| v * v).sum::<f32>().sqrt();
     if len > 0.0 { q.map(|v| v / len) } else { [0.0, 0.0, 0.0, 1.0] }
 }
+
+/// Bits of a [`quantize_quat_48`] value that carry data (bit 47 is always 0).
+const QUAT_47_BITS: usize = 47;
+
+/// Bytes of `n` quaternions packed back to back at 47 bits each (the 48-bit form without its
+/// always-zero top bit): the same precision, 1 bit less per quaternion.
+#[inline]
+pub(crate) const fn quat_block_len(n: usize) -> usize {
+    (n * QUAT_47_BITS).div_ceil(8)
+}
+
+/// Writes unit quaternions as one 47-bit packed block ([`quat_block_len`] bytes, LSB first,
+/// zero padding in the last byte).
+pub(crate) fn write_quat_block(w: &mut Writer, quats: impl Iterator<Item = [f32; 4]>) -> Result<(), EncodeError> {
+    let (mut acc, mut bits) = (0u64, 0usize);
+    for q in quats {
+        let q = validate_and_normalize_quat(q).ok_or(EncodeError::InvalidValue("bone quat not near unit length"))?;
+        let b = quantize_quat_48(q);
+        acc |= u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], 0, 0]) << bits;
+        bits += QUAT_47_BITS;
+        while bits >= 8 {
+            w.u8(acc as u8);
+            acc >>= 8;
+            bits -= 8;
+        }
+    }
+    if bits > 0 {
+        w.u8(acc as u8);
+    }
+    Ok(())
+}
+
+/// Reads `n` quaternions written by [`write_quat_block`]; non-zero padding is malformed.
+pub(crate) fn read_quat_block(r: &mut Reader<'_>, n: usize) -> Result<Vec<[f32; 4]>, DecodeError> {
+    let block = r.slice(quat_block_len(n))?;
+    let mut bytes = block.iter();
+    let (mut acc, mut bits) = (0u64, 0usize);
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        while bits < QUAT_47_BITS {
+            acc |= u64::from(*bytes.next().ok_or(DecodeError::Truncated)?) << bits;
+            bits += 8;
+        }
+        let b = (acc & ((1u64 << QUAT_47_BITS) - 1)).to_le_bytes();
+        out.push(dequantize_quat_48([b[0], b[1], b[2], b[3], b[4], b[5]]));
+        acc >>= QUAT_47_BITS;
+        bits -= QUAT_47_BITS;
+    }
+    if acc != 0 {
+        return Err(DecodeError::Malformed("non-zero padding after packed quaternions"));
+    }
+    Ok(out)
+}
