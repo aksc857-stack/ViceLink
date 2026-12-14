@@ -97,7 +97,7 @@ pub const CONSOLE_ID: u16 = 0;
 
 /// Console commands run on the server thread (the rest are handled by the executable).
 pub const CONSOLE_SERVER_COMMANDS: [&str; 14] =
-    ["ban", "unban", "bans", "announce", "say", "give", "take", "inv", "money", "number", "kick", "save", "update-notice", "update-cancel"];
+    ["ban", "unban", "bans", "announce", "say", "give", "take", "inv", "money", "player", "kick", "save", "update-notice", "update-cancel"];
 
 /// Seconds left at which an update countdown tells everyone.
 const NOTICE_MARKS: [u32; 8] = [60, 30, 10, 5, 4, 3, 2, 1];
@@ -930,10 +930,10 @@ impl Server {
                 self.tell(CONSOLE_ID, &format!("{who} is not online; the name is banned"), now)
             }
             "money" => self.run_command(CONSOLE_ID, &format!("/inv {rest}"), now),
-            "number" => {
+            "player" => {
                 let line = match rest.trim().trim_start_matches("No.").parse::<u32>().ok().and_then(|n| self.players.find(n)) {
                     Some((key, e)) => format!("No.{}: {} ({key}), first seen {}, last seen {} (unix seconds)", e.number, e.name, e.first_seen, e.last_seen),
-                    None => "Usage: number <n> (a number given on this server)".to_owned(),
+                    None => "Usage: player <number> (a player number on this server)".to_owned(),
                 };
                 self.tell(CONSOLE_ID, &line, now)
             }

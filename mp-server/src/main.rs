@@ -59,7 +59,7 @@ Console (every command runs as admin, no /login):
   status | players | who | invite | help
   say <text> | announce <text>
   kick <player> [reason] | ban <player|name> [reason] | unban <name> | bans
-  number <n>   (who has player number n here)
+  player <number>   (who has that player number here)
   money <player> | inv <player> | give/take <player> cash|bank <amount> | give/take <player> weapon <name>
   save | backup
   update-notice <seconds> <reason>   (countdown for every player, then a clean stop)
