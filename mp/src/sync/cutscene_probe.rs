@@ -150,6 +150,13 @@ impl CutsceneProbeModule {
         if vicelink_game::alive::check(ctx.title_base, ctx.rvas, id, false).is_err() {
             return Some(0);
         }
+        // Ask the game's own native first; the internal lookup runs only while the player is in a
+        // scene, so outside cutscenes the probe touches nothing new.
+        let in_scene = call(ctx, "native.is_entity_playing_anim_scene", 0x03C0_E450, &[Arg::Handle(h), Arg::I32(0x1F), Arg::U64(0), Arg::U64(0)])
+            .is_some_and(natives::ret_bool);
+        if !in_scene {
+            return Some(0);
+        }
         let rva = ctx.rvas.get("cutscene.find_scene_inner").unwrap_or(FIND_SCENE_INNER);
         let mut out = 0u64;
         // SAFETY: lookup `(u64*, const [u64;2]*)` read in the exe (NOTES.md 3.1): it writes the
