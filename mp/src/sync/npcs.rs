@@ -1180,7 +1180,9 @@ impl NpcBackend for LiveNpcBackend {
                     h.active_seat = Some(st.seat);
                 }
             }
-        } else if h.active_vehicle_ptr != 0 && !st.in_vehicle() {
+        } else if h.active_vehicle_ptr != 0 {
+            // On foot now, or (0.20.0) its car copy went away: out of the car this tick, never
+            // left seated in a car the vehicle module deletes.
             crate::sync::players::seat::detach_ped_from_vehicle(gt, &ctx, entity);
             h.active_vehicle_ptr = 0;
             h.active_seat = None;

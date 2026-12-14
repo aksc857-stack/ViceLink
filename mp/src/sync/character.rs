@@ -53,6 +53,14 @@ const BACKOFF: Duration = Duration::from_secs(20);
 /// 0.20.0: after this many failed rounds in a row (each followed by [`BACKOFF`]) the wish is
 /// given up with its reason; picking a character again (a new wish) tries once more.
 const MAX_FAILED_ROUNDS: u32 = 3;
+/// 0.20.0: a body control just left is hidden and frozen, and deleted only this much later:
+/// game scripts may still hold its handle in the tick control moves (a host crash was a script
+/// reading a ped in teardown).
+const BODY_DELETE_DELAY: Duration = Duration::from_secs(3);
+/// 0.20.0: a respawn whose way back to the story ped fails is tried this often, at most
+/// [`RESPAWN_MAX_TRIES`] times, then given up with the reason (before: every frame, forever).
+const RESPAWN_RETRY: Duration = Duration::from_millis(500);
+const RESPAWN_MAX_TRIES: u32 = 6;
 const MODEL_CHECKS_PER_TICK: usize = 12;
 const FOLLOW_EVERY: Duration = Duration::from_secs(1);
 /// The hidden story ped stays this far under the body.
@@ -238,6 +246,12 @@ pub struct CharacterModule {
     failed_rounds: u32,
     /// The wish (`profile::desired` generation) given up on: not tried again.
     failed_wish: Option<u32>,
+    /// Bodies control left, hidden and frozen until their delete time ([`BODY_DELETE_DELAY`]).
+    retired: Vec<(CopyHandle, Instant)>,
+    /// Failed tries to return to the story ped for a respawn, and when the next may run.
+    respawn_tries: vicelink_game::attempts::Attempts,
+    respawn_next: Option<Instant>,
+    respawn_gave_up: bool,
     last_follow: Option<Instant>,
     last_wait_note: String,
     /// A foreign body (another mod's) was noticed; logged once.
@@ -281,6 +295,10 @@ impl CharacterModule {
             backoff_until: None,
             failed_rounds: 0,
             failed_wish: None,
+            retired: Vec::new(),
+            respawn_tries: vicelink_game::attempts::Attempts::new(),
+            respawn_next: None,
+            respawn_gave_up: false,
             last_follow: None,
             last_wait_note: String::new(),
             foreign_noted: 0,
@@ -563,6 +581,34 @@ impl CharacterModule {
         let _ = despawn_player_copy(gt, ped_ctx, body);
     }
 
+    /// A body control just left: hidden and frozen now, deleted after [`BODY_DELETE_DELAY`].
+    fn retire_body(&mut self, ctx: &TickCtx<'_>, gt: &GameThread, body: &mut CopyHandle, why: &str) {
+        self.log(ctx, format!("[character] retiring body {:#x} (model {:#018x}): {why}; deleted in {BODY_DELETE_DELAY:?}", body.entity, body.model_hash));
+        if let Some(h) = body.script_handle.or_else(|| get_script_handle(gt, ctx.title_base, ctx.rvas, body.entity)) {
+            Self::hide(ctx, gt, h, true);
+        }
+        self.retired.push((body.clone(), ctx.now + BODY_DELETE_DELAY));
+        // The handle now lives in `retired`; this one must not be used again.
+        body.despawned = true;
+    }
+
+    /// Deletes retired bodies whose time came. One the player controls again (a late switch) is
+    /// shown, unfrozen and left to the game: never deleted under the player, never waited on.
+    fn retired_step(&mut self, ctx: &TickCtx<'_>, gt: &GameThread, ped_ctx: &PedContext<'_>, local: u64) {
+        for (mut b, at) in std::mem::take(&mut self.retired) {
+            if b.entity == local {
+                self.log(ctx, format!("[character] gave up deleting body {:#x}: control came back into it; it is left to the game", b.entity));
+                if let Some(h) = b.script_handle.or_else(|| get_script_handle(gt, ctx.title_base, ctx.rvas, b.entity)) {
+                    Self::hide(ctx, gt, h, false);
+                }
+            } else if ctx.now >= at {
+                self.delete_body(ctx, gt, ped_ctx, &mut b, "retired body's time came");
+            } else {
+                self.retired.push((b, at));
+            }
+        }
+    }
+
     /// Story ped back in control at `at` (or where it is), visible. True when control moved.
     fn return_to_story(&mut self, ctx: &TickCtx<'_>, gt: &GameThread, at: Option<([f32; 3], f32)>, why: &str) -> bool {
         let Some((_, sh)) = self.story else {
@@ -740,6 +786,10 @@ impl CharacterModule {
     fn tick_with(&mut self, ctx: &mut TickCtx<'_>, gt: &GameThread, ped_ctx: &PedContext<'_>) {
         let now_ms = mono_ms();
         let _ = reap_model_requests(gt, ped_ctx, &mut self.models, now_ms);
+        if !self.retired.is_empty() {
+            let local = Self::local_ptr(ctx).unwrap_or(0);
+            self.retired_step(ctx, gt, ped_ctx, local);
+        }
 
         if self.in_session {
             self.check_models(ctx, gt);
@@ -880,11 +930,13 @@ impl CharacterModule {
                     world_exclude(Some(body.entity), self.story.map(|s| s.0));
                     set_between_bodies(None);
                     self.failed_rounds = 0;
+                    self.respawn_tries.reset();
+                    self.respawn_gave_up = false;
                     self.last_follow = None;
                     self.phase = Phase::Active { body, handle, outfit, wish, dead_since: None };
                 } else if ctx.now.saturating_duration_since(since) > SWITCH_TIMEOUT {
                     let why = format!("control did not move into body {:#x} in {SWITCH_TIMEOUT:?}", body.entity);
-                    self.delete_body(ctx, gt, ped_ctx, &mut body, "control never moved");
+                    self.retire_body(ctx, gt, &mut body, "control never moved");
                     set_status(|s| s.state = "The game refused the switch".into());
                     self.round_failed(ctx, wish, &why);
                 } else {
@@ -906,7 +958,7 @@ impl CharacterModule {
                     if local == body.entity {
                         let _ = self.return_to_story(ctx, gt, at, if self.in_session { "character cleared" } else { "session over" });
                     }
-                    self.delete_body(ctx, gt, ped_ctx, &mut body, "back to the story character");
+                    self.retire_body(ctx, gt, &mut body, "back to the story character");
                     self.story = None;
                     world_exclude(None, None);
                     return;
@@ -921,7 +973,7 @@ impl CharacterModule {
                     } else {
                         self.log(ctx, format!("[character] control moved to ped {local:#x} (not ours, model {local_model:#018x}): another mod or the game; our body goes"));
                     }
-                    self.delete_body(ctx, gt, ped_ctx, &mut body, "control left it");
+                    self.retire_body(ctx, gt, &mut body, "control left it");
                     // Don't fight whatever took control (a cutscene, another mod): wait a while.
                     self.backoff_until = Some(ctx.now + BACKOFF);
                     world_exclude(None, self.story.map(|s| s.0));
@@ -955,13 +1007,29 @@ impl CharacterModule {
                         .or_else(|| here.and_then(|(p, _)| spawn_point_near(p)))
                         .map(|(p, h_deg)| (p, h_deg.to_radians()))
                         .or_else(|| here.map(|(p, h)| ([p[0], p[1], p[2] + 0.3], h)));
+                    // 0.20.0: a way back that keeps failing is tried a few times, then given up.
+                    if self.respawn_gave_up || self.respawn_next.is_some_and(|t| ctx.now < t) {
+                        self.phase = Phase::Active { body, handle, outfit, wish, dead_since: Some(since) };
+                        return;
+                    }
                     mark_respawn_switch(ctx.now);
                     if self.return_to_story(ctx, gt, at, "respawn") {
-                        self.delete_body(ctx, gt, ped_ctx, &mut body, "died");
+                        self.retire_body(ctx, gt, &mut body, "died");
                         self.settled_since = Some(ctx.now - SETTLE); // straight into a new body
                         set_between_bodies(Some(ctx.now));
                         world_exclude(None, self.story.map(|s| s.0));
+                        self.respawn_tries.reset();
+                        self.respawn_next = None;
                     } else {
+                        self.respawn_tries.fail(ctx.now);
+                        self.respawn_next = Some(ctx.now + RESPAWN_RETRY);
+                        if self.respawn_tries.exhausted(ctx.now, RESPAWN_MAX_TRIES, Duration::MAX) {
+                            self.respawn_gave_up = true;
+                            let why = if self.story.is_none() { "the story character is gone" } else { "the game refused to move control back" };
+                            self.log(ctx, format!("[character] gave up on the respawn after {}: {why}; waiting for the game's own", self.respawn_tries.summary(ctx.now)));
+                            set_status(|s| s.state = "Respawn failed: leave and join again".into());
+                            crate::toasts::push(crate::toasts::ToastKind::Warn, "Respawn failed: leave and join the session again", ctx.now);
+                        }
                         self.phase = Phase::Active { body, handle, outfit, wish, dead_since: Some(since) };
                     }
                     return;
@@ -975,7 +1043,7 @@ impl CharacterModule {
                     let at = Self::coords(ctx, gt, handle);
                     self.log(ctx, format!("[character] changing to {want_model:#018x} look {want_outfit:#010x}"));
                     if self.return_to_story(ctx, gt, at, "change of character") {
-                        self.delete_body(ctx, gt, ped_ctx, &mut body, "replaced");
+                        self.retire_body(ctx, gt, &mut body, "replaced");
                         self.settled_since = Some(ctx.now - SETTLE);
                         set_between_bodies(Some(ctx.now));
                     } else {
@@ -1117,7 +1185,7 @@ impl SyncModule for CharacterModule {
     }
 
     fn holds_wind_down(&self) -> bool {
-        !matches!(self.phase, Phase::Idle)
+        !matches!(self.phase, Phase::Idle) || !self.retired.is_empty()
     }
 
     fn attach_logger(&mut self, logger: LogHandle) {
@@ -1129,6 +1197,9 @@ impl SyncModule for CharacterModule {
         self.backoff_until = None;
         self.failed_rounds = 0;
         self.failed_wish = None;
+        self.respawn_tries.reset();
+        self.respawn_next = None;
+        self.respawn_gave_up = false;
         self.settled_since = None;
         self.last_wait_note.clear();
         self.foreign_noted = 0;
@@ -1150,7 +1221,7 @@ impl SyncModule for CharacterModule {
             self.log(ctx, line);
         }
         // After the session only an active body needs work (the way back).
-        if !self.in_session && matches!(self.phase, Phase::Idle) {
+        if !self.in_session && matches!(self.phase, Phase::Idle) && self.retired.is_empty() {
             CHARACTER_PENDING.store(false, std::sync::atomic::Ordering::Release);
             return;
         }

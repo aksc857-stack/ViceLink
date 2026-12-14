@@ -954,6 +954,10 @@ pub enum DestroyVerdict {
     AlreadyRemoving,
     /// Skipped because the local player is currently seated in this vehicle.
     LocalPlayerInside,
+    /// 0.20.0: refused because someone is still seated in it (`destroy_entity` does not handle
+    /// occupants; a seated ped left without its car is what crashed a host). The caller takes
+    /// its own copies out first and retries later; a ped it does not own keeps the car.
+    Occupied,
     /// Missing `destroy_entity` RVA.
     Unavailable,
 }
@@ -963,7 +967,7 @@ pub enum DestroyVerdict {
 /// `veh_delete_record` (`0x04DB6340`, `+0x6A0` removing mask `0xA` and `+0x6A4`
 /// queued bit 0).
 pub fn destroy_vehicle_checked(
-    _gt: &GameThread,
+    gt: &GameThread,
     base: u64,
     rvas: &RvaTable,
     veh_slab: Option<&PoolSlab>,
@@ -991,6 +995,9 @@ pub fn destroy_vehicle_checked(
             return DestroyVerdict::Gone;
         }
     }
+    if crate::vehicle::read::read_vehicle_seats(gt, base, rvas, veh_slab, None, veh).occupied_count() > 0 {
+        return DestroyVerdict::Occupied;
+    }
     let fn_rec = resolve_rva(rvas, "veh_delete_record", RVA_VEH_DELETE_RECORD);
     if fn_rec != 0 {
         // SAFETY: verified leaf lookup `veh_delete_record(u32 entity_id) -> record*`.
@@ -1013,6 +1020,7 @@ pub fn destroy_vehicle_checked(
     // SAFETY: verified `destroy_entity(CEntity*, 0)` deferred deletion on game thread.
     let destroy: extern "system" fn(u64, u8) =
         unsafe { core::mem::transmute((base + fn_destroy) as usize) };
+    crate::destroy_log::record(crate::destroy_log::Kind::Vehicle, veh, id, "vehicle copy release", 0);
     destroy(veh, 0);
     DestroyVerdict::Removed
 }

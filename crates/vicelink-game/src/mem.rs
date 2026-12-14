@@ -378,6 +378,26 @@ impl Drop for VehGuard {
     }
 }
 
+/// Whether `rip` is one of the probe instructions this module's VEH handles itself (a crash
+/// logger must leave those faults alone: they are expected and recovered).
+pub fn is_probe_rip(rip: usize) -> bool {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        [
+            (&raw const g2a_probe_read_qword) as usize,
+            (&raw const g2a_probe_read_byte) as usize,
+            (&raw const g2a_probe_write_qword) as usize,
+            (&raw const g2a_probe_write_byte) as usize,
+        ]
+        .contains(&rip)
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let _ = rip;
+        false
+    }
+}
+
 /// Returns `true` if at least one [`VehGuard`] is currently installed.
 #[inline]
 pub fn veh_installed() -> bool {

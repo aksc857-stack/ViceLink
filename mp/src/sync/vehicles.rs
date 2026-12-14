@@ -1701,10 +1701,50 @@ struct LocalVehicleRecord {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[derive(Default)]
 struct PendingRelease {
     entity: u64,
     spawned_here: bool,
     was_carinput_active: bool,
+    /// 0.20.0 occupant guard: the release cleanup already ran (later tries only delete).
+    cleaned: bool,
+    /// Engine entity id at the first try: a later try on another id (slot reused) stops.
+    entity_id: u32,
+    tries: u8,
+    next_at: Option<Instant>,
+    /// Hidden and frozen while someone not ours sits inside.
+    hidden: bool,
+}
+
+/// 0.20.0: a car someone not ours still sits in is retried this often, at most
+/// [`RELEASE_MAX_TRIES`] times; then it is shown again and left to the game.
+const RELEASE_RETRY: Duration = Duration::from_secs(1);
+const RELEASE_MAX_TRIES: u8 = 10;
+
+/// What a release try leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReleaseNext {
+    Done,
+    Retry,
+    GiveUp,
+}
+
+fn release_next(verdict: Option<DestroyVerdict>, tries_before: u8) -> ReleaseNext {
+    match verdict {
+        Some(DestroyVerdict::Occupied) if tries_before + 1 >= RELEASE_MAX_TRIES => ReleaseNext::GiveUp,
+        Some(DestroyVerdict::Occupied) => ReleaseNext::Retry,
+        _ => ReleaseNext::Done,
+    }
+}
+
+fn veh_entity_id(veh_slab: Option<&PoolSlab>, rvas: &RvaTable, entity: u64) -> u32 {
+    if rvas.ped_entity_id == 0 {
+        return 0;
+    }
+    match veh_slab {
+        Some(s) => s.read_field_in_entity::<u32>(entity as usize, rvas.ped_entity_id as usize).unwrap_or(0),
+        None => veh_read::<u32>((entity + rvas.ped_entity_id) as usize).unwrap_or(0),
+    }
 }
 
 /// Local player vehicle observation for one tick — produced from live game memory when
@@ -3066,6 +3106,7 @@ impl VehiclesModule {
                     entity,
                     spawned_here,
                     was_carinput_active: rv.copy_state.car_input.active,
+                    ..PendingRelease::default()
                 });
             }
             if now.saturating_duration_since(spawned_at) >= COPY_STABLE_DURATION {
@@ -3200,6 +3241,7 @@ impl VehiclesModule {
                 entity,
                 spawned_here,
                 was_carinput_active: rv.copy_state.car_input.active,
+                ..PendingRelease::default()
             });
         }
     }
@@ -3215,22 +3257,90 @@ impl VehiclesModule {
         if self.pending_releases.is_empty() {
             return;
         }
+        let now = Instant::now();
+        let ped_slab = self.pools.peds.as_ref().map(|p| p.slab);
+        let pctx = vicelink_game::ped::PedContext::new(base, rvas, ped_slab.as_ref(), veh_slab);
         let releases = core::mem::take(&mut self.pending_releases);
-        for rel in releases {
-            let opts = ReleaseOptions {
-                destroy: rel.spawned_here,
-                was_carinput_active: rel.was_carinput_active,
-                leave_parked: false,
-                local_current_vehicle,
-            };
-            let res = release_vehicle_copy(gt, base, rvas, veh_slab, rel.entity, &opts);
-            if matches!(
-                res.destroy_verdict,
-                Some(DestroyVerdict::Removed | DestroyVerdict::Gone)
-            ) {
-                self.known_remote_copies.remove(&rel.entity);
+        for mut rel in releases {
+            if rel.next_at.is_some_and(|t| now < t) {
+                self.pending_releases.push(rel);
+                continue;
             }
-            self.counters.releases += 1;
+            if rel.cleaned && veh_entity_id(veh_slab, rvas, rel.entity) != rel.entity_id {
+                // Gone (or its slot holds another car now): nothing left to delete.
+                self.known_remote_copies.remove(&rel.entity);
+                continue;
+            }
+            // 0.20.0: our own copies (players, NPCs) get out first, in this same tick; the game's
+            // delete does not handle occupants.
+            if rel.spawned_here {
+                let seats = read_vehicle_seats(gt, base, rvas, veh_slab, ped_slab.as_ref(), rel.entity);
+                for p in seats.occupants.into_iter().flatten() {
+                    if world::with_world(|w| w.is_copy(p)) {
+                        crate::sync::players::seat::detach_ped_from_vehicle(gt, &pctx, p);
+                    }
+                }
+            }
+            let verdict = if rel.cleaned {
+                Some(vicelink_game::vehicle::destroy_vehicle_checked(gt, base, rvas, veh_slab, rel.entity, local_current_vehicle))
+            } else {
+                rel.cleaned = true;
+                rel.entity_id = veh_entity_id(veh_slab, rvas, rel.entity);
+                let opts = ReleaseOptions {
+                    destroy: rel.spawned_here,
+                    was_carinput_active: rel.was_carinput_active,
+                    leave_parked: false,
+                    local_current_vehicle,
+                };
+                self.counters.releases += 1;
+                release_vehicle_copy(gt, base, rvas, veh_slab, rel.entity, &opts).destroy_verdict
+            };
+            match release_next(verdict, rel.tries) {
+                ReleaseNext::Done => {
+                    if matches!(verdict, Some(DestroyVerdict::Removed | DestroyVerdict::Gone)) {
+                        self.known_remote_copies.remove(&rel.entity);
+                    } else if rel.hidden {
+                        crate::sync::players::seat::unhide_ped_copy(gt, &pctx, rel.entity);
+                    }
+                }
+                ReleaseNext::Retry => {
+                    // The generic entity calls (alpha, collision, physics freeze) work on a car.
+                    if !rel.hidden && local_current_vehicle != Some(rel.entity) {
+                        crate::sync::players::seat::hide_ped_copy(gt, &pctx, rel.entity);
+                        rel.hidden = true;
+                    }
+                    rel.tries += 1;
+                    rel.next_at = Some(now + RELEASE_RETRY);
+                    self.pending_releases.push(rel);
+                }
+                ReleaseNext::GiveUp => {
+                    if rel.hidden {
+                        crate::sync::players::seat::unhide_ped_copy(gt, &pctx, rel.entity);
+                    }
+                    self.log_warn(
+                        None,
+                        format!(
+                            "[sync_vehicles] gave up deleting car {:#x} after {RELEASE_MAX_TRIES} tries / {} s: someone not ours is still inside; it is left to the game",
+                            rel.entity,
+                            RELEASE_RETRY.as_secs() * u64::from(RELEASE_MAX_TRIES)
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Session end: a car still waiting for its occupants is shown again and left to the game.
+    fn abandon_pending_releases(&mut self, gt: &GameThread, base: u64, rvas: &RvaTable, veh_slab: Option<&PoolSlab>) {
+        let ped_slab = self.pools.peds.as_ref().map(|p| p.slab);
+        let pctx = vicelink_game::ped::PedContext::new(base, rvas, ped_slab.as_ref(), veh_slab);
+        for rel in std::mem::take(&mut self.pending_releases) {
+            if rel.hidden && veh_entity_id(veh_slab, rvas, rel.entity) == rel.entity_id {
+                crate::sync::players::seat::unhide_ped_copy(gt, &pctx, rel.entity);
+            }
+            if rel.cleaned {
+                self.log_warn(None, format!("[sync_vehicles] session over: car {:#x} still occupied, left to the game", rel.entity));
+            }
         }
     }
 
@@ -4509,6 +4619,7 @@ impl SyncModule for VehiclesModule {
                 veh_slab.as_ref(),
                 local_cur,
             );
+            self.abandon_pending_releases(&gt, self.last_title_base, &rvas, veh_slab.as_ref());
             self.spawner
                 .clear_all_state(&gt, self.last_title_base, &rvas, veh_slab.as_ref());
         } else {
@@ -4862,6 +4973,17 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU16, Ordering};
+
+    #[test]
+    fn an_occupied_car_is_retried_a_bounded_number_of_times_then_left() {
+        assert_eq!(release_next(Some(DestroyVerdict::Removed), 0), ReleaseNext::Done);
+        assert_eq!(release_next(None, 0), ReleaseNext::Done, "not ours to delete");
+        assert_eq!(release_next(Some(DestroyVerdict::LocalPlayerInside), 0), ReleaseNext::Done);
+        for t in 0..RELEASE_MAX_TRIES - 1 {
+            assert_eq!(release_next(Some(DestroyVerdict::Occupied), t), ReleaseNext::Retry, "try {t}");
+        }
+        assert_eq!(release_next(Some(DestroyVerdict::Occupied), RELEASE_MAX_TRIES - 1), ReleaseNext::GiveUp);
+    }
 
     #[test]
     fn vehicle_copy_spawn_failures_are_capped_then_counted_afresh() {

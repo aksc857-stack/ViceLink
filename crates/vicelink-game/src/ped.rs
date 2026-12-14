@@ -1866,6 +1866,7 @@ pub fn despawn_player_copy(
     if ctx.base != 0 && fn_destroy != 0 {
         let destroy: extern "system" fn(u64, u8) =
             unsafe { core::mem::transmute((ctx.base + fn_destroy) as usize) };
+        crate::destroy_log::record(crate::destroy_log::Kind::Ped, ped, ent_id, "ped copy despawn", 0);
         destroy(ped, 0);
     }
 

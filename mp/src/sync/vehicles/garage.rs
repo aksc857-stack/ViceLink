@@ -20,8 +20,8 @@ use vicelink_game::ped::PedContext;
 use vicelink_game::rva::RvaTable;
 use vicelink_game::vehicle::math::quat_from_heading_deg;
 use vicelink_game::vehicle::{
-    MAX_VEHICLE_LOOKS_PARTS, ReleaseOptions, SpawnPurpose, SpawnResult, VehicleLooks, apply_vehicle_looks_detailed,
-    read_vehicle_looks, release_vehicle_copy, spawn_vehicle_copy,
+    MAX_VEHICLE_LOOKS_PARTS, SpawnPurpose, SpawnResult, VehicleLooks, apply_vehicle_looks_detailed,
+    read_vehicle_looks, spawn_vehicle_copy,
 };
 
 use super::{LocalVehicleInput, VehiclesModule};
@@ -180,7 +180,9 @@ impl VehiclesModule {
         if input.vehicle_entity == entity || crate::sync::players::seat::warp_ped_into_vehicle_seat(gt, &ctx, input.local_ped, entity, 0) {
             let old = std::mem::replace(&mut self.garage.personal, entity);
             if old != 0 && old != entity && old != input.vehicle_entity {
-                let _ = release_vehicle_copy(gt, base, rvas, veh_slab.as_ref(), old, &ReleaseOptions::default());
+                // 0.20.0: through the release queue, which takes our copies out and never
+                // deletes a car someone still sits in (retried, then left to the game).
+                self.pending_releases.push(super::PendingRelease { entity: old, spawned_here: true, ..Default::default() });
             }
             let name = crate::cars_table::name_of(model).unwrap_or("Your car");
             self.log_info(logger, format!("[free_tools] in the spawned car {entity:#x}"));

@@ -19,6 +19,7 @@ pub mod account;
 pub mod chat;
 pub mod config;
 pub mod coop;
+pub mod crash_log;
 pub mod driver;
 pub mod friends;
 pub mod game_icons;
