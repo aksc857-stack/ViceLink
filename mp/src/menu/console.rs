@@ -261,6 +261,8 @@ impl MpMenuController {
             },
             UiAction::ToggleChanged { id, value } if id == "con_invisible" => {
                 send(fx, format!("/invisible {}", if *value { "on" } else { "off" }));
+                // Shows the state the server last confirmed until its answer comes.
+                self.sync_console();
             }
             UiAction::TextSubmitted { id, value } => {
                 let v = value.trim().to_owned();

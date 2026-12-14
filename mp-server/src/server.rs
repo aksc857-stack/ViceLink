@@ -2795,14 +2795,14 @@ mod tests {
         let last = |out: &[Datagram], n: u8| infos(out, n).pop().unwrap_or_default();
         let evs = |out: &[Datagram], n: u8| events_for(out, addr(n)).iter().filter_map(decode_session_event).collect::<Vec<_>>();
         // The last one: unacked older events are sent again with newer ones.
-        let badge = |out: &[Datagram], n: u8| evs(out, n).into_iter().filter_map(|e| match e {
+        let badge = |out: &[Datagram], n: u8| evs(out, n).into_iter().rev().find_map(|e| match e {
             SessionEvent::StaffState { invisible, new_reports } => Some((invisible, new_reports)),
             _ => None,
-        }).last();
-        let pinfo = |out: &[Datagram], n: u8| evs(out, n).into_iter().filter_map(|e| match e {
+        });
+        let pinfo = |out: &[Datagram], n: u8| evs(out, n).into_iter().rev().find_map(|e| match e {
             SessionEvent::PlayerInfo(p) => Some(p),
             _ => None,
-        }).last();
+        });
         let _ = say(&mut srv, 1, chat("/login Adm1n-pass-strong"), t0); // Ann: admin
         srv.console_command("staff add Cid helper", t0);
         let _ = srv.take_console_out();
