@@ -814,7 +814,7 @@ impl MissionLockModule {
         }
         self.coop_state = Some((ctx.now, state));
         let story = (r.new_signal, cutscene == Some(true), if r.new_signal { r.active_mission_hash } else { 0 }, partner.unwrap_or(0));
-        // 0.19.0: keyed by session too: hosting again within a second used to leave the new
+        // 0.19.1: keyed by session too: hosting again within a second used to leave the new
         // server without our story (and partner), so it could not tell who may switch. Thanks to LimeColobus.
         let session = crate::coop::session();
         if self.coop_sent != Some((session, story)) {

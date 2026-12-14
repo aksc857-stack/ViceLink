@@ -2932,7 +2932,7 @@ impl VehiclesModule {
             .iter()
             .filter(|(_, rv)| {
                 let local_inside = local_ent != 0 && rv.lifecycle.live_entity() == local_ent;
-                // 0.19.0: a paused game (Co-op cutscene wait) sends no car states: its car stays,
+                // 0.19.1: a paused game (Co-op cutscene wait) sends no car states: its car stays,
                 // with the owner in it, until they go on. Thanks to LimeColobus.
                 let owner_paused = crate::coop::player_paused(rv.owner_id);
                 !local_inside && !owner_paused && now.saturating_duration_since(rv.last_rx_at) >= REMOTE_VEHICLE_TIMEOUT

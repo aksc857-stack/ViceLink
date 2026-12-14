@@ -634,7 +634,7 @@ impl HostManager {
             ..ServerConfig::default()
         };
 
-        // 0.19.0: through the tunnel friends never use the UDP port, so when something still
+        // 0.19.1: through the tunnel friends never use the UDP port, so when something still
         // holds it (an old server closing, another program) any free port does. Thanks to LimeColobus.
         let handle = match start_mp_server(server_cfg.clone()) {
             Err(e) if config.use_tunnel && e.kind() == std::io::ErrorKind::AddrInUse => {
@@ -778,7 +778,7 @@ impl HostManager {
                     active: true,
                     use_tunnel: true,
                     port,
-                    // 0.19.0: Cloudflare's 429 means too many quick tunnels in a row; hosting again
+                    // 0.19.1: Cloudflare's 429 means too many quick tunnels in a row; hosting again
                     // at once only asks for more. Thanks to LimeColobus.
                     status_line: if why.contains("429") {
                         "Tunnel failed: Cloudflare is busy (too many tunnels asked in a short time). Wait a minute, then host again.".to_owned()

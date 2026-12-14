@@ -1111,7 +1111,7 @@ fn run_net_thread(
                         {
                             *pending_ping = None;
                             let sample = pong.compute_sample(rx_ms as u32);
-                            // 0.19.0: while the game thread stands (pause menu, loading) one ping a
+                            // 0.19.1: while the game thread stands (pause menu, loading) one ping a
                             // second filled the event queue in ~4 min, and then real events (zone
                             // changes, chat, co-op) were dropped. Only the newest ping matters.
                             // Thanks to LimeColobus.

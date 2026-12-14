@@ -4,6 +4,21 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.19.1 (Vice Link, pre-release for testing) — fixes only
+
+Fixes on top of 0.19.0, from a tester's logs. Everything new in 0.19.0 (below) is in it too. Plays with 0.19.0.
+
+### Fixes from a tester's logs (Co-op and hosting)
+- **Two players can both be Jason (or both Lucia).** Chapter 1 has only Jason, and each player's save needs its own Jason to go on. Before, the second Jason was put in their own character and kicked after 2 minutes. Now nobody is kicked or made to change body: the second one is told once, and pointed to the free character if their story can switch. *Thanks to LimeColobus.*
+- **Weapons no longer vanish and come back every few seconds** for a story player in Co-op. The server used to push them into their own character (none saved), then the game put the story character back. *Thanks to LimeColobus.*
+- **Hosting again right away now tells the new server your story.** Before, a quick re-host left the server without it, so it could treat a player as "only Jason" by mistake. *Thanks to LimeColobus.*
+- **"Could not host on UDP port 27460" no longer blocks hosting by link.** When something still holds that port, the server takes a free one (friends join through the tunnel, so the port does not matter to them). *Thanks to LimeColobus.*
+- **Cloudflare's "429" now says what to do:** too many tunnels were asked for in a short time, so wait a minute, then host again (hosting again at once only makes it worse). *Thanks to LimeColobus.*
+- **A friend's car no longer vanishes while their game is paused** (a Co-op cutscene wait, up to 60 s). Before, the car was removed after 10 s and the friend was taken out of it and hidden. *Thanks to LimeColobus.*
+- **Nothing from the server is lost after a long pause any more.** While the game stood still (pause menu, a long wait), one ping a second filled the message queue in about 4 minutes; after that, zone changes, chat and Co-op messages were dropped without a word, so shared people stopped working until the next zone change. *Thanks to LimeColobus.*
+
+---
+
 ## 0.19.0 (Vice Link, pre-release for testing) — not the official release yet
 
 This pre-release holds everything since 0.17.1 (0.18.0 was never released on its own, so its notes below are part of it). Please test it and send your logs before the official release.
@@ -38,15 +53,6 @@ A **Tools** page in the menu, on servers whose host allows it (**Free Tools** in
 ### Menu
 - **Host Rules** is hidden when you join someone else's server (it only applies to the server you host).
 - The new Tools page is hidden on servers that do not allow it.
-
-### Fixes from a tester's logs (Co-op and hosting)
-- **Two players can both be Jason (or both Lucia).** Chapter 1 has only Jason, and each player's save needs its own Jason to go on. Before, the second Jason was put in their own character and kicked after 2 minutes. Now nobody is kicked or made to change body: the second one is told once, and pointed to the free character if their story can switch. *Thanks to LimeColobus.*
-- **Weapons no longer vanish and come back every few seconds** for a story player in Co-op. The server used to push them into their own character (none saved), then the game put the story character back. *Thanks to LimeColobus.*
-- **Hosting again right away now tells the new server your story.** Before, a quick re-host left the server without it, so it could treat a player as "only Jason" by mistake. *Thanks to LimeColobus.*
-- **"Could not host on UDP port 27460" no longer blocks hosting by link.** When something still holds that port, the server takes a free one (friends join through the tunnel, so the port does not matter to them). *Thanks to LimeColobus.*
-- **Cloudflare's "429" now says what to do:** too many tunnels were asked for in a short time, so wait a minute, then host again (hosting again at once only makes it worse). *Thanks to LimeColobus.*
-- **A friend's car no longer vanishes while their game is paused** (a Co-op cutscene wait, up to 60 s). Before, the car was removed after 10 s and the friend was taken out of it and hidden. *Thanks to LimeColobus.*
-- **Nothing from the server is lost after a long pause any more.** While the game stood still (pause menu, a long wait), one ping a second filled the message queue in about 4 minutes; after that, zone changes, chat and Co-op messages were dropped without a word, so shared people stopped working until the next zone change. *Thanks to LimeColobus.*
 
 ### Under the hood
 - Everyone in a session needs 0.19.0.

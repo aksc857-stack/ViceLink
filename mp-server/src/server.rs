@@ -931,7 +931,7 @@ impl Server {
         out
     }
 
-    /// Co-op: who plays Jason or Lucia. 0.19.0: two players may play the same one (chapter 1
+    /// Co-op: who plays Jason or Lucia. 0.19.1: two players may play the same one (chapter 1
     /// has only Jason, and each save needs its own Jason to go on): nobody is kicked or made to
     /// change body. The second one is told once, and pointed to the free one if their save can
     /// switch. Thanks to LimeColobus.
