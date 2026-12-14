@@ -58,6 +58,8 @@ struct InflightEntry {
 pub struct ModelBookStats {
     pub active_requests: usize,
     pub total_requested: u64,
+    /// Requests the game refused (would have been its fatal error 0x21 before 0.20.0).
+    pub total_refused: u64,
     pub total_released: u64,
     pub total_ready: u64,
     pub total_expired: u64,
@@ -185,6 +187,12 @@ impl ModelRequestBook {
         }
 
         let mut token = ops.request_model(mid);
+        if token & 0x3FFF == 0 {
+            // Refused (no request slot or no model info): retry on a later frame (0.20.0;
+            // the game's own request stopped the game here).
+            self.stats.total_refused += 1;
+            return ModelPoll::QueueFull;
+        }
         self.stats.total_requested += 1;
 
         // If the engine already satisfied it synchronously, release immediately!

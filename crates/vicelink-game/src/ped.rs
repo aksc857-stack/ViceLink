@@ -1179,7 +1179,8 @@ struct GameModelOps<'a> {
     base: u64,
     fn_get_id: u64,
     fn_is_loaded: u64,
-    fn_request: u64,
+    /// The game's own request minus its fatal error ([`crate::streaming`], 0.20.0).
+    stream: crate::streaming::StreamRvas,
     fn_release: u64,
 }
 
@@ -1198,11 +1199,7 @@ impl<'a> GameModelOps<'a> {
                 "is_model_loaded_by_id",
                 rvas::RVA_IS_MODEL_LOADED_BY_ID,
             ),
-            fn_request: resolve_rva(
-                ctx.rvas,
-                "request_model_by_id",
-                rvas::RVA_REQUEST_MODEL_BY_ID,
-            ),
+            stream: crate::streaming::StreamRvas::resolve(ctx.rvas),
             fn_release: resolve_rva(
                 ctx.rvas,
                 "release_model_request",
@@ -1242,15 +1239,8 @@ impl ModelStreamingOps for GameModelOps<'_> {
     }
 
     fn request_model(&mut self, fw_model_id: u32) -> u32 {
-        if self.base == 0 || self.fn_request == 0 {
-            return 0;
-        }
-        let mut token = 0u32;
-        // SAFETY: verified `request_model_by_id(*mut u32, u32) -> *mut u32` on main thread.
-        let req: extern "system" fn(*mut u32, u32) -> *mut u32 =
-            unsafe { core::mem::transmute((self.base + self.fn_request) as usize) };
-        let _ = req(&mut token, fw_model_id);
-        token
+        // 0 = refused: `request_model_by_id` would have stopped the game here (error 0x21).
+        crate::streaming::request_model_at(self.base, self.stream, fw_model_id).unwrap_or(0)
     }
 
     fn release_request(&mut self, token: &mut u32) {
@@ -4481,6 +4471,7 @@ mod tests {
         next_token: u32,
         live_tokens: HashSet<u32>,
         release_calls: u64,
+        refuse: bool,
     }
 
     impl MockStreaming {
@@ -4491,6 +4482,7 @@ mod tests {
                 next_token: 1,
                 live_tokens: HashSet::new(),
                 release_calls: 0,
+                refuse: false,
             }
         }
     }
@@ -4508,6 +4500,9 @@ mod tests {
         }
 
         fn request_model(&mut self, _fw_model_id: u32) -> u32 {
+            if self.refuse {
+                return 0;
+            }
             let tok = self.next_token;
             self.next_token += 1;
             self.live_tokens.insert(tok);
@@ -4525,6 +4520,22 @@ mod tests {
                 *token = 0;
             }
         }
+    }
+
+    #[test]
+    fn refused_model_request_is_retried_not_stuck() {
+        let mut ops = MockStreaming::new();
+        ops.hash_to_mid.insert(0x1001, 1);
+        let mut book = ModelRequestBook::new(4, 5_000.0);
+        ops.refuse = true;
+        assert_eq!(book.poll_or_request(0x1001, 0.0, &mut ops), ModelPoll::QueueFull);
+        assert_eq!(book.active_count(), 0);
+        assert_eq!(book.stats().total_refused, 1);
+        ops.refuse = false;
+        assert!(matches!(
+            book.poll_or_request(0x1001, 10.0, &mut ops),
+            ModelPoll::Loading { newly_requested: true, .. }
+        ));
     }
 
     #[test]

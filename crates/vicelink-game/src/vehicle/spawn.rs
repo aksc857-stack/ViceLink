@@ -1548,16 +1548,18 @@ impl VehicleSpawner {
             }
             return;
         }
-        if let CheatStartOutcome::Immediate(veh) =
-            self.start_cheat_fallback(gt, base, rvas, veh_slab, tag, model, pos, rot, purpose)
-        {
-            out.push(SpawnCompletion::Spawned {
+        match self.start_cheat_fallback(gt, base, rvas, veh_slab, tag, model, pos, rot, purpose) {
+            CheatStartOutcome::Immediate(veh) => out.push(SpawnCompletion::Spawned {
                 tag,
                 model,
                 purpose,
                 entity: veh,
                 path: SpawnPath::CheatFallback,
-            });
+            }),
+            CheatStartOutcome::Pending => {}
+            // 0.20.0: a refused model request is now a normal failure (retried later); before,
+            // nothing came back and the copy waited as "spawning" for good.
+            CheatStartOutcome::Failed(reason) => out.push(SpawnCompletion::Failed { tag, model, purpose, reason }),
         }
     }
 
@@ -1613,11 +1615,11 @@ impl VehicleSpawner {
             return CheatStartOutcome::Pending;
         }
 
-        let mut token: u32 = 0;
-        // SAFETY: verified `request_model_by_id(*mut u32 token, u32 model_id)` (`src/hook.rs:12814`).
-        let req_fn: extern "system" fn(*mut u32, u32) -> *mut u32 =
-            unsafe { core::mem::transmute((base + fn_req) as usize) };
-        req_fn(&mut token, model_id);
+        // 0.20.0: the game's `request_model_by_id` stops the game (error 0x21) when it refuses;
+        // this one returns None and the copy is tried again later.
+        let Some(mut token) = crate::streaming::request_model(base, rvas, model_id) else {
+            return CheatStartOutcome::Failed("the game refused the model request (no slot or no model info)");
+        };
 
         if check_model_loaded(gt, base, rvas, &token) {
             let entity = invoke_spawn_cheat_and_poll(
