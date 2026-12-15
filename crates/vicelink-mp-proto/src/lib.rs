@@ -250,11 +250,11 @@ pub fn seq_older(a: u16, b: u16) -> bool {
 pub fn version_mismatch_message(ours: u8, theirs: u8) -> String {
     if theirs > ours {
         format!(
-            "Protocol version mismatch: remote speaks GotTwoApples MP v{theirs}, but this build speaks v{ours}. Update your build to connect."
+            "A newer version of Vice Link is out. Update yours to join this server (protocol v{theirs}, you have v{ours})."
         )
     } else if theirs < ours {
         format!(
-            "Protocol version mismatch: remote speaks older protocol v{theirs}, but this build requires GotTwoApples MP v{ours}. Update the remote side."
+            "This player or server still runs an older Vice Link (protocol v{theirs}, this one needs v{ours}). They need to update."
         )
     } else {
         format!("Protocol versions match (v{ours}).")

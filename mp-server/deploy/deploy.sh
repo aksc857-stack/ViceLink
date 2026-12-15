@@ -8,7 +8,7 @@ if [ -f "$0" ] && grep -qU $'\r' "$0" 2>/dev/null; then sed -i 's/\r$//' "$0" &&
 #   ssh deploy@<vps> sudo /opt/vicelink/src/mp-server/deploy/deploy.sh v0.15.0 "New weapons"
 #
 #  1. Fetches the tag and builds the new image while the old server keeps running.
-#  2. Tells every player "Server update in 60 s: <reason>" (update-notice through console.cmd),
+#  2. Tells every player "Server update in 60 s: <reason>" (default: "Vice Link <ver> is out! Update yours…") (update-notice through console.cmd),
 #     waits for the clean exit (saved, players told, left the server list).
 #  3. Backs up the data folder, swaps the image, starts it.
 #  4. Health check: within 30 s the log must show the server listening, and it must stay up.
@@ -24,7 +24,7 @@ fi
 
 TAG="${1:-}"
 [ -n "$TAG" ] || { echo "usage: $0 <git-tag> [\"reason\"]" >&2; exit 2; }
-REASON="${2:-New version $TAG}"
+REASON="${2:-Vice Link ${TAG#v} is out! Update yours to keep playing here}"
 REASON="${REASON//[$'\r\n\t']/ }"
 NOTICE_SECONDS="${NOTICE_SECONDS:-60}"
 BASE="${VICELINK_BASE:-/opt/vicelink}"

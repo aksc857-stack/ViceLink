@@ -573,7 +573,8 @@ impl Server {
             return Vec::new();
         }
         self.refused_at.insert(src, now);
-        let msg = truncate_utf8(&version_mismatch_message(expected, found), MAX_REASON_BYTES);
+        // Worded for the client who reads it: "ours" is theirs here.
+        let msg = truncate_utf8(&version_mismatch_message(found, expected), MAX_REASON_BYTES);
         self.cfg
             .logger
             .warn(format!("[{}] Rejected {src} due to protocol version mismatch (found v{found}, expected v{expected}).", vicelink_diag::codes::NET_VERSION)); // diag: code
@@ -667,10 +668,7 @@ impl Server {
         now: Instant,
     ) -> Vec<Datagram> {
         if !self.mp_version_compatible(&hello.mp_version) {
-            let msg = format!(
-                "MP version mismatch: client is {}, server requires {}.",
-                hello.mp_version, MP_VERSION
-            );
+            let msg = update_message(&hello.mp_version, MP_VERSION);
             self.cfg.logger.warn(format!("[{}] Refused {src}: {msg}", vicelink_diag::codes::NET_VERSION)); // diag: code
             return self.refuse_simple(src, RefuseReason::VersionMismatch, msg, now);
         }
@@ -4617,5 +4615,25 @@ mod tests {
         let answered = (0..20).filter(|i| !srv.on_datagram(far, &ask(true, *i), t1).is_empty()).count();
         assert_eq!(answered, 6, "8 in the burst, 2 used above");
         assert!(!srv.on_datagram(SocketAddr::from(([198, 51, 100, 8], 1)), &ask(true, 1), t1).is_empty(), "other IPs still answered");
+    }
+}
+
+/// The refusal a player sees when their Vice Link differs from the server's.
+fn update_message(client: &str, server: &str) -> String {
+    let parse = |v: &str| v.trim_start_matches(['v', 'V']).split('.').map(|p| p.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    if parse(client) < parse(server) {
+        format!("Vice Link {server} is out! This server runs it. Update yours (you have {client}) to join.")
+    } else {
+        format!("This server still runs Vice Link {server} (you have {client}). Ask the host to update.")
+    }
+}
+
+#[cfg(test)]
+mod update_message_tests {
+    #[test]
+    fn older_client_is_told_to_update_newer_client_is_told_the_host_must() {
+        assert!(super::update_message("0.20.0", "0.21.0").starts_with("Vice Link 0.21.0 is out!"));
+        assert!(super::update_message("0.9.0", "0.10.0").contains("Update yours"));
+        assert!(super::update_message("0.22.0", "0.21.0").contains("Ask the host to update"));
     }
 }
