@@ -782,7 +782,10 @@ fn run_ui_input_loop(
             if hit && duel_cmd.is_none() && crate::duel::pending_answer(now_duel) {
                 match crate::duel::answer(accept, crate::profile::has_character(), now_duel) {
                     Ok(cmd) => {
-                        logger.info(format!("[duel] answered the invite: {cmd}"));
+                        // The same keys answer a teleport request when no duel invite is up (0.20.0
+                        // log: a teleport `/accept` was logged as a duel answer).
+                        let what = if cmd.starts_with("/duel") { "[duel] answered the 1v1 invite" } else { "[teleport] answered the teleport request" };
+                        logger.info(format!("{what}: {cmd}"));
                         duel_cmd = Some(cmd);
                     }
                     Err(why) => crate::toasts::push(crate::toasts::ToastKind::Warn, why, now_duel),
@@ -809,7 +812,7 @@ fn run_ui_input_loop(
                 if was != duel_blocked[i] {
                     logger.info(format!(
                         "[keys] {} key {:#04x} {}",
-                        ["player (G)", "accept 1v1 (Y)", "decline 1v1 (X)"][i],
+                        ["player (G)", "accept 1v1 or teleport (Y)", "decline 1v1 or teleport (X)"][i],
                         keys[i],
                         if duel_blocked[i] { "kept from the game" } else { "back to the game" }
                     ));

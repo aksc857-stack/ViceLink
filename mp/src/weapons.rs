@@ -127,9 +127,29 @@ pub fn fires_bullets(hash: u32) -> bool {
     class_of(hash).is_some_and(WeaponClass::fires_bullets)
 }
 
+/// The melee weapon in `carried` that keeps melee weapon `w` out (`None` for other classes).
+/// The game carries one melee weapon: a second one is put in the hand, swapped with the first
+/// every ~0.6 s and then dropped (0.20.0 logs: two Claw Hammers for 60 s, then one on the ground).
+pub fn melee_in_the_way(w: u32, carried: &[u32]) -> Option<u32> {
+    let melee = |x: u32| class_of(x) == Some(WeaponClass::Melee);
+    if !melee(w) {
+        return None;
+    }
+    carried.iter().copied().find(|&c| c != w && melee(c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_melee_weapon_at_a_time() {
+        // Claw Hammer 0x573fe73a, Claw Hammer 0xf59f9d17, Baton, Girardi ES9.
+        assert_eq!(melee_in_the_way(0x573f_e73a, &[0x362c_337e, 0xf59f_9d17]), Some(0xf59f_9d17));
+        assert_eq!(melee_in_the_way(0x573f_e73a, &[0x362c_337e, 0x573f_e73a]), None, "the same one again");
+        assert_eq!(melee_in_the_way(0x3043_58ed, &[0x362c_337e]), None);
+        assert_eq!(melee_in_the_way(0x362c_337e, &[0x3043_58ed]), None, "a gun is never kept out");
+    }
 
     #[test]
     fn table_is_sorted_for_binary_search() {

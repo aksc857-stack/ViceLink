@@ -1474,8 +1474,9 @@ impl SyncModule for PlayerSyncModule {
                 if tick_free_weapons(log, gt, &ped_ctx, &local, polled.as_deref().unwrap_or(&before), ctx) {
                     self.loadout.due = Some(ctx.now + HELD_CHANGE_POLL);
                 }
-                if let Some(weapons) = polled {
-                    log_line(log, format!("[weapons] carrying {} weapons: {}", weapons.len(), weapons.iter().map(|&w| crate::weapons::display_name(w)).collect::<Vec<_>>().join(", ")));
+                if let Some(all) = polled {
+                    log_line(log, format!("[weapons] carrying {} weapons: {}", all.len(), all.iter().map(|&w| crate::weapons::display_name(w)).collect::<Vec<_>>().join(", ")));
+                    let weapons = all[..all.len().min(vicelink_mp_proto::MAX_LOADOUT_WEAPONS)].to_vec();
                     if hold {
                         // Dead or changing bodies: the server keeps the weapons we had (sent once back).
                         self.loadout.sent_at = None;
@@ -4391,7 +4392,16 @@ fn tick_local_economy(
     let now = ctx.now;
     let Some(h) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, local.entity) else { return false };
     let send = |cmd: String| send_economy(log, ctx, cmd);
-    if let Some((w, keys)) = crate::economy::next_grant(now) {
+    let grant = crate::economy::next_grant(now);
+    // A saved list from before 0.21.0 may hold several melee weapons: a second would be put in
+    // the hand, swapped and dropped (read live: grants come one per tick, faster than the poll).
+    let in_the_way = grant
+        .as_ref()
+        .filter(|(w, _)| crate::weapons::class_of(*w) == Some(crate::weapons::WeaponClass::Melee))
+        .and_then(|(w, _)| crate::weapons::melee_in_the_way(*w, &carried_weapons(gt, ped_ctx, h)));
+    if let (Some((w, _)), Some(m)) = (&grant, in_the_way) {
+        log_line(log, format!("[economy] server gave {}: not given, we carry {} and the game keeps one melee weapon", crate::weapons::display_name(*w), crate::weapons::display_name(m)));
+    } else if let Some((w, keys)) = grant {
         let r = vicelink_game::ped::give_ped_weapon(gt, ped_ctx, local.entity, local.entity_id, w, false);
         let ammo = give_ammo(gt, ped_ctx, local.entity, w);
         // Attachments are not put on: the only way to reach the weapon object drops it (0.16.0).
@@ -4440,6 +4450,9 @@ const LOADOUT_POLL: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 struct LocalLoadout {
+    /// Every weapon carried at the last read, guns first; the server gets the first 16. The
+    /// economy compares whole lists: 0.20.0 log, 36 carried, weapons crossing the 16th place
+    /// "left" and one was sent as a drop.
     sent: Vec<u32>,
     polled_at: Option<Instant>,
     sent_at: Option<Instant>,
@@ -4452,7 +4465,7 @@ struct LocalLoadout {
 }
 
 impl LocalLoadout {
-    /// The carried weapons when they changed since the last send (or a newcomer needs them).
+    /// Every carried weapon when the list changed since the last send (or a newcomer needs them).
     fn poll(&mut self, gt: &GameThread, ped_ctx: &PedContext<'_>, ped: u64, now: Instant) -> Option<Vec<u32>> {
         if self.polled_at.is_some_and(|t| now.saturating_duration_since(t) < LOADOUT_POLL) && !self.due.is_some_and(|d| now >= d) {
             return None;
@@ -4468,7 +4481,6 @@ impl LocalLoadout {
         self.over = now_carried.len();
         // Past the limit the guns are kept first, then throwables and melee.
         now_carried.sort_by_key(|&w| crate::weapons::class_of(w).map_or(u8::MAX, |c| c as u8));
-        now_carried.truncate(vicelink_mp_proto::MAX_LOADOUT_WEAPONS);
         if now_carried == self.sent && self.sent_at.is_some() {
             return None;
         }
@@ -4513,12 +4525,14 @@ impl RemoteLoadout {
             log_line(log, format!("[weapons] copy of '{name}' (#{player_id}) no longer carries {}: {}", crate::weapons::display_name(w), if ok { "taken off" } else { "it had none" }));
             return;
         }
-        let Some(&w) = self.weapons.iter().find(|w| !self.given.contains(w)) else {
+        // One melee weapon on the copy: a second one is swapped in its hand and dropped by the game.
+        let next = |given: &[u32]| self.weapons.iter().copied().find(|w| !given.contains(w) && crate::weapons::melee_in_the_way(*w, given).is_none());
+        let Some(w) = next(&self.given) else {
             return;
         };
         self.given.push(w);
         let r = vicelink_game::ped::give_ped_weapon(gt, ped_ctx, ped, ent_id, w, true);
-        if r == vicelink_game::ped::ArmResult::Failed || self.given.len() == self.weapons.len() {
+        if r == vicelink_game::ped::ArmResult::Failed || next(&self.given).is_none() {
             log_line(log, format!("[weapons] copy of '{name}' (#{player_id}) carries {}/{} weapons{}", self.given.len(), self.weapons.len(), if r == vicelink_game::ped::ArmResult::Failed { format!(" (could not give {})", crate::weapons::display_name(w)) } else { String::new() }));
         }
     }

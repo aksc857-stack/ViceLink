@@ -101,6 +101,8 @@ struct State {
     mine: Vec<OwnDrop>,
     /// Our carried weapons when we died or started changing bodies, given back after.
     before_death: Option<Vec<u32>>,
+    /// After the give-back, weapon objects near us are still the old body's until then.
+    settle_until: Option<Instant>,
     alive_since: Option<Instant>,
     /// Where we stand (for the `[E]` hint).
     me_pos: [f32; 3],
@@ -426,10 +428,24 @@ pub fn object_known(object: u64) -> bool {
     with(|s| s.used_objects.contains(&object) || s.ground.iter().any(|g| g.0 == object))
 }
 
+/// From death or a body change until [`GROUND_FOR`] after the give-back. 0.20.0 log: the body we
+/// leave lets go of its weapons as pickups next to us and the new body starts with another set,
+/// so weapons "left" and objects "appeared" at once and 25 sports items went out as `/drop`.
+fn settling(s: &State, now: Instant) -> bool {
+    s.before_death.is_some() || s.settle_until.is_some_and(|t| now < t)
+}
+
 /// A new weapon object lies on the ground next to us (checked: a valid weapon pickup, attached
 /// to nobody). Returns `/drop` commands when it matches a weapon that left us.
 pub fn on_ground_weapon(object: u64, pos: [f32; 3], now: Instant) -> Vec<String> {
     with(|s| {
+        if settling(s, now) {
+            if !s.used_objects.contains(&object) {
+                s.used_objects.push(object);
+                s.notes.push(format!("weapon object {object:#x} next to us during a body change or respawn: the old body's, not a drop"));
+            }
+            return Vec::new();
+        }
         if !s.used_objects.contains(&object) && !s.ground.iter().any(|g| g.0 == object) {
             s.ground.push((object, pos, now));
         }
@@ -481,7 +497,7 @@ pub fn on_local_loadout(before: &[u32], after: &[u32], pos: [f32; 3], alive: boo
                 cmds.push(format!("/pickup {id}"));
             }
         }
-        if alive {
+        if alive && !settling(s, now) {
             for &w in before.iter().filter(|w| !after.contains(w)) {
                 // Thrown weapons run out when used; that is not a drop.
                 if expected(s, w) || crate::weapons::class_of(w) == Some(crate::weapons::WeaponClass::Thrown) {
@@ -579,6 +595,8 @@ pub fn tick_life(ok: bool, in_duel: bool, carried: &[u32], now: Instant) -> bool
             s.grants.push_back((w, keys));
         }
         s.before_death = None;
+        s.settle_until = Some(now + GROUND_FOR);
+        s.ground.clear();
         true
     })
 }
@@ -725,6 +743,31 @@ mod tests {
         assert_eq!(on_ground_weapon(5, [0.0; 3], t), vec![format!("/drop {BAT:x} 0.00,0.00,0.00")]);
         assert!(take_notes().iter().any(|n| n.contains("2 left at once") && n.contains("in hand")));
         assert!(wants_ground(), "the knife still waits");
+    }
+
+    #[test]
+    fn a_body_change_drops_nothing() {
+        let t = Instant::now();
+        start(t);
+        // Changing bodies: the old body lets go of its weapons next to us, the new one lacks some.
+        assert!(tick_life(false, false, &[5, PISTOL, BAT], t));
+        on_held_change(BAT, t);
+        assert!(on_local_loadout(&[5, PISTOL, BAT], &[5], [0.0; 3], true, t, LIVE).0.is_empty());
+        assert!(!wants_ground(), "nothing waits for an object");
+        assert!(on_ground_weapon(60, [0.0; 3], t).is_empty(), "the old body's object");
+        assert!(object_known(60), "turned down for good");
+        // Alive in the new body: the missing ones come back as grants, not drops.
+        assert!(tick_life(true, false, &[5], t));
+        let back = t + RESTORE_AFTER;
+        assert!(tick_life(true, false, &[5], back));
+        assert_eq!(with(|s| s.grants.len()), 2);
+        // Right after the give-back, a grant's slot swap and a late object are still no drop.
+        assert!(on_local_loadout(&[5, PISTOL], &[5], [0.0; 3], true, back, LIVE).0.is_empty());
+        assert!(on_ground_weapon(61, [0.0; 3], back + Duration::from_secs(1)).is_empty());
+        // Once settled, a real drop is one again.
+        let later = back + GROUND_FOR;
+        assert!(on_local_loadout(&[5, PISTOL], &[5], [0.0; 3], true, later, LIVE).0.is_empty());
+        assert_eq!(on_ground_weapon(62, [0.0; 3], later), vec![format!("/drop {PISTOL:x} 0.00,0.00,0.00")]);
     }
 
     #[test]

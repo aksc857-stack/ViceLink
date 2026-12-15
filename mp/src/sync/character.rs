@@ -251,6 +251,10 @@ pub struct CharacterModule {
     failed_wish: Option<u32>,
     /// Bodies control left, hidden and frozen until their delete time ([`BODY_DELETE_DELAY`]).
     retired: Vec<(CopyHandle, Instant)>,
+    /// The weapons of the body we just left (a look change or a respawn), for the next body.
+    /// The story ped keeps the set it had when the first body was made: 0.20.0 logs, the next
+    /// body got its old Girardi ES9 and Baton (or a second Claw Hammer) instead of what we carried.
+    left_weapons: Option<Vec<u32>>,
     /// Failed tries to return to the story ped for a respawn, and when the next may run.
     respawn_tries: vicelink_game::attempts::Attempts,
     respawn_next: Option<Instant>,
@@ -299,6 +303,7 @@ impl CharacterModule {
             failed_rounds: 0,
             failed_wish: None,
             retired: Vec::new(),
+            left_weapons: None,
             respawn_tries: vicelink_game::attempts::Attempts::new(),
             respawn_next: None,
             respawn_gave_up: false,
@@ -824,6 +829,7 @@ impl CharacterModule {
                     if self.story.is_some() && !self.in_session {
                         self.story = None;
                     }
+                    self.left_weapons = None;
                     set_status(|s| s.state = if self.in_session { "No character chosen".into() } else { "Not in a session".into() });
                     return;
                 }
@@ -892,7 +898,13 @@ impl CharacterModule {
                             self.round_failed(ctx, wish, "the new body had no script handle");
                             return;
                         };
-                        let carry = Self::capture(ctx, gt, story_h);
+                        let mut carry = Self::capture(ctx, gt, story_h);
+                        if let Some(w) = self.left_weapons.take().filter(|w| !w.is_empty()) {
+                            self.log(ctx, format!("[character] the new body gets the {} weapons of the body we left, not the story ped's {}", w.len(), carry.weapons.len()));
+                            carry.weapons = w;
+                        }
+                        // One melee weapon: a second one is swapped in the hand and dropped by the game.
+                        carry.weapons = crate::free_tools::one_melee(carry.weapons);
                         let _ = Self::n(ctx, gt, "native.set_entity_visible", rva::SET_ENTITY_VISIBLE, &[Arg::Handle(h), Arg::Bool(true), Arg::Bool(false)]);
                         let asked = Self::take_control(ctx, gt, h);
                         self.log(
@@ -1026,7 +1038,9 @@ impl CharacterModule {
                         return;
                     }
                     mark_respawn_switch(ctx.now);
+                    let left = Self::carried(ctx, gt, handle);
                     if self.return_to_story(ctx, gt, at, "respawn") {
+                        self.left_weapons = Some(left);
                         self.retire_body(ctx, gt, &mut body, "died");
                         self.settled_since = Some(ctx.now - SETTLE); // straight into a new body
                         set_between_bodies(Some(ctx.now));
@@ -1055,7 +1069,9 @@ impl CharacterModule {
                     }
                     let at = Self::coords(ctx, gt, handle);
                     self.log(ctx, format!("[character] changing to {want_model:#018x} look {want_outfit:#010x}"));
+                    let left = Self::carried(ctx, gt, handle);
                     if self.return_to_story(ctx, gt, at, "change of character") {
+                        self.left_weapons = Some(left);
                         self.retire_body(ctx, gt, &mut body, "replaced");
                         self.settled_since = Some(ctx.now - SETTLE);
                         set_between_bodies(Some(ctx.now));
