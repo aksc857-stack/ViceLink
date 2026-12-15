@@ -44,6 +44,7 @@ mod gate; // server rules and the join gate (0.20.0)
 mod guard;
 mod moderation; // mute, invisible, spectate, /pinfo, /rules (0.20.0 console tabs)
 mod npc;
+mod park; // parked cars (0.21.0, `caps::VEHICLE_PARK`)
 mod numbers;
 mod query_limit; // browser queries per IP (0.20.0)
 mod staff;
@@ -110,7 +111,8 @@ pub struct Client {
     /// When a player state (key = sender id) or vehicle state (key = `1 << 32 | net_id`) was last
     /// relayed to this client, for the distance-tiered rate ([`crate::config::StateRelayTiers`]).
     last_state_relay: HashMap<u64, Instant>,
-    pub last_vehicle_seq: HashMap<u32, u16>,
+    /// Last `VehicleState` header per car: `(seq, timestamp_ms)`.
+    pub last_vehicle_seq: HashMap<u32, (u16, u32)>,
     pub last_state: Option<PlayerState>,
     /// Latest versioned [`PedLooksState`] received from this client, replayed to late joiners.
     pub last_looks: Option<PedLooksState>,
@@ -194,6 +196,8 @@ pub struct Server {
     vehicle_looks: HashMap<u32, (u16, VehicleLooksState)>,
     /// Current driver of each vehicle `net_id` and when its last `VehicleState` arrived.
     vehicle_owners: HashMap<u32, (u16, Instant)>,
+    /// Parked cars (0.21.0), kept for late joiners.
+    parked: park::ParkedCars,
     /// Bans (`bans.txt`; v2 with time, reason and account in 0.20.0).
     pub bans: Bans,
     /// Staff roles (`staff.txt`), staff actions (`audit.txt`), reports (`reports.txt`), 0.20.0.
@@ -334,6 +338,7 @@ impl Server {
             last_world: None,
             vehicle_looks: HashMap::new(),
             vehicle_owners: HashMap::new(),
+            parked: park::ParkedCars::default(),
             info_limit: query_limit::QueryLimit::default(),
         }
     }
@@ -790,6 +795,7 @@ impl Server {
             .cloned()
             .collect();
         existing_veh_looks.sort_by_key(|(owner, l)| (*owner, l.net_id));
+        let existing_parked = self.parked.all();
 
         self.clients.push(Client {
             id,
@@ -917,6 +923,12 @@ impl Server {
                 self.clients[new_idx]
                     .reliable
                     .enqueue(owner_id, EventPayload::VehicleLooks(vlooks));
+                flush_new = true;
+            }
+        }
+        if (negotiated_caps & caps::VEHICLE_PARK) != 0 {
+            for (owner_id, state) in existing_parked {
+                self.clients[new_idx].reliable.enqueue(owner_id, EventPayload::VehicleParked(state));
                 flush_new = true;
             }
         }
@@ -1378,11 +1390,11 @@ impl Server {
             Self::sync_reliable_rtt(c);
             if c.last_vehicle_seq
                 .get(&vstate.net_id)
-                .is_some_and(|&last| !seq_newer(header.seq, last))
+                .is_some_and(|&(last, _)| !seq_newer(header.seq, last))
             {
                 return Vec::new();
             }
-            c.last_vehicle_seq.insert(vstate.net_id, header.seq);
+            c.last_vehicle_seq.insert(vstate.net_id, (header.seq, header.timestamp_ms));
             c.id
         };
 
@@ -1390,6 +1402,8 @@ impl Server {
             return Vec::new();
         }
         self.vehicle_owners.insert(vstate.net_id, (sender_id, now));
+        // A parked car moves again (or another player took it): no longer kept for late joiners.
+        self.parked.on_state(sender_id, vstate.net_id, now);
 
         vstate.owner_id = sender_id;
         let relay_pkt = Packet {
@@ -1556,6 +1570,7 @@ impl Server {
         delivered.retain(|ev| !matches!(ev.payload, EventPayload::ZoneState { .. }));
         // Shared world events (0.18.0): checked, and their side effects kept, before the relay.
         delivered.retain(|ev| self.world_event_accept(sender_id, &ev.payload));
+        delivered.retain(|ev| !matches!(&ev.payload, EventPayload::VehicleParked(s) if !self.park_accept(sender_id, s, now)));
         let (delivered, script_out) = self.scripts_on_events(sender_id, delivered, now);
         let died = delivered.iter().any(|ev| matches!(ev.payload, EventPayload::Death { .. }));
         self.count_deaths(sender_id, &delivered);
@@ -1660,6 +1675,12 @@ impl Server {
                         // Do not send tag 14 to legacy 1.0.1 clients that did not negotiate PED_LOOKS.
                         continue;
                     }
+                    if matches!(ev.payload, EventPayload::VehicleParked(_))
+                        && (self.clients[i].caps & caps::VEHICLE_PARK) == 0
+                    {
+                        // Tag 26 only to 0.21.0+ (older ones get the server's keepalive).
+                        continue;
+                    }
                     if matches!(ev.payload, EventPayload::VehicleLooks(_))
                         && (self.clients[i].caps & caps::VEHICLE_LOOKS) == 0
                     {
@@ -1674,6 +1695,9 @@ impl Server {
                     {
                         // A 0.20.0 victim cannot decode the body part (0.21.0).
                         *bone = 0;
+                    }
+                    if let EventPayload::VehicleParked(s) = &mut payload {
+                        s.owner_id = sender_id;
                     }
                     self.clients[i].reliable.enqueue(sender_id, payload);
                     enqueued_any = true;
@@ -1821,6 +1845,7 @@ impl Server {
         }
         self.vehicle_looks.retain(|_, (owner, _)| *owner != leaving.id);
         self.vehicle_owners.retain(|_, (owner, _)| *owner != leaving.id);
+        self.parked.forget_owner(leaving.id);
         let now_ms = self.server_time_ms_u64(now);
 
         self.cfg.logger.info(format!(
@@ -1961,6 +1986,7 @@ impl Server {
         out.extend({ let _s = D.step("srv.npc"); self.npc_tick(now) });
         out.extend({ let _s = D.step("srv.restart"); self.restart_tick(now) });
         out.extend({ let _s = D.step("srv.scripts"); self.scripts_tick(now) });
+        out.extend({ let _s = D.step("srv.park"); self.park_tick(now) });
         let now_ms = self.server_time_ms_u64(now);
 
         // 1. Check client timeouts.

@@ -60,7 +60,7 @@ pub use conn::{
 pub use events::{
     EventPayload, INITIAL_RTO_MS, MAX_CHAT_BYTES, MAX_EVENTS_PER_PACKET, MAX_PED_LOOKS_BYTES,
     MAX_PED_LOOKS_ITEMS, MAX_REORDER_WINDOW, MAX_RTO_MS, MAX_UNKNOWN_EVENT_BYTES,
-    MAX_HIT_DAMAGE, MAX_LOADOUT_WEAPONS, MAX_WEAPON_MODS, MAX_VEHICLE_LOOKS_BYTES, MAX_VEHICLE_LOOKS_PARTS, MIN_RTO_MS,
+    MAX_HIT_DAMAGE, MAX_LOADOUT_WEAPONS, MAX_PARKED_PER_PLAYER, PARK_ORDER_SLACK_MS, MAX_WEAPON_MODS, MAX_VEHICLE_LOOKS_BYTES, MAX_VEHICLE_LOOKS_PARTS, MIN_RTO_MS,
     PedLooksItem, PedLooksState, ReliableChannel, ReliableEvent, ReliableEventsMsg,
     VehicleLooksPart, VehicleLooksState, WorldState, anim, is_seq_acked,
     vlook_flag, wflag,
@@ -207,6 +207,13 @@ pub mod caps {
     /// sends one only to a server that negotiated this, and a server strips it for a victim
     /// without it (a 0.20.0 decoder rejects the extra bytes).
     pub const HIT_BONE: u32 = 1 << 22;
+    /// Parked cars (0.21.0): a car its owner left is announced once with
+    /// [`crate::EventPayload::VehicleParked`] (tag 26) and stays on every screen with no repeated
+    /// sending; the server keeps it for late joiners and removes it with `VehicleRelease`. A server
+    /// sends tag 26 only to clients with this; for the others it repeats the parked state as a
+    /// `VehicleState` every 2 s (the 0.20.0 keepalive), and a client without it on the server
+    /// keeps the 0.20.0 keepalive itself.
+    pub const VEHICLE_PARK: u32 = 1 << 23;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY
@@ -230,7 +237,8 @@ pub mod caps {
         | NPC_FULL
         | ENCRYPTED
         | SERVER_GATE
-        | HIT_BONE;
+        | HIT_BONE
+        | VEHICLE_PARK;
 }
 
 /// Returns `true` if wrapping 16-bit sequence `a` is strictly newer than `b`.

@@ -2039,6 +2039,33 @@ fn player_hit_bone_is_optional_and_old_layout_is_unchanged() {
 }
 
 #[test]
+fn vehicle_parked_roundtrips_in_a_batch_and_rejects_controls_radio_and_zero_id() {
+    let parked = VehicleState { net_id: 0x0002_0001, owner_id: 2, model: 0x99, pos: [10.0, -20.0, 30.5], doors_open: 0x04, health: 812, ..VehicleState::default() };
+    let shut = VehicleState { doors_open: 0, ..parked };
+    for s in [parked, shut] {
+        let ev = EventPayload::VehicleParked(s);
+        assert_eq!(ev.wire_size(), 1 + VehicleState::BASE_SIZE + usize::from(s.doors_open != 0));
+        // Not last in its batch: the doors byte is self-delimited by the state's own flag.
+        let batch = vec![
+            ReliableEvent { event_seq: 1, sender_id: 2, payload: ev },
+            ReliableEvent { event_seq: 2, sender_id: 2, payload: EventPayload::VehicleRelease { net_id: 7 } },
+        ];
+        let raw = roundtrip(Payload::ReliableEvents(ReliableEventsMsg { events: batch.clone() }));
+        let Payload::ReliableEvents(msg) = Packet::decode(&raw).unwrap().payload else { panic!("expected ReliableEvents") };
+        assert_eq!(msg.events, batch);
+    }
+    let driving = VehicleState { controls: VehicleControls::Driver(DriverInputs::default()), ..parked };
+    let radio = VehicleState { radio: Some(VehicleRadio::default()), ..parked };
+    let unregistered = VehicleState { net_id: 0, ..parked };
+    for bad in [driving, radio, unregistered] {
+        let ev = ReliableEvent { event_seq: 1, sender_id: 2, payload: EventPayload::VehicleParked(bad) };
+        let pkt = Packet::new(1, 0, 0, 0, Payload::ReliableEvents(ReliableEventsMsg { events: vec![ev] }));
+        assert!(pkt.encode().is_err(), "{bad:?}");
+    }
+    assert_ne!(caps::ALL_V3 & caps::VEHICLE_PARK, 0);
+}
+
+#[test]
 fn health_event_roundtrips_and_rejects_bad_values() {
     let ev = ReliableEvent { event_seq: 1, sender_id: 2, payload: EventPayload::Health { hp: 150, max: 200, armor: 40 } };
     assert_eq!(ev.payload.wire_size(), 7, "tag + hp + max + armor");

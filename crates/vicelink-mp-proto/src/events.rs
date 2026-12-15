@@ -405,8 +405,9 @@ mod ev_tag {
     pub const ENTITY_HIT: u8 = 23;
     pub const NPC_HIT_PLAYER: u8 = 24;
     pub const VEHICLE_RELEASE: u8 = 25;
+    pub const VEHICLE_PARKED: u8 = 26;
     /// Highest known tag; anything above decodes as [`super::EventPayload::Unknown`].
-    pub const LAST_KNOWN: u8 = VEHICLE_RELEASE;
+    pub const LAST_KNOWN: u8 = VEHICLE_PARKED;
 }
 
 /// Largest health damage one [`EventPayload::PlayerHit`] may carry.
@@ -414,6 +415,12 @@ pub const MAX_HIT_DAMAGE: u16 = 1_000;
 /// Wire-only bit in a [`EventPayload::PlayerHit`] `damage` (0.21.0): a 4-byte `bone` follows.
 /// Sent only to peers that negotiated [`crate::caps::HIT_BONE`]; older decoders reject it.
 const HIT_HAS_BONE: u16 = 0x8000;
+/// Most parked cars one player keeps announced (0.21.0, [`EventPayload::VehicleParked`]): the
+/// owner drops its oldest past this, and the server too (oldest per owner first).
+pub const MAX_PARKED_PER_PLAYER: usize = 4;
+/// A `VehicleState` that arrives within this long after a car's `VehicleParked` may have been
+/// sent before it (states are unreliable, the park is reliable): it does not wake the car.
+pub const PARK_ORDER_SLACK_MS: u64 = 1_000;
 
 /// One-off gameplay event payload delivered over the reliable ordered channel.
 #[derive(Clone, Debug, PartialEq)]
@@ -476,6 +483,11 @@ pub enum EventPayload {
     NpcHitPlayer { victim_id: u16, damage: u16, weapon_hash: u32 },
     /// Owner -> server -> others (0.18.0): shared vehicle `net_id` is gone; remove its copy now.
     VehicleRelease { net_id: u32 },
+    /// Owner -> server -> others (0.21.0, [`crate::caps::VEHICLE_PARK`]): the car the sender left
+    /// has settled here (no controls, no radio). Copies keep it with no further sending; the
+    /// server keeps the last one for late joiners. Ends with a newer `VehicleState` (the car moves
+    /// again), `VehicleRelease`, or the owner leaving.
+    VehicleParked(crate::VehicleState),
     /// Unrecognized future event tag preserved opaquely so older clients ignore it without
     /// breaking the reliable channel and servers can relay it unchanged.
     Unknown { tag: u8, data: Vec<u8> },
@@ -505,6 +517,7 @@ impl EventPayload {
             Self::EntityHit { .. } => 11,
             Self::NpcHitPlayer { .. } => 8,
             Self::VehicleRelease { .. } => 4,
+            Self::VehicleParked(s) => crate::VehicleState::BASE_SIZE + usize::from(s.doors_open != 0),
             Self::Unknown { data, .. } => data.len(),
         }
     }
@@ -641,6 +654,13 @@ impl EventPayload {
                 }
                 w.u8(ev_tag::VEHICLE_RELEASE).u32(*net_id);
             }
+            Self::VehicleParked(s) => {
+                if s.net_id == 0 || !matches!(s.controls, crate::VehicleControls::None) || s.radio.is_some() {
+                    return Err(EncodeError::InvalidValue("invalid vehicle parked event"));
+                }
+                w.u8(ev_tag::VEHICLE_PARKED);
+                s.write(w)?;
+            }
             Self::Loadout { weapons } => {
                 if weapons.len() > MAX_LOADOUT_WEAPONS || weapons.contains(&0) {
                     return Err(EncodeError::InvalidValue("invalid loadout event"));
@@ -774,6 +794,13 @@ impl EventPayload {
                     return Err(DecodeError::Malformed("vehicle release net_id cannot be 0"));
                 }
                 Self::VehicleRelease { net_id }
+            }
+            ev_tag::VEHICLE_PARKED => {
+                let s = crate::VehicleState::read(r)?;
+                if s.net_id == 0 || !matches!(s.controls, crate::VehicleControls::None) || s.radio.is_some() {
+                    return Err(DecodeError::Malformed("invalid vehicle parked event"));
+                }
+                Self::VehicleParked(s)
             }
             ev_tag::LOADOUT => {
                 let n = usize::from(r.u8()?);
