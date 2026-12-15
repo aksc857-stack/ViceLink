@@ -604,6 +604,9 @@ impl SessionDriver {
                             let who = name(from);
                             crate::chat::push_line("Server", &format!("{who} wants to teleport to you: /accept or /deny"), now);
                             crate::duel::teleport_asked(&who, now);
+                            if let Some(l) = self.logger.as_ref() {
+                                l.info(format!("[teleport] {who} asks to teleport to us (the 1v1 answer keys accept or deny)"));
+                            }
                             let _ = crate::sound::invite();
                         }
                         ev @ (Sev::DuelInvite { .. } | Sev::DuelStart { .. } | Sev::DuelScore { .. } | Sev::DuelEnd { .. } | Sev::DuelDraw { .. }) => {
