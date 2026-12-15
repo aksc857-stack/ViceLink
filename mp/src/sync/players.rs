@@ -489,6 +489,10 @@ pub struct PlayerSyncModule {
     negotiated_caps: u32,
     session_epoch: Instant,
     last_tick_now: Option<Instant>,
+    /// Time between our previous two frames (a long one explains gaps in what we received).
+    last_frame_gap: Duration,
+    /// Our hitches and send gaps for the `[smooth] us` line.
+    local_smooth: smooth::LocalSmooth,
     frame: u64,
 
     // Local player reading & send cadence
@@ -566,6 +570,8 @@ impl PlayerSyncModule {
             negotiated_caps: 0,
             session_epoch: Instant::now(),
             last_tick_now: None,
+            last_frame_gap: Duration::ZERO,
+            local_smooth: smooth::LocalSmooth::default(),
             frame: 0,
             local_reader: LocalPlayerReader::new(),
             local_entity: 0,
@@ -826,6 +832,11 @@ impl PlayerSyncModule {
     }
 
     fn flush_diag_if_due(&mut self, now: Instant, ctx_logger: Option<&LogHandle>) {
+        if let Some(line) = self.local_smooth.line_due(now)
+            && let Some(log) = ctx_logger.or(self.logger.as_ref())
+        {
+            log.info(line);
+        }
         for (id, r) in &mut self.remotes {
             if let Some(line) = r.smooth.line_due(now, || format!("'{}' (#{id})", r.name), r.track.stats())
                 && let Some(log) = ctx_logger.or(self.logger.as_ref())
@@ -965,6 +976,8 @@ impl SyncModule for PlayerSyncModule {
         self.remote_loadouts.clear();
         self.session_epoch = now;
         self.last_tick_now = Some(now);
+        self.last_frame_gap = Duration::ZERO;
+        self.local_smooth = smooth::LocalSmooth::default();
         self.frame = 0;
         self.local_reader.invalidate();
         self.send_cadence.reset(info.player_tick_hz);
@@ -1297,13 +1310,26 @@ impl SyncModule for PlayerSyncModule {
             r
         });
 
+        // What explains a long gap before this state (checked before it changes the paused flag).
+        let our_stand = self.last_tick_now.map_or(Duration::ZERO, |t| rx_at.saturating_duration_since(t)).max(self.last_frame_gap);
+        let gap_cause = if our_stand > smooth::STUTTER_GAP {
+            smooth::GapCause::OurGameStood
+        } else if crate::coop::player_paused(player_id) || msg.state.flags & pflag::PAUSED != 0 {
+            smooth::GapCause::TheyPaused
+        } else if self.local_pos != [0.0; 3]
+            && vicelink_mp_proto::vec3_len(std::array::from_fn(|i| self.local_pos[i] - msg.state.pos[i])) > smooth::FULL_RATE_M
+        {
+            smooth::GapCause::FarAway
+        } else {
+            smooth::GapCause::Unexplained
+        };
         match remote
             .track
             .push(*seq, *timestamp_ms, msg.state, local_now_ms, rx_at)
         {
             PushOutcome::Added | PushOutcome::Jumped => {
                 self.diag.states_in = self.diag.states_in.saturating_add(1);
-                remote.smooth.on_state(rx_at, remote.track.sender_mode());
+                remote.smooth.on_state(rx_at, remote.track.sender_mode(), gap_cause);
                 let paused = msg.state.flags & pflag::PAUSED != 0;
                 if paused != crate::coop::player_paused(player_id)
                     && let Some(log) = self.logger.as_ref()
@@ -1354,6 +1380,8 @@ impl SyncModule for PlayerSyncModule {
             return;
         }
         self.frame = self.frame.saturating_add(1);
+        self.last_frame_gap = self.last_tick_now.map_or(Duration::ZERO, |t| ctx.now.saturating_duration_since(t));
+        self.local_smooth.on_frame(ctx.now, self.last_frame_gap);
         self.last_tick_now = Some(ctx.now);
         let local_now_ms = self.local_ms_of(ctx.now);
         let mut pose_sync_us_total: u64 = 0;
@@ -1531,6 +1559,7 @@ impl SyncModule for PlayerSyncModule {
                 if !stepping && self.send_cadence.should_send(ctx.now, &out_state) {
                     let _ = ctx.outbound.send_player_state(out_state);
                     self.send_cadence.mark_sent(ctx.now, out_state);
+                    self.local_smooth.on_send(ctx.now);
                     self.diag.states_out = self.diag.states_out.saturating_add(1);
                 }
 

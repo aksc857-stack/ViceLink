@@ -712,6 +712,46 @@ enum Phase {
     },
 }
 
+/// How often the `[net]` ping line is written.
+const PING_LOG_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Our pings over one window (0.21.0): a ping still unanswered when the next goes out is lost.
+/// This thread runs while our game stands, so unlike `[smooth]` it measures the network alone.
+#[derive(Default)]
+struct PingWindow {
+    sent: u32,
+    lost: u32,
+    answered: u32,
+    rtt_sum: u64,
+    rtt_min: u32,
+    rtt_max: u32,
+}
+
+impl PingWindow {
+    fn on_sent(&mut self, previous_unanswered: bool) {
+        self.sent += 1;
+        self.lost += u32::from(previous_unanswered);
+    }
+
+    fn on_answer(&mut self, rtt_ms: u32) {
+        self.rtt_min = if self.answered == 0 { rtt_ms } else { self.rtt_min.min(rtt_ms) };
+        self.rtt_max = self.rtt_max.max(rtt_ms);
+        self.rtt_sum += u64::from(rtt_ms);
+        self.answered += 1;
+    }
+
+    /// The line, then a fresh window.
+    fn take_line(&mut self) -> String {
+        let avg = self.rtt_sum / u64::from(self.answered.max(1));
+        let line = format!(
+            "[net] 30 s: pings {} sent, {} lost (no answer within 1 s), round trip min {} avg {avg} max {} ms",
+            self.sent, self.lost, self.rtt_min, self.rtt_max
+        );
+        *self = Self::default();
+        line
+    }
+}
+
 fn bye_reason_text(reason: ByeReason) -> String {
     match reason {
         ByeReason::Leaving => "Disconnected by server.".to_owned(),
@@ -756,6 +796,8 @@ fn run_net_thread(
     let mut reliable = ReliableChannel::new();
     let mut roster_asm = RosterAssembler::new();
     let mut next_ping_nonce = 1u32;
+    let mut pings = PingWindow::default();
+    let mut ping_log_at = Instant::now() + PING_LOG_INTERVAL;
 
     let now = Instant::now();
     let mut phase = match ClientHandshake::new() {
@@ -1234,6 +1276,7 @@ fn run_net_thread(
                         {
                             *pending_ping = None;
                             let sample = pong.compute_sample(rx_ms as u32);
+                            pings.on_answer(sample.rtt_ms);
                             // 0.19.1: while the game thread stands (pause menu, loading) one ping a
                             // second filled the event queue in ~4 min, and then real events (zone
                             // changes, chat, co-op) were dropped. Only the newest ping matters.
@@ -1489,9 +1532,17 @@ fn run_net_thread(
                     });
                     if send_packet(&mut transport, &mut reliable, ping, now_after, &queues).is_some() {
                         *last_tx = now_after;
+                        pings.on_sent(pending_ping.is_some());
                         *pending_ping = Some((pnonce, now_after));
                     }
                     *next_ping_at = now_after + cfg.ping_interval;
+                    if now_after >= ping_log_at {
+                        ping_log_at = now_after + PING_LOG_INTERVAL;
+                        let line = pings.take_line();
+                        if let Some(ref log) = logger {
+                            log.info(line);
+                        }
+                    }
                 }
 
                 if reliable.needs_ack()
@@ -1536,6 +1587,18 @@ mod tests {
     use super::*;
     use vicelink_mp_proto::{BoneRotation, pose_flag};
     use vicelink_mp_server::{Config as ServerConfig, start as start_server};
+
+    #[test]
+    fn ping_window_counts_lost_and_round_trips() {
+        let mut w = PingWindow::default();
+        w.on_sent(false);
+        w.on_answer(80);
+        w.on_sent(false); // this one never comes back
+        w.on_sent(true);
+        w.on_answer(120);
+        assert_eq!(w.take_line(), "[net] 30 s: pings 3 sent, 1 lost (no answer within 1 s), round trip min 80 avg 100 max 120 ms");
+        assert_eq!(w.sent, 0, "fresh window");
+    }
 
     #[test]
     fn hit_bone_goes_only_to_a_server_that_knows_it() {
