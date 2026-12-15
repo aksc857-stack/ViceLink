@@ -102,7 +102,8 @@ impl Server {
     /// as its `VehicleState`); the owner's oldest cars past the cap are released to everyone.
     pub(super) fn park_accept(&mut self, sender: u16, state: &VehicleState, now: Instant) -> bool {
         let net_id = state.net_id;
-        if self.is_invisible(sender) || !self.may_drive(sender, net_id, now) {
+        // Shared street cars (0.18.0) keep their own rules (zone owner, followers only).
+        if vicelink_mp_proto::is_world_car(net_id) || self.is_invisible(sender) || !self.may_drive(sender, net_id, now) {
             return false;
         }
         self.vehicle_owners.insert(net_id, (sender, now));
