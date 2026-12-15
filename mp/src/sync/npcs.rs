@@ -210,6 +210,7 @@ pub struct NpcModule {
     last_spawn: Option<Instant>,
     /// 0.21.0: copies wait while the game's Pool memory is nearly full (logged on change).
     pool_wait: bool,
+    pool_wait_since: Option<Instant>,
 }
 
 impl NpcModule {
@@ -240,6 +241,7 @@ impl NpcModule {
             empty_world_noted: false,
             last_spawn: None,
             pool_wait: false,
+            pool_wait_since: None,
             game_thread: None,
             cached: None,
             exclude: Vec::new(),
@@ -553,7 +555,14 @@ impl NpcModule {
             let tight = vicelink_game::heap::pool_tight(g.base);
             if tight != self.pool_wait {
                 self.pool_wait = tight;
-                self.log(if tight { "new copies wait: the game's Pool memory is nearly full" } else { "copies resume: the game's Pool memory has room again" });
+                let pool = vicelink_game::heap::pool_text(g.base);
+                if tight {
+                    self.pool_wait_since = Some(now);
+                    self.log(format!("new copies wait: the game's Pool memory is nearly full ({pool})"));
+                } else {
+                    let waited = self.pool_wait_since.take().map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
+                    self.log(format!("copies resume after {waited:.1} s: the game's Pool memory has room again ({pool})"));
+                }
             }
             gap_ok = !tight;
         }

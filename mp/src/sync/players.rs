@@ -3778,6 +3778,9 @@ fn tick_local_combat(
     let dead = (local.flags & ped_flag::DEAD) != 0
         || local.state_id == PedDiscreteState::Dead
         || (local.max_health > 0.0 && local.health <= 0.0);
+    if let Some(line) = low_health_watch(local.health, local.max_health, dead, local.vehicle_ptr != 0, ctx.now) {
+        log_line(log, line);
+    }
     if pvp
         && let Some((hp, max, armor)) = combat.health_to_send(local.health, local.max_health, local.armour, ctx.now)
     {
@@ -4467,6 +4470,46 @@ struct RemoveCheck {
 }
 
 static REMOVE_CHECK: std::sync::Mutex<Option<RemoveCheck>> = std::sync::Mutex::new(None);
+
+/// Lowest health that is "almost dead" for [`low_health_watch`].
+const LOW_HEALTH: f32 = 10.0;
+/// How long health may sit at [`LOW_HEALTH`] or less, alive, before it is logged.
+const LOW_HEALTH_FOR: Duration = Duration::from_secs(5);
+
+/// Open problem (0.20.2): after repeated crashes the player's health stopped at 4-6 and they
+/// never died. One line when health sits that low, alive, for [`LOW_HEALTH_FOR`], and one when it
+/// ends (died or healed), with what we knew, so the next log shows whether it happens again.
+fn low_health_watch(health: f32, max: f32, dead: bool, in_car: bool, now: Instant) -> Option<String> {
+    static W: std::sync::Mutex<(Option<Instant>, bool)> = std::sync::Mutex::new((None, false));
+    let mut w = W.lock().ok()?;
+    let low = !dead && max > 0.0 && health > 0.0 && health <= LOW_HEALTH;
+    match (low, w.0) {
+        (true, None) => {
+            w.0 = Some(now);
+            None
+        }
+        (true, Some(t)) if !w.1 && now.saturating_duration_since(t) >= LOW_HEALTH_FOR => {
+            w.1 = true;
+            Some(format!(
+                "[health] stuck low: {health:.1} of {max:.0} for {} s and not dead ({}); the game did not end it",
+                LOW_HEALTH_FOR.as_secs(),
+                if in_car { "in a car" } else { "on foot" }
+            ))
+        }
+        (false, Some(t)) => {
+            let logged = w.1;
+            *w = (None, false);
+            logged.then(|| {
+                format!(
+                    "[health] low health ended after {:.0} s: {}",
+                    now.saturating_duration_since(t).as_secs_f32(),
+                    if dead { "died".to_owned() } else { format!("health {health:.0}") }
+                )
+            })
+        }
+        _ => None,
+    }
+}
 
 fn tick_local_economy(
     log: Option<&LogHandle>,
@@ -6957,5 +7000,26 @@ mod tests {
         crate::config::set_live_pose_sync(true);
         module.on_session_end("test done");
         world::clear();
+    }
+}
+
+#[cfg(test)]
+mod low_health_tests {
+    use super::*;
+
+    #[test]
+    fn stuck_low_health_is_logged_once_and_its_end_too() {
+        let t = Instant::now();
+        let s = |ms: u64| t + Duration::from_millis(ms);
+        assert_eq!(low_health_watch(5.0, 200.0, false, true, s(0)), None);
+        assert_eq!(low_health_watch(5.0, 200.0, false, true, s(4_000)), None);
+        let line = low_health_watch(4.0, 200.0, false, true, s(5_100)).expect("logged at 5 s");
+        assert!(line.starts_with("[health] stuck low: 4.0 of 200") && line.contains("in a car"), "{line}");
+        assert_eq!(low_health_watch(4.0, 200.0, false, true, s(9_000)), None, "once");
+        let end = low_health_watch(0.0, 200.0, true, true, s(12_000)).expect("end logged");
+        assert!(end.contains("died"), "{end}");
+        // A short dip is never logged.
+        assert_eq!(low_health_watch(8.0, 200.0, false, false, s(20_000)), None);
+        assert_eq!(low_health_watch(150.0, 200.0, false, false, s(21_000)), None);
     }
 }

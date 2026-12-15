@@ -5,7 +5,7 @@
 //! datagrams, making the core server logic deterministic and straightforward to test both in-memory
 //! and behind real UDP / WebSocket transports.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -66,6 +66,8 @@ pub type Datagram = (SocketAddr, Vec<u8>);
 
 /// Minimum interval between version-mismatch refusal packets to the same address.
 const REFUSAL_COOLDOWN: Duration = Duration::from_millis(250);
+/// How often the diagnostics summaries (refused hits, pose crowd limit) are logged.
+const DIAG_EVERY: Duration = Duration::from_secs(60);
 /// Hard cap on cached [`VehicleLooksState`] entries kept by the server for late joiners.
 const MAX_CACHED_VEHICLE_LOOKS: usize = 2 * crate::config::MAX_PLAYERS_LIMIT as usize; // Phase 5: two cars per player at 200
 
@@ -240,6 +242,12 @@ pub struct Server {
     zones: npc::Zones,
     /// Money, saved weapons and dropped weapons (0.14.0, `economy.txt`).
     economy: economy::Economy,
+    /// Diagnostics (0.20.3): refused PvP hits since `.0` by (attacker, victim, why), logged every
+    /// [`DIAG_EVERY`] (one-way damage reports).
+    hit_refusals: (Option<Instant>, BTreeMap<(u16, u16, &'static str), u32>),
+    /// Diagnostics (0.20.3): pose relays the crowd limit slowed, and the most posers one viewer
+    /// had in its nearest list, since `.0`.
+    pose_crowd: (Option<Instant>, u64, usize),
     /// Player numbers on this server (0.20.0, `players.txt`).
     players: numbers::PlayerBook,
     /// Owner scripts (`scripts/*.wasm`, docs/SCRIPTING.md).
@@ -325,6 +333,8 @@ impl Server {
             register_tries: guard::TryGuard::default(),
             rules,
             economy,
+            hit_refusals: (None, BTreeMap::new()),
+            pose_crowd: (None, 0, 0),
             players,
             bans,
             account_checks: commands::AccountChecks::default(),
@@ -1313,7 +1323,16 @@ impl Server {
                     let list = &self.clients[i].pose_nearest.1;
                     // A sender missing from a list with room is new since the last rebuild: next in line.
                     let rank = list.iter().position(|&id| id == sender_id).or((list.len() < POSE_FAR_NEAREST).then_some(list.len()));
-                    tiers.classify(vec3_dist(spos, rpos)).crowd_capped(rank)
+                    let by_distance = tiers.classify(vec3_dist(spos, rpos));
+                    let capped = by_distance.crowd_capped(rank);
+                    let busiest = self.clients[i].pose_nearest.1.len();
+                    let pc = &mut self.pose_crowd;
+                    pc.0.get_or_insert(now);
+                    pc.2 = pc.2.max(busiest);
+                    if capped != by_distance {
+                        pc.1 += 1;
+                    }
+                    capped
                 }
                 // Before both peers report an initial PlayerState position, treat as close range.
                 _ => PoseRelayTier::Close,
@@ -1487,6 +1506,7 @@ impl Server {
         &self,
         sender_id: u16,
         events: Vec<vicelink_mp_proto::ReliableEvent>,
+        refused: &mut Vec<(u16, u16, &'static str)>,
     ) -> Vec<vicelink_mp_proto::ReliableEvent> {
         let pvp = self.pvp_enabled();
         let other_player = |id: u16| id != sender_id && self.clients.iter().any(|c| c.id == id);
@@ -1495,7 +1515,17 @@ impl Server {
             .filter_map(|mut ev| {
                 match &mut ev.payload {
                     EventPayload::PlayerHit { victim_id, .. } => {
-                        if !other_player(*victim_id) || !self.duels.hit_allowed(sender_id, *victim_id, pvp) || self.race_blocks_hit(sender_id, *victim_id) {
+                        let why = if !other_player(*victim_id) {
+                            Some("not another connected player")
+                        } else if self.race_blocks_hit(sender_id, *victim_id) {
+                            Some("racing")
+                        } else if !self.duels.hit_allowed(sender_id, *victim_id, pvp) {
+                            Some(if self.duels.of(sender_id).is_some() || self.duels.of(*victim_id).is_some() { "duel rule" } else { "PvP is off" })
+                        } else {
+                            None
+                        };
+                        if let Some(why) = why {
+                            refused.push((sender_id, *victim_id, why));
                             return None;
                         }
                     }
@@ -1510,6 +1540,27 @@ impl Server {
                 Some(ev)
             })
             .collect()
+    }
+
+    /// Every [`DIAG_EVERY`]: refused PvP hits (who, whom, why) and how much the pose crowd limit
+    /// slowed, so a report of one-way damage or jerky bodies in a crowd can be read from the log.
+    fn diag_lines(&mut self, now: Instant) {
+        if self.hit_refusals.0.is_some_and(|t| now.saturating_duration_since(t) >= DIAG_EVERY) {
+            let (_, map) = std::mem::take(&mut self.hit_refusals);
+            let parts: Vec<String> =
+                map.iter().take(12).map(|((a, v, why), n)| format!("{} -> {}: {n} ({why})", self.name_of(*a), self.name_of(*v))).collect();
+            let more = if map.len() > 12 { format!(" and {} more pairs", map.len() - 12) } else { String::new() };
+            self.cfg.logger.info(format!("[pvp] hits refused in the last {} s: {}{more}", DIAG_EVERY.as_secs(), parts.join("; ")));
+        }
+        if self.pose_crowd.0.is_some_and(|t| now.saturating_duration_since(t) >= DIAG_EVERY) {
+            let (_, slowed, busiest) = std::mem::replace(&mut self.pose_crowd, (None, 0, 0));
+            if slowed > 0 {
+                self.cfg.logger.info(format!(
+                    "[pose] crowd limit in the last {} s: {slowed} body updates sent at a lower rate; the busiest player had {busiest} players posing near them",
+                    DIAG_EVERY.as_secs()
+                ));
+            }
+        }
     }
 
     /// Whether `sender` may publish state for vehicle `net_id`: it already drives it; the owner
@@ -1607,7 +1658,15 @@ impl Server {
             // Held at the join gate: only their commands (`/rules accept`, `/account ...`).
             delivered.retain(|ev| extras && matches!(&ev.payload, EventPayload::Chat { text } if text.starts_with('/')));
         }
-        let mut delivered = self.police_pvp_events(sender_id, delivered);
+        let mut refused = Vec::new();
+        let mut delivered = self.police_pvp_events(sender_id, delivered, &mut refused);
+        if !refused.is_empty() {
+            let r = &mut self.hit_refusals;
+            r.0.get_or_insert(now);
+            for k in refused {
+                *r.1.entry(k).or_insert(0) += 1;
+            }
+        }
         // Zone states come from the server only.
         delivered.retain(|ev| !matches!(ev.payload, EventPayload::ZoneState { .. }));
         // Shared world events (0.18.0): checked, and their side effects kept, before the relay.
@@ -2033,6 +2092,7 @@ impl Server {
         out.extend({ let _s = D.step("srv.economy"); self.econ_tick(now) });
         out.extend({ let _s = D.step("srv.duel"); self.duel_tick(now) });
         out.extend({ let _s = D.step("srv.race"); self.race_tick(now) });
+        self.diag_lines(now);
         out.extend({ let _s = D.step("srv.npc"); self.npc_tick(now) });
         out.extend({ let _s = D.step("srv.restart"); self.restart_tick(now) });
         out.extend({ let _s = D.step("srv.scripts"); self.scripts_tick(now) });

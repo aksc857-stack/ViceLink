@@ -27,6 +27,14 @@ pub fn pool_heap(base: u64) -> Option<(u64, u64)> {
 }
 
 /// True when the Pool heap is at least [`POOL_TIGHT`] full. Unknown counts as not full (old behaviour).
+/// `"Pool 97.1 % of 512 MB"` for log lines, or `"Pool use unknown"`.
+pub fn pool_text(base: u64) -> String {
+    match pool_heap(base) {
+        Some((used, total)) if total > 0 => format!("Pool {:.1} % of {} MB", used as f64 * 100.0 / total as f64, total >> 20),
+        _ => "Pool use unknown".to_owned(),
+    }
+}
+
 pub fn pool_tight(base: u64) -> bool {
     pool_heap(base).is_some_and(|(used, total)| is_tight(used, total))
 }

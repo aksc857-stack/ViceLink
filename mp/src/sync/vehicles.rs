@@ -1940,6 +1940,8 @@ pub struct VehiclesModule {
     spawner: VehicleSpawner,
     /// 0.21.0: copies are waiting because the game's Pool memory is nearly full (logged on change).
     pool_wait: bool,
+    /// Since when copies wait for Pool memory (for the "resume" log line).
+    pool_wait_since: Option<std::time::Instant>,
     apply_opts: ApplyVehicleOptions,
     radio: RadioController,
 
@@ -2009,6 +2011,7 @@ impl VehiclesModule {
             pools: WorldPools::new(),
             spawner: VehicleSpawner::new(),
             pool_wait: false,
+            pool_wait_since: None,
             apply_opts: ApplyVehicleOptions::default(),
             radio: RadioController::new(),
             game_thread_id: None,
@@ -4304,11 +4307,15 @@ impl VehiclesModule {
                 let tight = vicelink_game::heap::pool_tight(base);
                 if tight != self.pool_wait {
                     self.pool_wait = tight;
-                    self.log_info(ctx.logger, if tight {
-                        "[sync_vehicles] new car copies wait: the game's Pool memory is nearly full"
+                    let pool = vicelink_game::heap::pool_text(base);
+                    let line = if tight {
+                        self.pool_wait_since = Some(ctx.now);
+                        format!("[sync_vehicles] new car copies wait: the game's Pool memory is nearly full ({pool}; {} copies waiting)", want_spawn.len())
                     } else {
-                        "[sync_vehicles] car copies resume: the game's Pool memory has room again"
-                    });
+                        let waited = self.pool_wait_since.take().map_or(0.0, |t| ctx.now.saturating_duration_since(t).as_secs_f32());
+                        format!("[sync_vehicles] car copies resume after {waited:.1} s: the game's Pool memory has room again ({pool})")
+                    };
+                    self.log_info(ctx.logger, &line);
                 }
             }
             if let Some(&(net_id, _)) = want_spawn.first().filter(|_| !self.spawner.backlogged() && !self.pool_wait)

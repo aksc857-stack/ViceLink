@@ -840,6 +840,11 @@ impl Server {
             && target.zip(pos).is_some_and(|(c, p)| flat(c, p) <= reach && (c[2] - p[2]).abs() <= HEIGHT_M + SLACK_M);
         if !ok {
             let next = me.next as u16;
+            if started && me.done.is_none() {
+                // Diagnostics: a checkpoint the mod thought it reached but the server did not take.
+                let off = target.zip(pos).map_or("no position".to_owned(), |(c, p)| format!("{:.0} m across, {:.0} m up/down", flat(c, p), (c[2] - p[2]).abs()));
+                self.cfg.logger.info(format!("[race] race {rid}: {} claimed checkpoint {n}, next is {next}: refused ({off})", self.name_of(sender)));
+            }
             return self.send_race(sender, encode_race_progress(rid, next, false), now);
         }
         let total = r.track.checkpoint_count(r.laps);
@@ -1741,6 +1746,27 @@ mod tests {
             assert!(has_line(&out, 1, "Track 'Dock Run' saved (2 points)"), "{:?}", lines(&out, 1));
             assert!(s.srv.races.book.tracks.contains_key("dock run"));
             let _ = ByeReason::Leaving;
+        }
+
+        #[test]
+        fn a_hit_on_a_racer_is_refused_and_logged_with_the_reason() {
+            let mut s = Sim::new();
+            let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let l = lines.clone();
+            s.srv.cfg.logger = crate::Logger::with_callback(move |_, m| l.lock().unwrap().push(m.to_owned()));
+            let (a, _b) = (s.join(1, "Ana"), s.join(2, "Bo"));
+            let _ = s.walk(1, [0.0, -50.0, 10.0]);
+            let _ = s.walk(2, [5.0, -50.0, 10.0]);
+            let _ = s.say(1, "/race open Test");
+            let hit = EventPayload::PlayerHit { victim_id: a, damage: 20, weapon_hash: 1, bone: 0 };
+            let seq = s.ev_seq[2];
+            s.ev_seq[2] += 1;
+            let out = testkit::send(&mut s.srv, 2, seq, hit, s.t);
+            assert!(!testkit::events(&out, 1).iter().any(|e| matches!(e.payload, EventPayload::PlayerHit { .. })), "refused");
+            s.later(61_000);
+            let _ = s.srv.tick(s.t);
+            let got = lines.lock().unwrap().clone();
+            assert!(got.iter().any(|l| l.starts_with("[pvp] hits refused") && l.contains("Bo -> Ana: 1 (racing)")), "{got:?}");
         }
 
         #[test]
