@@ -16,6 +16,7 @@
 //! - Emits 5-second `sync_players` counters to `profile.log` and event log lines for spawns,
 //!   despawns, and teleports with reasons.
 
+pub mod flinch;
 pub mod looks;
 pub mod pose;
 pub mod seat;
@@ -323,6 +324,8 @@ struct RemotePlayer {
     last_seat_target: Option<(u64, u8)>,
     /// Updates/gaps/error/teleports for the `[smooth]` log line.
     smooth: smooth::SmoothStats,
+    /// Our shot just hit this copy: a short bend shown until the victim's own reaction arrives.
+    flinch: Option<flinch::Flinch>,
     /// Bones driven by the player's pose while they fall or ragdoll (logged once per fall:
     /// a suspect for twisted bodies seen in the 0.16.0 test).
     pose_in_ragdoll: bool,
@@ -432,6 +435,7 @@ impl RemotePlayer {
             last_car: 0,
             last_seat_target: None,
             smooth: smooth::SmoothStats::default(),
+            flinch: None,
             pose_in_ragdoll: false,
             coop_at: None,
             last_seat_decision: None,
@@ -1854,7 +1858,13 @@ impl SyncModule for PlayerSyncModule {
                 if pvp {
                     let near = dist_3d(self.local_pos, sampled.state.pos)
                         <= crate::sync::combat::MELEE_RANGE_M;
-                    tick_copy_combat(&mut self.combat, log, gt, &ped_ctx, player_id, (copy_ped, self.local_entity), near, ctx);
+                    if let Some(bone) = tick_copy_combat(&mut self.combat, log, gt, &ped_ctx, player_id, (copy_ped, self.local_entity), near, ctx)
+                        && let Some(remote) = self.remotes.get_mut(&player_id)
+                    {
+                        // Unknown bone: the body, where most hits land.
+                        let part = crate::sync::combat::body_part(bone).unwrap_or(crate::sync::combat::BodyPart::Torso);
+                        remote.flinch = flinch::Flinch::new(part, self.local_pos, sampled.state.pos, local_now_ms);
+                    }
                 }
             }
 
@@ -3056,6 +3066,13 @@ impl SyncModule for PlayerSyncModule {
                             ) {
                                 decoded_exact = true;
                                 pose_path_label = "exact_local";
+                                if let Some(f) = remote.flinch {
+                                    if f.done(local_now_ms) {
+                                        remote.flinch = None;
+                                    } else {
+                                        flinch::apply(&mut self.decoded_local_pose_scratch, &cache.bind, &f, sampled.state.heading_deg, local_now_ms);
+                                    }
+                                }
                             } else if let Some(canon) = self.sampled_pose_scratch.decode_cross_model()
                                 && (canon.bone_mask & ((1u64 << CORE_BONE_COUNT) - 1)).count_ones() >= 10
                             {
@@ -3205,6 +3222,10 @@ impl SyncModule for PlayerSyncModule {
                 };
                 if disc_out.bullets_fired > 0 {
                     self.combat.counters.bullets_mirrored += u32::from(disc_out.bullets_fired);
+                    // Logged to match odd-sounding shots against the copy's hand in the next test.
+                    if vicelink_game::ped::read_ped_weapon_hash(gt, &ped_ctx, copy.entity_id) != target.weapon_hash {
+                        remote.smooth.on_shots_without_gun(disc_out.bullets_fired);
+                    }
                 }
                 let skipped = if remote.exit_task.is_some() { target.shot_count.wrapping_sub(prev.shot_count) } else { 0 };
                 let late = remote.track.take_late_shots();
@@ -3969,6 +3990,7 @@ fn release_arm_bones(frame: &mut LocalPoseFrame, parents: &[i16], palette: &[i16
 /// A copy that died on our side is respawned at most this often (the 1.0.2 test looped ~10/s).
 const COPY_DEATH_RESPAWN_COOLDOWN: Duration = Duration::from_millis(1_500);
 
+/// Reports health our hits took from a copy; returns the hit bone (`0` = unknown) when it sent a hit.
 fn tick_copy_combat(
     combat: &mut crate::sync::combat::CombatState,
     log: Option<&LogHandle>,
@@ -3978,21 +4000,21 @@ fn tick_copy_combat(
     (ped, local_ped): (u64, u64),
     within_melee_range: bool,
     ctx: &mut TickCtx<'_>,
-) {
+) -> Option<u32> {
     if ped == 0 {
-        return;
+        return None;
     }
     // Hits must not knock the copy over: only the victim's own game decides if they fall
     // (their fall still shows through the synced pose).
     let _ = set_ped_can_ragdoll(gt, ped_ctx, ped, false);
-    let Some((cur, max)) = read_ped_health(ctx.title_base, ctx.rvas, ped) else { return };
+    let (cur, max) = read_ped_health(ctx.title_base, ctx.rvas, ped)?;
     // The copy's own bar (damage is scaled against it), read before the pool is raised.
     let nominal = combat.copy_nominal_max(player_id, ped, max);
     if combat.copy_pool_try_due(player_id, ped) && max < crate::sync::combat::COPY_HEALTH_POOL {
         let ok = raise_copy_health_pool(gt, ped_ctx, ped);
         combat.copy_respawned(player_id); // the raised health is a new baseline, not a heal
         log_line(log, format!("[combat] copy of player {player_id}: health pool {nominal:.0} -> {:.0} so our hits never kill it here (set={ok})", crate::sync::combat::COPY_HEALTH_POOL));
-        return;
+        return None;
     }
     let prev = combat.last_copy_health(player_id, ped);
     // Did the game record our ped as the one that hurt the copy? Cleared after each read.
@@ -4025,6 +4047,7 @@ fn tick_copy_combat(
             ),
         );
     }
+    let mut hit_bone = None;
     if let Some((drop, weapon_hash)) = sample {
         let victim_max = crate::sync::combat::remote_health(player_id).map(|(_, m)| m);
         let damage = crate::sync::combat::scale_hit_damage(drop, nominal, victim_max);
@@ -4038,10 +4061,12 @@ fn tick_copy_combat(
         combat.counters.hits_sent += 1;
         let part = crate::sync::combat::body_part(bone).map_or("unknown".to_owned(), |p| format!("{p:?}"));
         log_line(log, format!("[combat] hit player {player_id} for {damage} ({part}) (copy lost {drop} of {nominal:.0}, health {cur:.0}/{max:.0}, victim max {victim_max:?}, weapon {}, sent={sent})", crate::weapons::display_name(weapon_hash)));
+        hit_bone = Some(bone);
     }
     if cur < max && cur > 0.0 && set_ped_health(gt, ped_ctx, ped, max) {
         combat.copy_health_reset(player_id, ped, max);
     }
+    hit_bone
 }
 
 /// The bone the game recorded for the copy's last damage (`GET_PED_LAST_DAMAGE_BONE`).
