@@ -382,6 +382,8 @@ mod tests {
         assert!(matches!(disturbance(&p, &VehicleState { rot: yaw20, ..p }), Some(WakeReason::Turned(d)) if (d - 20.0).abs() < 0.1));
         assert_eq!(disturbance(&p, &VehicleState { health: p.health - 40, ..p }), Some(WakeReason::Damaged { from: 1000, to: 960 }));
         assert_eq!(disturbance(&p, &VehicleState { health: p.health - 5, ..p }), None, "noise");
+        assert_eq!(disturbance(&p, &VehicleState { health: p.health - WAKE_HEALTH, ..p }), Some(WakeReason::Damaged { from: 1000, to: 990 }), "a change of 10 wakes");
+        assert_eq!(disturbance(&p, &VehicleState { health: p.health - WAKE_HEALTH + 1, ..p }), None, "9 does not");
         assert_eq!(disturbance(&p, &VehicleState { doors_open: vdoor::TRUNK, ..p }), Some(WakeReason::DoorsOrLights));
         assert_eq!(disturbance(&p, &VehicleState { flags: vflag::LIGHTS, ..p }), Some(WakeReason::DoorsOrLights));
         assert_eq!(disturbance(&p, &VehicleState { flags: vflag::INDICATOR_LEFT, ..p }), None, "blinkers are not compared");
