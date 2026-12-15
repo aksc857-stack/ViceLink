@@ -208,6 +208,8 @@ pub struct NpcModule {
     cached: Option<(u64, RvaTable)>,
     exclude: Vec<u64>,
     last_spawn: Option<Instant>,
+    /// 0.21.0: copies wait while the game's Pool memory is nearly full (logged on change).
+    pool_wait: bool,
 }
 
 impl NpcModule {
@@ -237,6 +239,7 @@ impl NpcModule {
             summary: Summary::default(),
             empty_world_noted: false,
             last_spawn: None,
+            pool_wait: false,
             game_thread: None,
             cached: None,
             exclude: Vec::new(),
@@ -544,7 +547,16 @@ impl NpcModule {
         }
         let mut spawned = 0usize;
         let mut models_in_use: HashSet<u64> = self.copies.values().filter(|c| c.entity.is_some()).map(|c| c.model).collect();
-        let gap_ok = self.last_spawn.is_none_or(|t| now.saturating_duration_since(t) >= SPAWN_GAP);
+        let mut gap_ok = self.last_spawn.is_none_or(|t| now.saturating_duration_since(t) >= SPAWN_GAP);
+        // 0.21.0: no new copies while the game's Pool memory is nearly full (see vicelink_game::heap).
+        if gap_ok && self.copies.values().any(|c| c.entity.is_none() && c.target.is_some()) {
+            let tight = vicelink_game::heap::pool_tight(g.base);
+            if tight != self.pool_wait {
+                self.pool_wait = tight;
+                self.log(if tight { "new copies wait: the game's Pool memory is nearly full" } else { "copies resume: the game's Pool memory has room again" });
+            }
+            gap_ok = !tight;
+        }
         let ids: Vec<u32> = self.copies.keys().copied().collect();
         for id in ids {
             let Some(c) = self.copies.get(&id).cloned() else { continue };

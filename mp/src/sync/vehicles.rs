@@ -1938,6 +1938,8 @@ pub struct VehiclesModule {
     /// Game-thread pool slabs & guaranteed-fallback spawner.
     pools: WorldPools,
     spawner: VehicleSpawner,
+    /// 0.21.0: copies are waiting because the game's Pool memory is nearly full (logged on change).
+    pool_wait: bool,
     apply_opts: ApplyVehicleOptions,
     radio: RadioController,
 
@@ -2006,6 +2008,7 @@ impl VehiclesModule {
             pending_releases: Vec::new(),
             pools: WorldPools::new(),
             spawner: VehicleSpawner::new(),
+            pool_wait: false,
             apply_opts: ApplyVehicleOptions::default(),
             radio: RadioController::new(),
             game_thread_id: None,
@@ -4295,7 +4298,20 @@ impl VehiclesModule {
 
             // 0.21.0: with a cheat backlog the nearest copy waits (still NeedsSpawn) instead of
             // failing on a full queue; it is picked again, nearest first, once the backlog drains.
-            if let Some(&(net_id, _)) = want_spawn.first().filter(|_| !self.spawner.backlogged())
+            // 0.21.0: copies also wait while the game's Pool memory is nearly full (a follower
+            // crashed at 98.8 %, see vicelink_game::heap).
+            if !want_spawn.is_empty() {
+                let tight = vicelink_game::heap::pool_tight(base);
+                if tight != self.pool_wait {
+                    self.pool_wait = tight;
+                    self.log_info(ctx.logger, if tight {
+                        "[sync_vehicles] new car copies wait: the game's Pool memory is nearly full"
+                    } else {
+                        "[sync_vehicles] car copies resume: the game's Pool memory has room again"
+                    });
+                }
+            }
+            if let Some(&(net_id, _)) = want_spawn.first().filter(|_| !self.spawner.backlogged() && !self.pool_wait)
                 && let Some((model, pos, rot)) = self.remotes.get(&net_id).and_then(|rv| {
                     let latest = rv.buffer.latest()?;
                     Some((rv.model, latest.state.pos, latest.state.rot))

@@ -69,6 +69,8 @@ impl SyncModule for MemWatchModule {
             }
             None => "process figures unknown".into(),
         };
+        let pool = vicelink_game::heap::pool_heap(ctx.title_base)
+            .map_or_else(|| "unknown".into(), |(used, total)| format!("{} of {} MB ({:.1} %)", used / MB, total / MB, used as f64 * 100.0 / total as f64));
         let gpu = gpu_memory().map_or_else(|| "unknown".into(), |(used, budget)| format!("{} MB of {} MB budget", used / MB, budget / MB));
         let ours = with_world(|w| {
             format!(
@@ -83,7 +85,7 @@ impl SyncModule for MemWatchModule {
             )
         });
         log.info(format!(
-            "[mem] game: {process}; GPU (game, this process) {gpu}; RAM {} | ours: {ours}",
+            "[mem] game: {process}; game Pool memory {pool}; GPU (game, this process) {gpu}; RAM {} | ours: {ours}",
             vicelink_diag::sysinfo::ram_line()
         ));
     }

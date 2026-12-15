@@ -26,6 +26,7 @@ pub mod camera;
 pub mod destroy_log;
 pub mod entity;
 pub mod env;
+pub mod heap;
 pub mod mem;
 pub mod natives;
 pub mod missions;
