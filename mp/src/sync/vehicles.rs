@@ -5184,7 +5184,7 @@ impl SyncModule for VehiclesModule {
             self.step_loose_cars_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, local_input.local_ped, local_input.vehicle_entity, ctx.now, ctx.logger);
 
             // Free tools: spawn, save, repair and tune our car (0.19.0).
-            self.step_garage_game(gt, ctx.title_base, ctx.rvas, &local_input, ctx.now, ctx.logger);
+            self.step_garage_game(gt, ctx.title_base, ctx.rvas, &local_input, ctx.outbound, ctx.now, ctx.logger);
             // Bullets on car copies hurt the owner's real car (0.19.0).
             self.step_car_hits_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, local_input.local_ped, local_input.vehicle_entity, ctx.now, ctx.logger);
 

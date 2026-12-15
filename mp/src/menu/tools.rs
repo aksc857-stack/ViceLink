@@ -21,6 +21,7 @@ pub(super) fn tools_pages() -> Vec<MenuPage> {
                 MenuItem::submenu("saved_cars", "My Saved Cars", "saved_cars").with_detail("With every part, kept with your account"),
                 MenuItem::action("tools_car_save", "Save This Car").with_detail("Model, paint and every part"),
                 MenuItem::action("tools_car_repair", "Repair This Car"),
+                MenuItem::action("tools_car_delete", "Delete This Car").with_detail("The spawned car you sit in, or your last one within 50 m"),
                 MenuItem::action("tools_tune", "Tune This Car").with_detail("Paint, wheels, parts"),
             ],
             &[
@@ -33,7 +34,7 @@ pub(super) fn tools_pages() -> Vec<MenuPage> {
                 (
                     ui::RACING,
                     "Cars",
-                    &[("cars", ui::RACING), ("saved_cars", ui::STAR), ("tools_car_save", ui::CHECK), ("tools_car_repair", ui::SETTINGS), ("tools_tune", ui::FLAG)],
+                    &[("cars", ui::RACING), ("saved_cars", ui::STAR), ("tools_car_save", ui::CHECK), ("tools_car_repair", ui::SETTINGS), ("tools_car_delete", ui::CROSS), ("tools_tune", ui::FLAG)],
                 ),
             ],
         ),
@@ -185,6 +186,7 @@ impl MpMenuController {
                         "tools_weap_remove" => refused(ft::push_weapon(WeaponReq::RemoveAll)),
                         "tools_car_save" => refused(ft::push_car(CarReq::SaveCurrent)),
                         "tools_car_repair" => refused(ft::push_car(CarReq::Repair)),
+                        "tools_car_delete" => refused(ft::push_car(CarReq::Delete)),
                         "tools_tune" | "tune_read" => {
                             refused(ft::push_car(CarReq::ReadTune));
                             if id == "tools_tune" {

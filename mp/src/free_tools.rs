@@ -32,6 +32,8 @@ pub enum CarReq {
     SpawnSaved(usize),
     SaveCurrent,
     Repair,
+    /// Delete the spawned car we sit in, or on foot our last one nearby (0.21.0).
+    Delete,
     /// Read the parts the current car can take (for the Tune page).
     ReadTune,
     /// Put `item` in `slot` of the current car; `item` 0: put back what the car had there when
