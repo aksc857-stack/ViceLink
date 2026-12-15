@@ -77,6 +77,29 @@ pub enum SessionEvent {
     ZoneHidden { player: u16 },
     /// Zones: `player` is in our part of the world again.
     ZoneShown { player: u16 },
+    /// Races (0.21.0, `caps::RACE`). `kind`: [`race_kind`]. An invitation from `from` to race
+    /// `race` on `track`; answer within `secs` (`/race accept` or `/race deny [reason]`).
+    RaceInvite { race: u32, from: u16, secs: u8, kind: u8, laps: u8, racers: u8, max: u8, track: String },
+    /// A public race anyone may join (`/race join <race>`) for `secs` more; its start is `start`.
+    RacePublic { race: u32, from: u16, racers: u8, max: u8, secs: u16, start: [f32; 3], track: String },
+    /// The lobby: seconds until it closes and each player's state ([`race_status`]).
+    RaceLobby { race: u32, secs: u16, players: Vec<(u16, u8)> },
+    /// One part of the track: its points in order (point 0 is the start line). `laps`: 0 = a sprint.
+    RaceTrack { race: u32, part: u8, parts: u8, laps: u8, points: Vec<[f32; 3]> },
+    /// Your place on the grid and which way it faces (degrees), and the checkpoint radius (m).
+    RaceGrid { race: u32, pos: [f32; 3], heading: f32, kind: u8, radius: f32 },
+    /// GO in `ms` from when this arrives.
+    RaceCountdown { race: u32, ms: u32 },
+    /// Your next checkpoint (index into the race's checkpoints, from 0); `ok`: your claim was taken.
+    RaceProgress { race: u32, next: u16, ok: bool },
+    /// Go back to your last checkpoint (the server saw a jump or you out of the car); `next` stays.
+    RaceBack { race: u32, next: u16 },
+    /// Positions: `(player, place, next checkpoint)`, first place first; one part of `parts`.
+    RaceStandings { race: u32, part: u8, parts: u8, rows: Vec<(u16, u8, u16)> },
+    /// `player` finished in `place` after `ms`.
+    RaceFinish { race: u32, player: u16, place: u8, ms: u32 },
+    /// The race ended for you (finished, left, called off): why.
+    RaceEnd { race: u32, reason: String },
     /// A duel between `a` and `b` starts (sent to every duel-capable player, so others know
     /// not to hit them). Arena: `center`, `radius` m; `loadout`: weapon hashes, same for both.
     /// `limit_secs`: time limit after the 3-2-1 (0 = none).
@@ -380,6 +403,105 @@ pub fn encode_coop_skip(scene: u32) -> EventPayload {
 
 pub fn encode_drop_gone(id: u32, taker: u16) -> EventPayload {
     EventPayload::Chat { text: format!("{PREFIX}EDG:{id}:{taker}") }
+}
+
+/// [`SessionEvent::RaceInvite`] kinds.
+pub mod race_kind {
+    pub const SPRINT: u8 = 0;
+    pub const LAPS: u8 = 1;
+    /// To a map point, from where the racers stand, in the shared world.
+    pub const QUICK: u8 = 2;
+}
+
+/// [`SessionEvent::RaceLobby`] player states.
+pub mod race_status {
+    /// Invited, no answer yet.
+    pub const PENDING: u8 = 0;
+    /// Said yes, on the way to the start.
+    pub const ON_WAY: u8 = 1;
+    /// At the start, in a car.
+    pub const READY: u8 = 2;
+    /// Said no, could not come, or did not answer.
+    pub const DECLINED: u8 = 3;
+}
+
+/// Most track points one `$VLMP:RT:` line carries.
+pub const RACE_POINTS_PER_LINE: usize = 7;
+
+fn point_text(p: [f32; 3]) -> String {
+    format!("{:.1},{:.1},{:.1}", p[0], p[1], p[2])
+}
+
+fn parse_xyz(s: &str) -> Option<[f32; 3]> {
+    let v: Vec<f32> = s.split(',').map(|f| f.trim().parse::<f32>().ok()).collect::<Option<_>>()?;
+    let [x, y, z] = v[..] else { return None };
+    [x, y, z].iter().all(|f| f.is_finite() && f.abs() < 100_000.0).then_some([x, y, z])
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encode_race_invite(race: u32, from: u16, secs: u8, kind: u8, laps: u8, racers: u8, max: u8, track: &str) -> EventPayload {
+    text_event(format!("{PREFIX}RI:{race}:{from}:{secs}:{kind}:{laps}:{racers}:{max}:"), track)
+}
+
+pub fn encode_race_public(race: u32, from: u16, racers: u8, max: u8, secs: u16, start: [f32; 3], track: &str) -> EventPayload {
+    text_event(format!("{PREFIX}RP:{race}:{from}:{racers}:{max}:{secs}:{}:", point_text(start)), track)
+}
+
+/// One line per call: at most 16 players fit (the race limit).
+pub fn encode_race_lobby(race: u32, secs: u16, players: &[(u16, u8)]) -> EventPayload {
+    let list: Vec<String> = players.iter().take(16).map(|(id, s)| format!("{id}={s}")).collect();
+    EventPayload::Chat { text: format!("{PREFIX}RY:{race}:{secs}:{}", list.join(",")) }
+}
+
+/// The track in as many lines as it needs ([`RACE_POINTS_PER_LINE`] points each).
+pub fn encode_race_track(race: u32, laps: u8, points: &[[f32; 3]]) -> Vec<EventPayload> {
+    let chunks: Vec<&[[f32; 3]]> = points.chunks(RACE_POINTS_PER_LINE).collect();
+    let parts = chunks.len().max(1);
+    (0..parts)
+        .map(|i| {
+            let pts: Vec<String> = chunks.get(i).map_or_else(Vec::new, |c| c.iter().map(|p| point_text(*p)).collect());
+            EventPayload::Chat { text: format!("{PREFIX}RT:{race}:{i}/{parts}:{laps}:{}", pts.join(";")) }
+        })
+        .collect()
+}
+
+pub fn encode_race_grid(race: u32, pos: [f32; 3], heading: f32, kind: u8, radius: f32) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}RG:{race}:{}:{heading:.1}:{kind}:{radius:.1}", point_text(pos)) }
+}
+
+pub fn encode_race_countdown(race: u32, ms: u32) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}RC:{race}:{ms}") }
+}
+
+pub fn encode_race_progress(race: u32, next: u16, ok: bool) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}RN:{race}:{next}:{}", u8::from(ok)) }
+}
+
+pub fn encode_race_back(race: u32, next: u16) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}RB:{race}:{next}") }
+}
+
+/// Most standings rows one line carries.
+pub const RACE_ROWS_PER_LINE: usize = 8;
+
+/// The standings in as many lines as they need ([`RACE_ROWS_PER_LINE`] rows each).
+pub fn encode_race_standings(race: u32, rows: &[(u16, u8, u16)]) -> Vec<EventPayload> {
+    let chunks: Vec<&[(u16, u8, u16)]> = rows.chunks(RACE_ROWS_PER_LINE).collect();
+    let parts = chunks.len().max(1);
+    (0..parts)
+        .map(|i| {
+            let list: Vec<String> = chunks.get(i).map_or_else(Vec::new, |c| c.iter().map(|(id, place, next)| format!("{id},{place},{next}")).collect());
+            EventPayload::Chat { text: format!("{PREFIX}RS:{race}:{i}/{parts}:{}", list.join(";")) }
+        })
+        .collect()
+}
+
+pub fn encode_race_finish(race: u32, player: u16, place: u8, ms: u32) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}RF:{race}:{player}:{place}:{ms}") }
+}
+
+pub fn encode_race_end(race: u32, reason: &str) -> EventPayload {
+    text_event(format!("{PREFIX}RE:{race}:"), reason)
 }
 
 pub fn encode_zone_hidden(player: u16) -> EventPayload {
@@ -697,6 +819,99 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
         }
         "Q" => Some(SessionEvent::TeleportAsk { from: body.parse().ok()? }),
         "ZH" => Some(SessionEvent::ZoneHidden { player: body.parse().ok()? }),
+        "RI" => {
+            let f: Vec<&str> = body.splitn(8, ':').collect();
+            let [race, from, secs, kind, laps, racers, max, track] = f[..] else { return None };
+            Some(SessionEvent::RaceInvite {
+                race: race.parse().ok()?,
+                from: from.parse().ok()?,
+                secs: secs.parse().ok()?,
+                kind: kind.parse().ok()?,
+                laps: laps.parse().ok()?,
+                racers: racers.parse().ok()?,
+                max: max.parse().ok()?,
+                track: unescape_field(track)?,
+            })
+        }
+        "RP" => {
+            let f: Vec<&str> = body.splitn(7, ':').collect();
+            let [race, from, racers, max, secs, start, track] = f[..] else { return None };
+            Some(SessionEvent::RacePublic {
+                race: race.parse().ok()?,
+                from: from.parse().ok()?,
+                racers: racers.parse().ok()?,
+                max: max.parse().ok()?,
+                secs: secs.parse().ok()?,
+                start: parse_xyz(start)?,
+                track: unescape_field(track)?,
+            })
+        }
+        "RY" => {
+            let f: Vec<&str> = body.splitn(3, ':').collect();
+            let [race, secs, list] = f[..] else { return None };
+            let mut players = Vec::new();
+            for item in list.split(',').filter(|s| !s.is_empty()) {
+                let (id, s) = item.split_once('=')?;
+                players.push((id.parse().ok()?, s.parse().ok()?));
+            }
+            Some(SessionEvent::RaceLobby { race: race.parse().ok()?, secs: secs.parse().ok()?, players })
+        }
+        "RT" => {
+            let f: Vec<&str> = body.splitn(4, ':').collect();
+            let [race, part_spec, laps, list] = f[..] else { return None };
+            let (part, parts) = part_spec.split_once('/')?;
+            let (part, parts) = (part.parse::<u8>().ok()?, parts.parse::<u8>().ok()?);
+            if parts == 0 || part >= parts {
+                return None;
+            }
+            let points = list.split(';').filter(|s| !s.is_empty()).map(parse_xyz).collect::<Option<Vec<_>>>()?;
+            Some(SessionEvent::RaceTrack { race: race.parse().ok()?, part, parts, laps: laps.parse().ok()?, points })
+        }
+        "RG" => {
+            let f: Vec<&str> = body.split(':').collect();
+            let [race, pos, heading, kind, radius] = f[..] else { return None };
+            let (heading, radius) = (heading.parse::<f32>().ok()?, radius.parse::<f32>().ok()?);
+            (heading.is_finite() && radius.is_finite()).then_some(())?;
+            Some(SessionEvent::RaceGrid { race: race.parse().ok()?, pos: parse_xyz(pos)?, heading, kind: kind.parse().ok()?, radius })
+        }
+        "RC" => {
+            let (race, ms) = body.split_once(':')?;
+            Some(SessionEvent::RaceCountdown { race: race.parse().ok()?, ms: ms.parse().ok()? })
+        }
+        "RN" => {
+            let f: Vec<&str> = body.split(':').collect();
+            let [race, next, ok] = f[..] else { return None };
+            Some(SessionEvent::RaceProgress { race: race.parse().ok()?, next: next.parse().ok()?, ok: ok == "1" })
+        }
+        "RB" => {
+            let (race, next) = body.split_once(':')?;
+            Some(SessionEvent::RaceBack { race: race.parse().ok()?, next: next.parse().ok()? })
+        }
+        "RS" => {
+            let f: Vec<&str> = body.splitn(3, ':').collect();
+            let [race, part_spec, list] = f[..] else { return None };
+            let (part, parts) = part_spec.split_once('/')?;
+            let (part, parts) = (part.parse::<u8>().ok()?, parts.parse::<u8>().ok()?);
+            if parts == 0 || part >= parts {
+                return None;
+            }
+            let mut rows = Vec::new();
+            for item in list.split(';').filter(|s| !s.is_empty()) {
+                let v: Vec<&str> = item.split(',').collect();
+                let [id, place, next] = v[..] else { return None };
+                rows.push((id.parse().ok()?, place.parse().ok()?, next.parse().ok()?));
+            }
+            Some(SessionEvent::RaceStandings { race: race.parse().ok()?, part, parts, rows })
+        }
+        "RF" => {
+            let f: Vec<&str> = body.split(':').collect();
+            let [race, player, place, ms] = f[..] else { return None };
+            Some(SessionEvent::RaceFinish { race: race.parse().ok()?, player: player.parse().ok()?, place: place.parse().ok()?, ms: ms.parse().ok()? })
+        }
+        "RE" => {
+            let (race, reason) = body.split_once(':')?;
+            Some(SessionEvent::RaceEnd { race: race.parse().ok()?, reason: unescape_field(reason)? })
+        }
         "ZS" => Some(SessionEvent::ZoneShown { player: body.parse().ok()? }),
         "DI" => {
             let mut f = body.split(':');
@@ -1046,6 +1261,50 @@ mod tests {
         assert_eq!(back, many[MAX_LINE_KEYS..].to_vec());
         assert!(encode_more_keys(&many[..MAX_LINE_KEYS]).is_empty());
         assert_eq!(d(EventPayload::Chat { text: "$VLMP:EG:0:".into() }), None, "no weapon 0");
+    }
+
+    #[test]
+    fn race_events_roundtrip_and_fit() {
+        let d = |p: EventPayload| decode_session_event(&server_ev(p));
+        assert_eq!(
+            d(encode_race_invite(3, 7, 30, race_kind::LAPS, 2, 4, 16, "Airport: night")),
+            Some(SessionEvent::RaceInvite { race: 3, from: 7, secs: 30, kind: 1, laps: 2, racers: 4, max: 16, track: "Airport: night".into() })
+        );
+        assert_eq!(
+            d(encode_race_public(3, 7, 2, 16, 60, [1.0, -2.5, 30.0], "dock")),
+            Some(SessionEvent::RacePublic { race: 3, from: 7, racers: 2, max: 16, secs: 60, start: [1.0, -2.5, 30.0], track: "dock".into() })
+        );
+        let lobby: Vec<(u16, u8)> = (1..=16).map(|i| (1000 + i, (i % 4) as u8)).collect();
+        let p = encode_race_lobby(3, 170, &lobby);
+        let EventPayload::Chat { text } = &p else { panic!() };
+        assert!(text.len() <= MAX_CHAT_BYTES, "{}", text.len());
+        assert_eq!(d(p), Some(SessionEvent::RaceLobby { race: 3, secs: 170, players: lobby }));
+        let pts: Vec<[f32; 3]> = (0..64).map(|i| [-12_345.6 + i as f32, 9_876.5, -123.4]).collect();
+        let lines = encode_race_track(3, 0, &pts);
+        assert_eq!(lines.len(), 64usize.div_ceil(RACE_POINTS_PER_LINE));
+        let mut back = Vec::new();
+        for l in lines {
+            let EventPayload::Chat { text } = &l else { panic!() };
+            assert!(text.len() <= MAX_CHAT_BYTES, "{} bytes", text.len());
+            let Some(SessionEvent::RaceTrack { points, .. }) = d(l) else { panic!() };
+            back.extend(points);
+        }
+        assert_eq!(back, pts);
+        assert_eq!(d(encode_race_grid(3, [1.0, 2.0, 3.0], 90.0, 0, 12.0)), Some(SessionEvent::RaceGrid { race: 3, pos: [1.0, 2.0, 3.0], heading: 90.0, kind: 0, radius: 12.0 }));
+        assert_eq!(d(encode_race_countdown(3, 5000)), Some(SessionEvent::RaceCountdown { race: 3, ms: 5000 }));
+        assert_eq!(d(encode_race_progress(3, 4, true)), Some(SessionEvent::RaceProgress { race: 3, next: 4, ok: true }));
+        assert_eq!(d(encode_race_back(3, 4)), Some(SessionEvent::RaceBack { race: 3, next: 4 }));
+        let rows: Vec<(u16, u8, u16)> = (1..=16).map(|i| (60_000 + i, i as u8, 120)).collect();
+        let mut back = Vec::new();
+        for p in encode_race_standings(3, &rows) {
+            let EventPayload::Chat { text } = &p else { panic!() };
+            assert!(text.len() <= MAX_CHAT_BYTES, "{}", text.len());
+            let Some(SessionEvent::RaceStandings { rows, parts: 2, .. }) = d(p) else { panic!() };
+            back.extend(rows);
+        }
+        assert_eq!(back, rows);
+        assert_eq!(d(encode_race_finish(3, 7, 1, 83_456)), Some(SessionEvent::RaceFinish { race: 3, player: 7, place: 1, ms: 83_456 }));
+        assert_eq!(d(encode_race_end(3, "Time is up: 20 min")), Some(SessionEvent::RaceEnd { race: 3, reason: "Time is up: 20 min".into() }));
     }
 
     #[test]

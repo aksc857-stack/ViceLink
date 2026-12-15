@@ -345,6 +345,12 @@ pub struct Config {
     pub bans_file: Option<PathBuf>,
     /// Money and saved weapons per player (`economy.txt` next to `server.ini`, 0.14.0).
     pub economy_file: Option<PathBuf>,
+    /// Races (`/race`, 0.21.0).
+    pub races: bool,
+    /// Who may save race tracks: `all`, `signed_in` (has a player number) or `staff` (rules permission).
+    pub race_makers: String,
+    /// Race tracks and best times (`races.txt`, 0.21.0).
+    pub races_file: Option<PathBuf>,
     /// `players.txt`: player numbers (0.20.0).
     pub players_file: Option<PathBuf>,
     /// Staff roles (`staff.txt`), staff actions (`audit.txt`) and player reports (`reports.txt`), 0.20.0.
@@ -452,6 +458,9 @@ impl Default for Config {
             duel_own_weapons: true,
             bans_file: None,
             economy_file: None,
+            races: true,
+            race_makers: "all".into(),
+            races_file: None,
             players_file: None,
             staff_file: None,
             audit_file: None,
@@ -582,6 +591,12 @@ duel_weapons = own
 ; Weapons both get, as hashes from the game's weapon list (comma separated, at most 8).
 ; Default: Girardi ES9 pistol, Wortham W-10 SMG, Duke 556 rifle, Girardi AZ1200 shotgun.
 duel_loadout = 362c337e,241c85a2,298d4e30,2e40179c
+
+; Races (/race or the Races menu): players open a race on a saved track, invite players or open it
+; to everyone, and race in their own part of the world (no traffic, nobody else). Tracks and best
+; times are kept in races.txt. race_makers: who may save tracks: all, signed_in or staff.
+races = true
+race_makers = all
 
 ; Teleport to a player (/tp or the Players menu): off, ask (they must /accept) or on.
 ; Admins never need to ask.
@@ -788,6 +803,16 @@ impl Config {
             "duel" => {
                 self.duel = parse_bool(v).ok_or_else(|| format!("duel: expected true/false, got {v}"))?;
             }
+            "races" => {
+                self.races = parse_bool(v).ok_or_else(|| format!("races: expected true/false, got {v}"))?;
+            }
+            "race_makers" => {
+                let m = v.trim().to_ascii_lowercase();
+                if !matches!(m.as_str(), "all" | "signed_in" | "staff") {
+                    return Err(format!("race_makers: expected all, signed_in or staff, got {v}"));
+                }
+                self.race_makers = m;
+            }
             "duel_first_to" => {
                 let n: u8 = v.parse().map_err(|_| format!("duel_first_to: not a number 1-50: {v}"))?;
                 self.duel_first_to = n.clamp(1, 50);
@@ -966,6 +991,7 @@ impl Config {
             staff_file: Some(path.with_file_name("staff.txt")),
             audit_file: Some(path.with_file_name("audit.txt")),
             reports_file: Some(path.with_file_name("reports.txt")),
+            races_file: Some(path.with_file_name("races.txt")),
             accounts_file: Some(path.with_file_name("server_accounts.txt")),
             rules_file: Some(path.with_file_name("rules.txt")),
             ini_file: Some(path.to_path_buf()),
@@ -1204,6 +1230,7 @@ impl Config {
             &self.staff_file,
             &self.audit_file,
             &self.reports_file,
+            &self.races_file,
             &self.accounts_file,
             &self.rules_file,
         ]
