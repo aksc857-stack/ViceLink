@@ -450,7 +450,7 @@ fn version_mismatch_surfaces_server_reject_message() {
     match &client.driver.session().state {
         SessionState::Disconnected { reason } => {
             assert!(
-                reason.contains("version mismatch") || reason.contains("Version"),
+                reason.contains("Vice Link") && reason.contains("update"),
                 "unexpected reject reason: {reason}"
             );
         }
