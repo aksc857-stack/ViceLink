@@ -4,6 +4,57 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.20.1 (Vice Link) — Experimental: smoother play and better sync
+
+**Experimental.** This update is about how other players look and feel in your game: smoother movement, hits, cars, doors and weapons. It is built from the logs of our last two-player sessions. **Nothing in it has been tested in game with two players yet**: every line is covered by automated tests only. Please play, then send your logs with `/sendlogs`.
+
+**0.20.0 and 0.20.1 can play together.** Some new things (hit body parts, parked cars) need both players on 0.20.1; with an older player you get the 0.20.0 behaviour.
+
+### Combat
+- **Hits now land on the right body part.** A shot or punch to the leg, arm or chest plays that part's reaction. Before, every hit was treated as a hit to the hips.
+- **An instant flinch.** When you hit another player, their character on your screen reacts right away, then hands over smoothly to their real reaction.
+- **A deadly hit now kills.** The game sometimes took less damage than the hit dealt (a player could stay alive at 0). Health now follows the hit.
+- **Players no longer die on the shooter's screen only.** Other players can't be killed on your screen by mistake any more. A dead player's body now stays for 5 seconds.
+- **No phantom shots or hits** when another player respawns or changes character.
+- **No doubled gunshot sounds after lag.** Shots that came in together played in the same frame and stacked into one loud crack. Now one plays per frame.
+
+### Movement
+- **No more snapping after lag.** When an update arrives late, the player slides back into place over 0.2 s instead of jumping.
+
+### Cars and doors
+- **Getting in together:** the wrong seat was used in cars and planes where the driver's seat isn't the first one. This pulled players out and swapped seats.
+- **Doors no longer open and close by themselves** after you get in or out of someone's car.
+- **Parked cars stay.** A car you leave stays parked for everyone, sending nothing, until someone gets in, shoots it or hits it. Players who join later see it too. You can keep up to 4 parked cars.
+- **Pause:** when a car's driver pauses, a passenger keeps the car going, so it no longer freezes in the air. The driver gets it back when they return.
+- **Street cars no longer all vanish** after a one-second gap in the connection. Cars are kept for 5 s, and new ones are created nearest first instead of failing.
+- **Fixed a crash** when reading a car the game had just removed (exiting a plane in the sky).
+
+### Weapons and Tools
+- **No more false weapon drops** after a respawn or a change of look. Players lost items, and others saw balls and rackets on the ground.
+- **After a respawn you keep the weapons you had.** Before, you got the story character's old weapons.
+- **One melee weapon at a time.** "All weapons" in Tools no longer gives every tool and melee weapon.
+- **Remove weapons works.**
+- **The car list in Tools is fixed:** Super no longer gives a motorbike, boats and drones are in the right groups, and the train is gone.
+
+### Co-op (Experimental)
+- **Police follow your settings** in Co-op. They are forced on only during a shared story mission.
+- **The barber's hair is shared:** beard, its colour, and chest, body and leg hair.
+- **Joining and leaving a Co-op session is faster:** the sky camera no longer waits 20 s for your character.
+- **The server list shows the real Co-op player limit (6).**
+- **Story events:** a story event that keeps restarting is now left alone instead of being stopped over and over.
+
+### Menus
+- **The player list keeps your place** when it refreshes, instead of jumping to the top.
+- **Clearer update messages.** A player on an older version is told "Vice Link 0.20.1 is out! … Update yours to join". The server's update countdown says the same.
+
+### Logs (for bug reports)
+- New lines show who paused and when, memory use every 30 s, parked cars, and where a bad memory read came from.
+- Fewer repeated lines.
+
+### Known issues
+- **A gunshot can still sound different now and then.** The game builds each replayed shot from the weapon name alone, so a suppressor is not heard. A new log count will show the cause of the remaining cases.
+- **Exactly what a plane does while its pilot is paused** is not known yet.
+
 ## 0.20.0 (Vice Link) — Server Browser, encrypted connection, crash fixes, server owners
 
 **Everyone in a session needs 0.20.0.** The connection is now encrypted, so older versions cannot join; they are told to update.
