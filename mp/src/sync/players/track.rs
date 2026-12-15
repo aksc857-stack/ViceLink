@@ -379,6 +379,26 @@ pub struct PlayerTrack {
     late_shots: u16,
     /// `(playback delay used, local time)` of the last sample (see [`slew_delay`]).
     delay_used: Option<(f64, f64)>,
+    /// The last sample was past the newest update (0.21.0, see [`catch_up_weight`]).
+    was_extrapolating: bool,
+    /// `(position, velocity, local time)` of the last sample handed out.
+    last_out: Option<([f32; 3], [f32; 3], f64)>,
+    /// `(error, local time)`: what the copy is still easing out after an update came in late.
+    catchup: Option<([f32; 3], f64)>,
+}
+
+/// A late update moved the copy by this much at most to be eased in; more is a teleport.
+const CATCHUP_MAX_M: f32 = 3.0;
+/// The ease-in of a late update takes this long.
+const CATCHUP_MS: f64 = 200.0;
+
+/// Share `1..=0` of a late update's error still shown `elapsed_ms` after it came in.
+/// 0.21.0: past the newest update the copy runs on along its velocity; when the next update came
+/// in, the copy jumped from that guess to the real curve in one frame (on foot with the synced
+/// pose, it is placed exactly there). The jump is now eased out over [`CATCHUP_MS`].
+fn catch_up_weight(elapsed_ms: f64) -> f32 {
+    let t = (elapsed_ms / CATCHUP_MS).clamp(0.0, 1.0);
+    (1.0 - t * t * (3.0 - 2.0 * t)) as f32
 }
 
 /// Moves the playback delay toward `want` at most 0.5 ms per ms when it grows and 0.1 ms per ms
@@ -553,6 +573,9 @@ impl PlayerTrack {
             pending_shots: VecDeque::with_capacity(MAX_PENDING_SHOTS),
             late_shots: 0,
             delay_used: None,
+            was_extrapolating: false,
+            last_out: None,
+            catchup: None,
         }
     }
 
@@ -724,15 +747,42 @@ impl PlayerTrack {
         outcome
     }
 
-    /// Samples the track at local monotonic time `local_now_ms`, playing back `delay_ms()`
-    /// (~100 ms) behind estimated sender time with cubic Hermite position/velocity curves
-    /// and bounded extrapolation.
     /// Late shots dropped (not played) since the last call.
     pub fn take_late_shots(&mut self) -> u16 {
         std::mem::take(&mut self.late_shots)
     }
 
+    /// Samples the track at local monotonic time `local_now_ms`, playing back `delay_ms()`
+    /// (~100 ms) behind estimated sender time with cubic Hermite position/velocity curves
+    /// and bounded extrapolation; a late update is eased in (see [`catch_up_weight`]).
     pub fn sample(&mut self, local_now_ms: f64) -> Option<SampledPlayerState> {
+        let mut s = self.sample_raw(local_now_ms)?;
+        if s.snapped {
+            self.catchup = None;
+        } else if self.was_extrapolating
+            && !s.extrapolating
+            && let Some((p, v, at)) = self.last_out
+        {
+            // Where the copy would be now had nothing come in, minus where the update puts it.
+            let dt = ((local_now_ms - at) / 1000.0).clamp(0.0, 0.1) as f32;
+            let err: [f32; 3] = core::array::from_fn(|k| p[k] + v[k] * dt - s.state.pos[k]);
+            let len = vec3_len(err);
+            self.catchup = (len.is_finite() && len > 0.01 && len <= CATCHUP_MAX_M).then_some((err, local_now_ms));
+        }
+        if let Some((err, at)) = self.catchup {
+            let k = catch_up_weight(local_now_ms - at);
+            if k <= 0.0 {
+                self.catchup = None;
+            } else {
+                s.state.pos = core::array::from_fn(|i| s.state.pos[i] + err[i] * k);
+            }
+        }
+        self.was_extrapolating = s.extrapolating;
+        self.last_out = Some((s.state.pos, s.state.vel, local_now_ms));
+        Some(s)
+    }
+
+    fn sample_raw(&mut self, local_now_ms: f64) -> Option<SampledPlayerState> {
         let offset = self.peer_clock_offset_ms?;
         let sender_now_ms = local_now_ms - offset;
         let delay = slew_delay(self.delay_used, self.delay_ms(), local_now_ms);
@@ -1069,6 +1119,61 @@ mod timing_tests {
         let s = track.sample(33.0 + 100.0 + 2_000.0).unwrap();
         assert_eq!((s.state.vel, s.state.move_blend_ratio), ([0.0; 3], 0.0));
         assert!((s.state.pos[0] - (0.165 + 5.0 * 0.275)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_late_update_is_eased_in_not_jumped_to() {
+        // Running +x at 6 m/s, 30 Hz; then 300 ms of silence during which the runner stopped dead.
+        let feed = |track: &mut PlayerTrack, upto: usize| {
+            let t0 = Instant::now();
+            for i in 0..upto {
+                let (ts, x, v) = if i < 30 { (1_000.0 + i as f64 * 33.3, i as f32 * 0.2, 6.0) } else { (1_000.0 + 29.0 * 33.3 + 300.0 + (i - 30) as f64 * 33.3, 5.8, 0.0) };
+                track.push(i as u16 + 1, ts as u32, st(x, v), ts - 1_000.0 + 50.0, t0);
+            }
+        };
+        let mut track = PlayerTrack::new();
+        feed(&mut track, 30);
+        let mut local = 29.0 * 33.3 + 50.0;
+        let mut prev = track.sample(local).unwrap().state.pos[0];
+        let (mut worst, mut worst_raw) = (0.0f32, 0.0f32);
+        let mut was_extrapolating = false;
+        // 16 ms frames; the late updates (stopped at 5.8) arrive 300 ms after the last one.
+        for frame in 0..40 {
+            local += 16.0;
+            if frame == 19 {
+                let t0 = Instant::now();
+                for i in 30..36 {
+                    let ts = 1_000.0 + 29.0 * 33.3 + 300.0 + (i - 30) as f64 * 33.3;
+                    track.push(i as u16 + 1, ts as u32, st(5.8, 0.0), local, t0);
+                }
+            }
+            let raw = track.clone().sample_raw(local).unwrap().state.pos[0];
+            let s = track.sample(local).unwrap();
+            was_extrapolating |= s.extrapolating;
+            worst = worst.max((s.state.pos[0] - prev).abs());
+            worst_raw = worst_raw.max((raw - prev).abs());
+            prev = s.state.pos[0];
+        }
+        assert!(was_extrapolating, "the copy ran past the newest update");
+        // Without the ease the copy jumped back by the whole overshoot in one frame.
+        assert!(worst_raw > 0.5, "the test makes a real overshoot: {worst_raw} m");
+        // 6 m/s is 0.1 m a frame; easing the overshoot out adds at most half as much again.
+        assert!(worst < 0.16, "largest step between frames {worst} m");
+
+        // Once eased in, the copy is exactly on the received curve again.
+        let mut twin = PlayerTrack::new();
+        feed(&mut twin, 36);
+        local += CATCHUP_MS;
+        let eased = track.sample(local).unwrap().state.pos[0];
+        assert!((eased - twin.sample(local).unwrap().state.pos[0]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn catch_up_weight_runs_from_one_to_zero() {
+        assert_eq!(catch_up_weight(0.0), 1.0);
+        assert!((catch_up_weight(CATCHUP_MS / 2.0) - 0.5).abs() < 1e-6);
+        assert_eq!(catch_up_weight(CATCHUP_MS), 0.0);
+        assert_eq!(catch_up_weight(1e9), 0.0);
     }
 }
 

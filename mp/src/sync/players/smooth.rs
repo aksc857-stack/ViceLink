@@ -25,8 +25,9 @@ pub struct SmoothStats {
     /// Updates while the sender was idle / moving on foot / in a vehicle.
     modes: [u32; 3],
     window_start: Option<Instant>,
-    /// Copy shots this window: played, most in one frame, not played, lost during a get-out.
-    shots: [u32; 4],
+    /// Copy shots this window: played, most in one frame, not played, lost during a get-out,
+    /// played while the copy's hand did not hold that gun (0.21.0).
+    shots: [u32; 5],
 }
 
 impl SmoothStats {
@@ -62,6 +63,12 @@ impl SmoothStats {
         self.shots[3] += u32::from(skipped);
     }
 
+    /// Shots played while the copy held another gun or none: the game then fires from a stand-in
+    /// gun object of its own instead of the copy's (exe `0x19C5DB0` -> `0x694D10`).
+    pub fn on_shots_without_gun(&mut self, n: u16) {
+        self.shots[4] += u32::from(n);
+    }
+
     pub fn on_teleport(&mut self) {
         self.teleports += 1;
     }
@@ -75,10 +82,13 @@ impl SmoothStats {
         }
         let avg_err = if self.err_n > 0 { self.err_sum / self.err_n as f32 } else { 0.0 };
         let pct = |n: u32| n * 100 / self.states.max(1);
-        let shots = if self.shots == [0; 4] {
+        let shots = if self.shots == [0; 5] {
             String::new()
         } else {
-            format!(", shots played {} (most in one frame {}), not played {}, lost while getting out {}", self.shots[0], self.shots[1], self.shots[2], self.shots[3])
+            format!(
+                ", shots played {} (most in one frame {}, {} without that gun in the copy's hand), not played {}, lost while getting out {}",
+                self.shots[0], self.shots[1], self.shots[4], self.shots[2], self.shots[3]
+            )
         };
         let line = format!(
             "[smooth] {}: {:.1} updates/s, longest gap {} ms, stutters(>250ms) {}, copy error avg {avg_err:.2} m max {:.2} m, teleports {}, buffer delay {:.0} ms, interval {:.0} ms, late {:.0} ms, clock offset {:.0} ms, sender idle {}% moving {}% vehicle {}%{shots}",
@@ -119,9 +129,12 @@ mod tests {
         s.on_error(0.5);
         s.on_error(1.5);
         s.on_teleport();
+        s.on_shots(3, 1, 0);
+        s.on_shots_without_gun(2);
         assert!(s.line_due(t0 + Duration::from_secs(10), || "sam".to_owned(), t).is_none());
         let line = s.line_due(t0 + SMOOTH_LOG_INTERVAL, || "sam".to_owned(), t).expect("due");
         assert!(line.contains("longest gap 400 ms"), "{line}");
+        assert!(line.contains("shots played 3 (most in one frame 3, 2 without that gun in the copy's hand), not played 1"), "{line}");
         assert!(line.contains("stutters(>250ms) 1"), "{line}");
         assert!(line.contains("avg 1.00 m max 1.50 m, teleports 1, buffer delay 120 ms"), "{line}");
         assert!(
