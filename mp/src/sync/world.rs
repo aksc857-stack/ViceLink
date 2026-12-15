@@ -75,6 +75,10 @@ pub struct SyncWorld {
     /// Our zone role (0.18.0), written by the npcs module: `Some(true)` owner with followers,
     /// `Some(false)` follower, `None` neither. The vehicle module shares cars only as an owner.
     pub zone_sharing: Option<bool>,
+    /// 0.21.0: the shared car the local player is getting into (`0` = none), as sent in our
+    /// `EnteringVehicle` state. Written by the player module; the vehicle module holds that copy's
+    /// doors meanwhile (the owner's game plays our entry on its real car and sends the door back).
+    pub local_entering_net_id: u32,
 }
 
 impl SyncWorld {

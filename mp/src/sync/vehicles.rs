@@ -54,7 +54,7 @@ use vicelink_game::vehicle::{
     VehicleSnapshot, VehicleSpawner, WireVehicleState, apply_vehicle, apply_vehicle_looks_detailed,
     classify, clear_vehicle_exclusive_drivers, read_car_parts_with_handle, read_vehicle,
     read_vehicle_exclusive_driver_raw, read_vehicle_looks, read_vehicle_seats,
-    release_vehicle_copy, set_vehicle_exclusive_driver, spawn_vehicle_copy, vdoor,
+    release_vehicle_copy, set_vehicle_exclusive_driver, snap_own_vehicle, spawn_vehicle_copy, vdoor,
     warp_ped_into_passenger_seat_raw, write_neutral_car_inputs,
 };
 use vicelink_mp_proto::{
@@ -83,6 +83,75 @@ pub const REMOTE_VEHICLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Grace silence from the previous owner before taking over seat 0 of their remote copy
 /// (if no `PlayerState` already confirmed they exited the driver seat).
 pub const TAKEOVER_OWNER_SILENCE: Duration = Duration::from_millis(350);
+
+/// 0.21.0: a copy's doors are left alone while we get into it and this long after: the owner's
+/// game plays our entry on its real car (`seat::task_enter_vehicle`, up to `ENTER_TASK_MAX` 6 s),
+/// reads that door open and sends it back, so our copy opened the door after we sat down (host log
+/// 2026-12-15: seated 01:21:08.08, door 0x04 opened 09.82, shut 11.26) and shut the door our own
+/// entry was opening (05.98-08.08). 6 s + 2 s for the round trip; the sender's mask applies after.
+pub const DOOR_ECHO_HOLD: Duration = Duration::from_secs(8);
+
+/// Whether copy `net_id`'s doors are held (we were getting into it within [`DOOR_ECHO_HOLD`]).
+pub fn door_echo_held(echo: Option<(u32, Instant)>, net_id: u32, now: Instant) -> bool {
+    echo.is_some_and(|(id, at)| id == net_id && now.saturating_duration_since(at) < DOOR_ECHO_HOLD)
+}
+
+/// 0.21.0 pause care: the owner's game is paused (their state carries `PAUSED`) and their car has
+/// sent nothing this long: a passenger keeps it going with real physics and sends its state (2026-12-15
+/// host log: zak paused at the controls at 01:21:56, the plane stood still in the air for 23 s).
+pub const CARETAKE_AFTER: Duration = Duration::from_millis(1500);
+/// Bound on one pause care (fail-safe): then we stop sending and say why.
+pub const CARETAKE_MAX: Duration = Duration::from_secs(30 * 60);
+/// The owner is shown as back (no `PAUSED`) but sends no car state this long: stop caring.
+pub const CARETAKE_OWNER_BACK_SILENT: Duration = Duration::from_secs(3);
+/// The owner, back from a pause, takes the car where its passenger left it only from states that
+/// arrived within this window of the resume.
+pub const RESUME_ADOPT_WINDOW_MS: u64 = 5000;
+
+/// Whether we (a passenger, `local_id`) start pause care for a copy whose owner is `owner_id`:
+/// the owner is paused, its car silent for [`CARETAKE_AFTER`], and we have the lowest player id of
+/// the passengers who can do it (`others`: the other passengers, not the owner, not paused), so
+/// exactly one game sends.
+pub fn caretaker_should_take(local_id: u16, owner_id: u16, owner_paused: bool, silence: Duration, others: &[u16]) -> bool {
+    local_id != 0
+        && owner_id != local_id
+        && owner_paused
+        && silence >= CARETAKE_AFTER
+        && others.iter().all(|&p| p == owner_id || local_id < p)
+}
+
+/// Why a pause care ends now (`None`: go on). `owner_back_silent` = the owner is not paused any
+/// more and their car has been silent since.
+pub fn caretake_end(age: Duration, owner_back_silent: Option<Duration>, car_readable: bool) -> Option<&'static str> {
+    if !car_readable {
+        Some("the car is gone here")
+    } else if age >= CARETAKE_MAX {
+        Some("30 min reached")
+    } else if owner_back_silent.is_some_and(|d| d >= CARETAKE_OWNER_BACK_SILENT) {
+        Some("the owner is back but sends no car state")
+    } else {
+        None
+    }
+}
+
+/// A state for a car we care for, from `sender`: hand the car back (`true`) when it is the owner
+/// (back from the pause) or a passenger with a lower id (two started at once); otherwise ignore it.
+pub fn caretake_yields_to(local_id: u16, owner_id: u16, sender: u16) -> bool {
+    sender == owner_id || sender < local_id
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Caretake {
+    net_id: u32,
+    owner_id: u16,
+    entity: u64,
+    since: Instant,
+    owner_back_at: Option<Instant>,
+    last_send: Option<Instant>,
+    sent: u32,
+    /// The copy was spawned by us: it is destroyed on release again once handed back.
+    spawned_here: bool,
+}
 
 /// Short retry delay after an unexpected spawn failure so player vehicles never stay invisible.
 pub const RESPAWN_RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -150,6 +219,9 @@ pub const POST_EXIT_MAX_DURATION: Duration = Duration::from_secs(15);
 /// announced at this rate, below the receivers' 10 s release, so a parked car never vanishes for
 /// others and a late joiner gets it within seconds (test 2: a parked car only appeared on re-entry).
 pub const PARKED_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(2);
+/// 0.21.0 bound on the parked keepalive (it had none: logs showed 4.5 min, 142 packets, ended only
+/// by an event). After this the car is no longer announced; the others drop it 10 s later.
+pub const PARKED_MAX_DURATION: Duration = Duration::from_secs(600);
 /// Snapshot polling rate while parked.
 pub const PARKED_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -1345,7 +1417,7 @@ pub enum PostExitStopReason {
     /// All standard doors (`0..=5`) remained shut (and lights/engine steady) for
     /// [`POST_EXIT_CLOSED_STEADY`] (2 s).
     DoorsClosedSteady,
-    /// Reached [`POST_EXIT_MAX_DURATION`] (15 s) cap.
+    /// Reached [`PARKED_MAX_DURATION`] (the fast phase ends at [`POST_EXIT_MAX_DURATION`]).
     MaxDurationReached,
     /// Another player took over driving this vehicle.
     TakenOverByPeer,
@@ -1453,6 +1525,9 @@ impl PostExitGrace {
     /// Evaluates one observed `(doors_open, flags)` sample at `now` and returns whether to
     /// wait, send now, or stop the grace window.
     pub fn step(&mut self, doors_open: u8, flags: u16, now: Instant) -> PostExitAction {
+        if now.saturating_duration_since(self.started_at) >= PARKED_MAX_DURATION {
+            return PostExitAction::Stop(PostExitStopReason::MaxDurationReached);
+        }
         if self.is_expired(now) {
             self.parked = true;
         }
@@ -1817,6 +1892,14 @@ pub struct VehiclesModule {
     last_assisted_passenger: Option<(u32, u64, u8, Instant)>,
     /// Cooldown timestamp for seat-0 rescue warps on actively-driven remote copies.
     last_seat0_rescue_at: Option<Instant>,
+    /// 0.21.0: the copy we were last seen getting into, and when (see [`DOOR_ECHO_HOLD`]).
+    door_echo: Option<(u32, Instant)>,
+    /// 0.21.0: the car we keep going for its paused owner (see [`CARETAKE_AFTER`]).
+    caretake: Option<Caretake>,
+    /// Other players seated as passengers: player -> vehicle net id.
+    remote_passenger_of: HashMap<u16, u32>,
+    /// Owner side: the newest state another player sent for our car while our game was paused.
+    resume_adopt: Option<(VehicleState, Instant)>,
     /// Effective resolved local seat produced by the latest `step_local_input`.
     last_effective_local_seat: Option<u8>,
 
@@ -1889,6 +1972,10 @@ impl VehiclesModule {
             pending_passenger_warp: None,
             last_assisted_passenger: None,
             last_seat0_rescue_at: None,
+            door_echo: None,
+            caretake: None,
+            remote_passenger_of: HashMap::new(),
+            resume_adopt: None,
             last_effective_local_seat: None,
             remotes: HashMap::new(),
             pending_vehicle_looks: HashMap::new(),
@@ -2101,6 +2188,35 @@ impl VehiclesModule {
             self.counters.states_in_dropped += 1;
             return false;
         }
+        // Pause care: the owner is back (or another passenger with a lower id cares too).
+        let mut handed_back_spawned = false;
+        if let Some(c) = self.caretake
+            && c.net_id == state.net_id
+            && state.owner_id != self.local_player_id
+        {
+            if !caretake_yields_to(self.local_player_id, c.owner_id, state.owner_id) {
+                self.counters.states_in_dropped += 1;
+                return false;
+            }
+            self.caretake = None;
+            handed_back_spawned = c.spawned_here;
+            if let Some(ref log) = self.logger {
+                log.info(format!(
+                    "[sync_vehicles] pause care net_id={:#x}: handed back to #{} after {:.1} s ({} states sent)",
+                    c.net_id,
+                    state.owner_id,
+                    now.saturating_duration_since(c.since).as_secs_f32(),
+                    c.sent
+                ));
+            }
+        }
+        // Owner side: a passenger kept our car going while our game was paused.
+        if self.active_driver.is_some_and(|d| d.net_id == state.net_id)
+            && state.owner_id != self.local_player_id
+            && crate::coop::resumed_within(RESUME_ADOPT_WINDOW_MS)
+        {
+            self.resume_adopt = Some((state, now));
+        }
         // Requirement 2: ignore states for a net id whose owner is us.
         if (self.local_player_id != 0 && state.owner_id == self.local_player_id)
             || self.active_driver.is_some_and(|d| d.net_id == state.net_id)
@@ -2209,6 +2325,11 @@ impl VehiclesModule {
         if let Some((ent, _)) = adopted_local {
             self.local_entity_ids.remove(&ent);
             self.remember_remote_copy_entity(ent, net_id);
+            if handed_back_spawned
+                && let Some(CopyLifecycle::Live { spawned_here, .. }) = self.remotes.get_mut(&net_id).map(|r| &mut r.lifecycle)
+            {
+                *spawned_here = true;
+            }
         }
 
         // Register / update `world.vehicle_copies` (entity 0 while pending spawn).
@@ -2261,10 +2382,12 @@ impl VehiclesModule {
             self.log_info(
                 logger,
                 format!(
-                    "[sync_vehicles] post-exit grace started for net_id={:#x} (doors={:#04x}, max={}s)",
+                    "[sync_vehicles] post-exit grace started for net_id={:#x} (doors={:#04x}, fast up to {}s, then parked keepalive every {}s for at most {}s)",
                     prev.net_id,
                     prev.last_doors_mask.unwrap_or(0),
                     POST_EXIT_MAX_DURATION.as_secs(),
+                    PARKED_KEEPALIVE_INTERVAL.as_secs(),
+                    PARKED_MAX_DURATION.as_secs(),
                 ),
             );
         } else {
@@ -2335,12 +2458,17 @@ impl VehiclesModule {
             self.log_info(logger, line);
         }
 
-        let action = {
+        let (action, now_parked) = {
             let Some(grace) = self.post_exit_grace.as_mut() else {
                 return;
             };
-            grace.step(snap.doors_open, snap.flags, now)
+            let was = grace.is_parked();
+            let a = grace.step(snap.doors_open, snap.flags, now);
+            (a, !was && grace.is_parked())
         };
+        if now_parked {
+            self.log_info(logger, format!("[sync_vehicles] post-exit net_id={net_id:#x}: parked (doors={:#04x}), keepalive every {}s", snap.doors_open & vdoor::STANDARD_MASK, PARKED_KEEPALIVE_INTERVAL.as_secs()));
+        }
 
         match action {
             PostExitAction::Wait => {}
@@ -2454,6 +2582,7 @@ impl VehiclesModule {
             // the owner's `net_id`, NEVER take over, NEVER assign a local `net_id`, NEVER send
             // `VehicleState`, and keep syncing the copy from its owner.
             if seat_idx != 0 {
+                self.maybe_start_caretake(copy_net_id, cur_veh, input, game_ctx, now, logger);
                 self.local_looks_tracker.on_leave_driver_seat();
                 if let Some(prev) = self.active_driver.take() {
                     self.log_info(
@@ -2682,6 +2811,24 @@ impl VehiclesModule {
             }
         }
 
+        // Back from a pause: take the car where the passenger who kept it going left it.
+        if let Some((st, at)) = self.resume_adopt.take()
+            && st.net_id == net_id
+            && now.saturating_duration_since(at) <= Duration::from_millis(RESUME_ADOPT_WINDOW_MS)
+            && let Some((gt, base, rvas, veh_slab)) = game_ctx
+        {
+            let ok = snap_own_vehicle(gt, base, rvas, veh_slab, cur_veh, st.pos, st.rot, st.lin_vel, st.ang_vel);
+            // The snapshot read this frame is from before the move: send from the next one.
+            self.last_send_at = Some(now);
+            self.log_info(
+                logger,
+                format!(
+                    "[sync_vehicles] back from pause: net_id={net_id:#x} taken from #{} at ({:.1}, {:.1}, {:.1}) ok={ok}",
+                    st.owner_id, st.pos[0], st.pos[1], st.pos[2]
+                ),
+            );
+        }
+
         // 4. Send `VehicleState` at 30 Hz (or configured `vehicle_tick_hz`).
         if self.is_send_due(now)
             && let Some(ref snap) = input.snapshot
@@ -2846,6 +2993,95 @@ impl VehiclesModule {
             return Some(seat);
         }
         None
+    }
+
+    /// Passenger of copy `net_id`: start pause care when [`caretaker_should_take`] says so.
+    fn maybe_start_caretake(
+        &mut self,
+        net_id: u32,
+        entity: u64,
+        input: &LocalVehicleInput,
+        game_ctx: Option<(&GameThread, u64, &RvaTable, Option<&PoolSlab>)>,
+        now: Instant,
+        logger: Option<&LogHandle>,
+    ) {
+        if self.caretake.is_some() || game_ctx.is_none() {
+            return;
+        }
+        let Some(rv) = self.remotes.get(&net_id) else { return };
+        let owner = rv.owner_id;
+        let spawned_here = matches!(rv.lifecycle, CopyLifecycle::Live { spawned_here: true, .. });
+        let silence = now.saturating_duration_since(rv.last_rx_at);
+        let others: Vec<u16> = self
+            .remote_passenger_of
+            .iter()
+            .filter(|&(&p, &v)| v == net_id && !crate::coop::player_paused(p))
+            .map(|(&p, _)| p)
+            .collect();
+        if !caretaker_should_take(self.local_player_id, owner, crate::coop::player_paused(owner), silence, &others) {
+            return;
+        }
+        // Our own parked car keeps being announced meanwhile.
+        let grace = self.post_exit_grace.take();
+        self.take_over_remote_copy(net_id, entity, input, game_ctx, logger);
+        self.post_exit_grace = grace;
+        // Not driving: a passenger keeps it going with no inputs.
+        self.active_driver = None;
+        self.caretake = Some(Caretake { net_id, owner_id: owner, entity, since: now, owner_back_at: None, last_send: None, sent: 0, spawned_here });
+        self.log_info(
+            logger,
+            format!(
+                "[sync_vehicles] pause care net_id={net_id:#x}: #{owner}'s game is paused and the car silent for {:.1} s, we keep it going (real physics) and send it",
+                silence.as_secs_f32()
+            ),
+        );
+    }
+
+    /// Pause care, every frame: read the car (no driver inputs), send it, end when due.
+    fn step_caretake_game(
+        &mut self,
+        gt: &GameThread,
+        base: u64,
+        rvas: &RvaTable,
+        outbound: &OutboundSender,
+        now: Instant,
+        logger: Option<&LogHandle>,
+    ) {
+        let Some(mut c) = self.caretake else { return };
+        if crate::coop::player_paused(c.owner_id) {
+            c.owner_back_at = None;
+        } else if c.owner_back_at.is_none() {
+            c.owner_back_at = Some(now);
+        }
+        let due = c.last_send.is_none_or(|t| now.saturating_duration_since(t) >= self.send_interval());
+        let snap = if due {
+            let veh_slab = self.pools.vehicles.as_ref().map(|p| &p.slab);
+            let ped_slab = self.pools.peds.as_ref().map(|p| &p.slab);
+            let opts = ReadVehicleOptions::post_exit(get_script_handle(gt, base, rvas, c.entity));
+            read_vehicle(gt, base, rvas, veh_slab, ped_slab, c.entity, &opts)
+        } else {
+            None
+        };
+        let readable = !due || snap.as_ref().is_some_and(|s| s.model != 0);
+        let back_silent = c.owner_back_at.map(|t| now.saturating_duration_since(t));
+        if let Some(why) = caretake_end(now.saturating_duration_since(c.since), back_silent, readable) {
+            self.caretake = None;
+            self.log_info(
+                logger,
+                format!("[sync_vehicles] pause care net_id={:#x}: stopped ({why}), {} states sent", c.net_id, c.sent),
+            );
+            return;
+        }
+        if let Some(ref snap) = snap {
+            let mut state = snapshot_to_proto_state(snap, c.net_id, self.local_player_id, None);
+            state.controls = VehicleControls::None;
+            if state.is_valid() && outbound.send_vehicle_state(state) {
+                c.sent = c.sent.saturating_add(1);
+                self.counters.states_out += 1;
+            }
+            c.last_send = Some(now);
+        }
+        self.caretake = Some(c);
     }
 
     fn can_take_over_remote(&self, net_id: u32, now: Instant) -> bool {
@@ -3737,6 +3973,16 @@ impl VehiclesModule {
                 .then_with(|| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
         });
 
+        // Doors of the copy we are getting into wait (DOOR_ECHO_HOLD).
+        let entering = world::with_world(|w| w.local_entering_net_id);
+        if entering != 0 {
+            if self.door_echo.is_none_or(|(id, _)| id != entering) {
+                self.log_info(ctx.logger, format!("[sync_vehicles] copy net_id={entering:#x}: getting in, its doors wait until {} s after we sit", DOOR_ECHO_HOLD.as_secs()));
+            }
+            self.door_echo = Some((entering, now));
+        }
+        let door_echo = self.door_echo;
+
         // 3. Apply projected motion & class-gated controls within frame budget (P0).
         let apply_opts = self.apply_opts;
         let veh_slab = self.pools.vehicles.as_ref().map(|p| &p.slab);
@@ -3761,6 +4007,7 @@ impl VehiclesModule {
             };
             let target =
                 proto_state_to_remote_target(&latest.state, latest.send_local_ms, now_ms, false);
+            rv.copy_state.status.doors.held = door_echo_held(door_echo, net_id, now);
             if let Some(report) = apply_vehicle(
                 gt,
                 base,
@@ -4551,6 +4798,10 @@ impl SyncModule for VehiclesModule {
         self.next_counter = 1;
         self.local_entity_ids.clear();
         self.local_doors_open.clear();
+        self.door_echo = None;
+        self.caretake = None;
+        self.remote_passenger_of.clear();
+        self.resume_adopt = None;
         self.active_driver = None;
         self.post_exit_grace = None;
         self.post_exit_cached_veh = 0;
@@ -4630,6 +4881,10 @@ impl SyncModule for VehiclesModule {
         self.next_counter = 1;
         self.local_entity_ids.clear();
         self.local_doors_open.clear();
+        self.door_echo = None;
+        self.caretake = None;
+        self.remote_passenger_of.clear();
+        self.resume_adopt = None;
         self.active_driver = None;
         self.post_exit_grace = None;
         self.post_exit_cached_veh = 0;
@@ -4675,6 +4930,11 @@ impl SyncModule for VehiclesModule {
             }
             InboundMsg::PlayerState { msg, .. } => {
                 if msg.player_id != 0 && msg.player_id != self.local_player_id {
+                    if msg.state.in_vehicle() && msg.state.vehicle_net_id != 0 && msg.state.seat != 0 {
+                        self.remote_passenger_of.insert(msg.player_id, msg.state.vehicle_net_id);
+                    } else {
+                        self.remote_passenger_of.remove(&msg.player_id);
+                    }
                     if !msg.state.in_vehicle() {
                         self.remote_player_driving.insert(msg.player_id, None);
                     } else if msg.state.vehicle_net_id != 0 {
@@ -4790,6 +5050,9 @@ impl SyncModule for VehiclesModule {
                 Some((gt, ctx.title_base, ctx.rvas, veh_slab.as_ref())),
                 ctx.logger,
             );
+
+            // Pause care (0.21.0): a paused owner's car we keep going.
+            self.step_caretake_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, ctx.now, ctx.logger);
 
             // Free tools: spawn, save, repair and tune our car (0.19.0).
             self.step_garage_game(gt, ctx.title_base, ctx.rvas, &local_input, ctx.now, ctx.logger);
@@ -6194,6 +6457,46 @@ mod tests {
         assert!(grace.is_parked());
         let later = t0 + Duration::from_secs(14) + PARKED_KEEPALIVE_INTERVAL;
         assert_eq!(grace.step(vdoor::FRONT_LEFT, vflag::LIGHTS, later), PostExitAction::Send { changed: false });
+        // Bounded (fail-safe): the parked keepalive ends at PARKED_MAX_DURATION.
+        assert_eq!(
+            grace.step(vdoor::FRONT_LEFT, vflag::LIGHTS, t0 + PARKED_MAX_DURATION),
+            PostExitAction::Stop(PostExitStopReason::MaxDurationReached)
+        );
+    }
+
+    #[test]
+    fn pause_care_one_passenger_after_bounded_silence_and_hands_back() {
+        let ms = Duration::from_millis;
+        // Owner #2 paused, car silent 1.5 s: we (#1) take it; not before, not if not paused.
+        assert!(caretaker_should_take(1, 2, true, CARETAKE_AFTER, &[]));
+        assert!(!caretaker_should_take(1, 2, true, ms(1499), &[]));
+        assert!(!caretaker_should_take(1, 2, false, ms(60_000), &[]));
+        assert!(!caretaker_should_take(2, 2, true, ms(60_000), &[]));
+        assert!(!caretaker_should_take(0, 2, true, ms(60_000), &[]));
+        // Two passengers: only the lowest id sends (the owner in the list does not count).
+        assert!(caretaker_should_take(1, 2, true, ms(2000), &[3, 2]));
+        assert!(!caretaker_should_take(3, 2, true, ms(2000), &[1]));
+        // Hand back to the owner, or to a lower-id passenger; ignore a higher one.
+        assert!(caretake_yields_to(3, 2, 2));
+        assert!(caretake_yields_to(3, 2, 1));
+        assert!(!caretake_yields_to(1, 2, 3));
+        // Bounded end, with the reason.
+        assert_eq!(caretake_end(ms(1000), None, true), None);
+        assert_eq!(caretake_end(ms(1000), Some(ms(2999)), true), None);
+        assert_eq!(caretake_end(ms(1000), Some(CARETAKE_OWNER_BACK_SILENT), true), Some("the owner is back but sends no car state"));
+        assert_eq!(caretake_end(CARETAKE_MAX, None, true), Some("30 min reached"));
+        assert_eq!(caretake_end(ms(1000), None, false), Some("the car is gone here"));
+    }
+
+    #[test]
+    fn door_echo_hold_is_per_copy_and_bounded() {
+        let t0 = Instant::now();
+        let echo = Some((0x20008, t0));
+        assert!(door_echo_held(echo, 0x20008, t0 + Duration::from_millis(1740)));
+        assert!(door_echo_held(echo, 0x20008, t0 + Duration::from_millis(3180)));
+        assert!(!door_echo_held(echo, 0x20008, t0 + DOOR_ECHO_HOLD));
+        assert!(!door_echo_held(echo, 0x20001, t0));
+        assert!(!door_echo_held(None, 0x20008, t0));
     }
 
     #[test]

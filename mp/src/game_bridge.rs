@@ -206,12 +206,32 @@ impl GameTickContext {
     /// cutscene hold (`MISC::SET_GAME_PAUSED(false)`, handler `0x3E906E0`).
     pub fn on_pause_safe_tick(&self) {
         let _step = crate::diag::pause_tick();
-        if crate::coop::on_pause_safe_tick() {
+        if crate::coop::on_pause_safe_tick(|| self.pause_sources()) {
             // SAFETY: the pause-safe callsite runs on the game's main thread (it calls the main tick).
             let game = unsafe { GameThread::assert_current_thread() };
             let f = self.rvas.get("native.set_game_paused").unwrap_or(0x03E9_06E0);
             let _ = vicelink_game::natives::call(&game, self.title_base, f, &[vicelink_game::natives::Arg::Bool(false)]);
         }
+    }
+}
+
+impl GameTickContext {
+    /// What holds the game paused, read-only (build 1.0.2.1, `0xb0c990` skips the main tick when
+    /// any is set): `user` = byte `0xABBE2E0` (set from request `0x744627A` by `0x2226a50`, the
+    /// `SET_GAME_PAUSED` impl `0x3e96360`), `flags` = `g_is_game_paused` `0x7446278` (bit 1/2 from the
+    /// pause-handle pool `0x22269b0`, 1 also from focus loss `0x878890`), `latched` = `0xABBE2E1`
+    /// (copy of `0x7446279`, latched in the timer update `0x22265c3`).
+    fn pause_sources(&self) -> String {
+        // The two bytes next to the flag are build-specific: read only on the build they were found in.
+        let known_build = self.rvas.g_is_game_paused == 0x0744_6278;
+        let b = |rva: u64| if rva == 0 || (!known_build && rva != self.rvas.g_is_game_paused) { None } else { veh_read::<u8>((self.title_base as usize).wrapping_add(rva as usize)) };
+        let f = |v: Option<u8>| v.map_or_else(|| "?".to_string(), |x| format!("{x:#04x}"));
+        format!(
+            "user={} flags={} latched={}",
+            f(b(0x0ABB_E2E0)),
+            f(b(self.rvas.g_is_game_paused)),
+            f(b(0x0ABB_E2E1))
+        )
     }
 }
 

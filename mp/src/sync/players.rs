@@ -1300,7 +1300,13 @@ impl SyncModule for PlayerSyncModule {
             PushOutcome::Added | PushOutcome::Jumped => {
                 self.diag.states_in = self.diag.states_in.saturating_add(1);
                 remote.smooth.on_state(rx_at, remote.track.sender_mode());
-                crate::coop::set_player_paused(player_id, msg.state.flags & pflag::PAUSED != 0);
+                let paused = msg.state.flags & pflag::PAUSED != 0;
+                if paused != crate::coop::player_paused(player_id)
+                    && let Some(log) = self.logger.as_ref()
+                {
+                    log.info(format!("[pause] '{}' (#{player_id}): {}", remote.name, if paused { "their game is paused" } else { "their game is back" }));
+                }
+                crate::coop::set_player_paused(player_id, paused);
                 let desc = describe_player_state(&msg.state);
                 if remote.last_logged_state.as_deref() != Some(desc.as_str()) {
                     let line = format!("[remote] '{}' (#{player_id}): {desc}", remote.name);
@@ -1484,6 +1490,8 @@ impl SyncModule for PlayerSyncModule {
                     out_state.vehicle_net_id = net_id;
                     out_state.seat = seat;
                 }
+                let entering = if out_state.state_id == PlayerDiscreteState::EnteringVehicle { out_state.vehicle_net_id } else { 0 };
+                with_world(|w| w.local_entering_net_id = entering);
                 let clip = vicelink_game::ped::read_ped_clip_ammo(gt, &ped_ctx, local.entity_id);
                 out_state.shots = self.local_shots.step(&out_state, clip, local_now_ms);
                 let desc = describe_player_state(&out_state);

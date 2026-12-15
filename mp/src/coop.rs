@@ -107,6 +107,9 @@ pub fn pause_tick_ready() -> bool {
     PAUSE_TICK_READY.load(Ordering::Acquire)
 }
 static MAIN_TICK_MS: AtomicU64 = AtomicU64::new(0);
+/// 0.21.0: our game is paused (main tick stopped for [`PAUSED_AFTER_MS`]); when it came back.
+static LOCAL_PAUSED_SINCE_MS: AtomicU64 = AtomicU64::new(0);
+static RESUMED_MS: AtomicU64 = AtomicU64::new(0);
 static PAUSED_SENT_MS: AtomicU64 = AtomicU64::new(0);
 static HOLD_SCENE: AtomicU32 = AtomicU32::new(0);
 static HOLD_SINCE_MS: AtomicU64 = AtomicU64::new(0);
@@ -172,7 +175,13 @@ pub fn link(out: Option<(OutboundSender, Option<LogHandle>)>) {
 
 /// Main tick: alive, and the state we just sent (repeated while paused).
 pub fn note_main_tick(sent: Option<PlayerState>) {
-    MAIN_TICK_MS.store(now_ms(), Ordering::Release);
+    let now = now_ms();
+    MAIN_TICK_MS.store(now, Ordering::Release);
+    let since = LOCAL_PAUSED_SINCE_MS.swap(0, Ordering::AcqRel);
+    if since != 0 {
+        RESUMED_MS.store(now, Ordering::Release);
+        log(format!("[pause] our game is back after {:.1} s", now.saturating_sub(since) as f64 / 1000.0));
+    }
     if let Some(s) = sent {
         pick_progress(s.model_hash);
     }
@@ -397,10 +406,25 @@ pub fn paused_state(mut s: PlayerState) -> PlayerState {
     s
 }
 
-/// Runs every frame from `pause_safe_tick`, paused or not. Returns `true` when the caller must
-/// unpause the game now (a hold ended).
-pub fn on_pause_safe_tick() -> bool {
+/// Our game paused within the last `window_ms`, or is still paused/resuming right now (main tick
+/// not seen for [`PAUSED_AFTER_MS`]). Order-free: true on the first resumed frame either side of
+/// [`note_main_tick`].
+pub fn resumed_within(window_ms: u64) -> bool {
     let now = now_ms();
+    let main_at = MAIN_TICK_MS.load(Ordering::Acquire);
+    let resumed = RESUMED_MS.load(Ordering::Acquire);
+    (main_at != 0 && now.saturating_sub(main_at) >= PAUSED_AFTER_MS) || (resumed != 0 && now.saturating_sub(resumed) <= window_ms)
+}
+
+/// Runs every frame from `pause_safe_tick`, paused or not. Returns `true` when the caller must
+/// unpause the game now (a hold ended). `sources` names what paused the game (logged once).
+pub fn on_pause_safe_tick(sources: impl FnOnce() -> String) -> bool {
+    let now = now_ms();
+    let main_at = MAIN_TICK_MS.load(Ordering::Acquire);
+    if main_at != 0 && now.saturating_sub(main_at) >= PAUSED_AFTER_MS && LOCAL_PAUSED_SINCE_MS.load(Ordering::Acquire) == 0 {
+        LOCAL_PAUSED_SINCE_MS.store(main_at, Ordering::Release);
+        log(format!("[pause] our game is paused (no main tick for {} ms): {}", now - main_at, sources()));
+    }
     let step = pause_step(
         now,
         MAIN_TICK_MS.load(Ordering::Acquire),
