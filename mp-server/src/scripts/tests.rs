@@ -329,11 +329,34 @@ fn manifests_must_name_known_permissions() {
 }
 
 #[test]
+fn on_race_gets_the_moment_the_numbers_and_the_track() {
+    let dir = folder("race");
+    // On a finish (what 3): tells the racer the track name.
+    let wat = r#"(module
+        (import "vicelink" "event_str" (func $str (param i32 i32 i32) (result i32)))
+        (import "vicelink" "send_chat" (func $say (param i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (func (export "on_race") (param $what i32) (param $race i32) (param $p i32) (param $a i32) (param $b i32)
+            (if (i32.ne (local.get $what) (i32.const 3)) (then (return)))
+            (if (i32.ne (local.get $a) (i32.const 1)) (then (return)))
+            (drop (call $say (local.get $p) (i32.const 100) (call $str (i32.const 0) (i32.const 100) (i32.const 32))))))"#;
+    put(&dir, "a", wat, r#""chat""#);
+    let t0 = Instant::now();
+    let (mut h, _) = host(&dir, &["a"], Limits::default(), t0);
+    let mut w = one_player();
+    let race = |what: i32, a: i32| Event::Race { what, race: 4, player: 1, a, b: 83_000, track: "Dock Run", reason: "" };
+    assert!(h.dispatch(race(race_what::CHECKPOINT, 1), &mut w, t0).actions.is_empty());
+    let out = h.dispatch(race(race_what::FINISH, 1), &mut w, t0);
+    assert_eq!(out.actions, vec![Action::Tell { to: 1, text: "Dock Run".into() }]);
+}
+
+#[test]
 fn scripts_for_a_newer_api_ask_for_a_server_update() {
     assert!(parse_manifest("api = 1\npermissions = []", "w").is_ok());
     // Unknown things of a newer API (here after the api line or before it) say "update", not "unknown".
-    let e = parse_manifest("permissions = [\"world\"]\napi = 2", "w").unwrap_err();
-    assert!(e.contains("needs scripting API 2") && e.contains("update the server"), "{e}");
+    let e = parse_manifest("permissions = [\"world\"]\napi = 3", "w").unwrap_err();
+    assert!(e.contains("needs scripting API 3") && e.contains("update the server"), "{e}");
+    assert!(parse_manifest("api = 2\npermissions = []", "w").is_ok(), "API 2: races");
     assert!(parse_manifest("api = 0\npermissions = []", "w").unwrap_err().contains("whole number from 1"));
     assert!(parse_manifest("api = x\npermissions = []", "w").unwrap_err().contains("whole number from 1"));
 }

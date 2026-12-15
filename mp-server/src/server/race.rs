@@ -32,6 +32,7 @@ use vicelink_mp_proto::caps;
 
 use super::zone::WORLD;
 use super::{Datagram, Server};
+use crate::scripts::race_what;
 use crate::session_events::{
     encode_race_back, encode_race_countdown, encode_race_end, encode_race_finish, encode_race_grid, encode_race_invite, encode_race_lobby,
     encode_race_progress, encode_race_public, encode_race_standings, encode_race_track, perm, race_kind, race_status,
@@ -83,6 +84,8 @@ const DECLINE_BLOCK: Duration = Duration::from_secs(600);
 const REINVITE_GAP: Duration = Duration::from_secs(30);
 /// A racer who drops out mid-race gets their place back on rejoining within this.
 const REJOIN_TTL: Duration = Duration::from_secs(30);
+/// Why an invitation ended when its time ran out (only these may be invited again).
+const NO_ANSWER: &str = "no answer";
 const WATCH_EVERY: Duration = Duration::from_millis(250);
 const STANDINGS_EVERY: Duration = Duration::from_secs(1);
 /// Race zones are this plus the race number.
@@ -268,6 +271,8 @@ pub struct Race {
     pub finished: u8,
     pub first_done: Option<Instant>,
     reminded: bool,
+    /// `/race reinvite` was used (once per race).
+    reinvited: bool,
     next_watch: Option<Instant>,
     next_standings: Option<Instant>,
 }
@@ -466,6 +471,7 @@ impl Server {
             "open" => self.race_open(sender, &args, now),
             "quick" => self.race_quick(sender, &args, now),
             "invite" => self.race_invite(sender, &args, now),
+            "reinvite" => self.race_reinvite(sender, now),
             "accept" | "yes" => self.race_answer(sender, true, &args.join(" "), now),
             "deny" | "no" => self.race_answer(sender, false, &args.join(" "), now),
             "join" => self.race_join(sender, args.first().and_then(|a| a.parse().ok()), now),
@@ -478,7 +484,7 @@ impl Server {
             "new" | "point" | "undo" | "laps" | "save" | "cancel" | "delete" => self.race_track_edit(sender, &sub, &args, perms, now),
             _ => self.tell(
                 sender,
-                "Races: /race open <track> [public] [laps N], /race quick <x> <y> <z>, /race invite <who> ..., /race join <race>, /race accept, /race deny, /race leave, /race list, /race tracks, /race new <name>",
+                "Races: /race open <track> [public] [laps N], /race quick <x> <y> <z>, /race invite <who> ..., /race reinvite, /race join <race>, /race accept, /race deny, /race leave, /race list, /race tracks, /race new <name>",
                 now,
             ),
         }
@@ -510,6 +516,7 @@ impl Server {
             finished: 0,
             first_done: None,
             reminded: false,
+            reinvited: false,
             next_watch: None,
             next_standings: None,
         });
@@ -541,6 +548,7 @@ impl Server {
         let (rid, zone, tname) = (self.races.running[ri].id, self.races.running[ri].zone, self.races.running[ri].track.name.clone());
         self.cfg.logger.info(format!("[race] {} opened race {rid} on '{tname}' ({}{})", self.name_of(sender), if laps == 0 { "sprint".into() } else { format!("{laps} laps") }, if public { ", public" } else { "" }));
         let mut out = self.set_zone(sender, zone, now);
+        out.extend(self.scripts_on_race(race_what::OPEN, rid, sender, i32::from(public), 0, &tname, "", now));
         out.extend(self.send_track(ri, sender, now));
         if public {
             out.extend(self.offer_public(ri, now));
@@ -583,7 +591,8 @@ impl Server {
         };
         let rid = self.races.running[ri].id;
         self.cfg.logger.info(format!("[race] {} opened quick race {rid}, {d:.0} m", self.name_of(sender)));
-        let mut out = self.send_track(ri, sender, now);
+        let mut out = self.scripts_on_race(race_what::OPEN, rid, sender, 0, 0, "Quick race", "", now);
+        out.extend(self.send_track(ri, sender, now));
         out.extend(self.send_lobby(ri, now));
         out.extend(self.tell(sender, &format!("Quick race to your map point ({d:.0} m): invite players near you (/race invite <who> ...)"), now));
         out
@@ -654,6 +663,42 @@ impl Server {
             line.push_str(&format!("Not invited: {}", refused.join("; ")));
         }
         out.extend(self.tell(sender, &line, now));
+        out.extend(self.send_lobby(ri, now));
+        out
+    }
+
+    /// `/race reinvite`: once per race, the players who did not answer get the invitation again.
+    fn race_reinvite(&mut self, sender: u16, now: Instant) -> Vec<Datagram> {
+        let Some(ri) = self.races.running.iter().position(|r| r.organizer == sender && r.stage == Stage::Lobby) else {
+            return self.tell(sender, "You have no race waiting to start", now);
+        };
+        if self.races.running[ri].reinvited {
+            return self.tell(sender, "You can invite again only once per race", now);
+        }
+        let quiet: Vec<u16> = self.races.running[ri]
+            .invites
+            .iter()
+            .filter(|(_, (_, why))| why.as_deref() == Some(NO_ANSWER))
+            .map(|(id, _)| *id)
+            .filter(|id| self.clients.iter().any(|c| c.id == *id) && self.race_busy(*id).is_none())
+            .collect();
+        if quiet.is_empty() {
+            return self.tell(sender, "Nobody to invite again (only those who did not answer, and are free)", now);
+        }
+        self.races.running[ri].reinvited = true;
+        let (rid, kind, laps, tname, racers) = {
+            let r = &self.races.running[ri];
+            (r.id, r.kind, r.laps, r.track.name.clone(), r.racers.len() as u8)
+        };
+        let mut out = Vec::new();
+        let mut names = Vec::new();
+        for id in quiet {
+            self.races.running[ri].invites.insert(id, (now + INVITE_TTL, None));
+            self.races.invited_at.insert((sender, id), now);
+            out.extend(self.send_race(id, encode_race_invite(rid, sender, INVITE_TTL.as_secs() as u8, kind, laps, racers, MAX_RACERS as u8, &tname), now));
+            names.push(self.name_of(id));
+        }
+        out.extend(self.tell(sender, &format!("Invited again: {}", names.join(", ")), now));
         out.extend(self.send_lobby(ri, now));
         out
     }
@@ -772,6 +817,8 @@ impl Server {
         let (rid, n) = (r.id, r.racers.len());
         self.cfg.logger.info(format!("[race] race {rid}: count started with {n} racers"));
         out.extend(self.tell_race(ri, &encode_race_countdown(rid, COUNTDOWN.as_millis() as u32), now));
+        let tname = self.races.running[ri].track.name.clone();
+        out.extend(self.scripts_on_race(race_what::START, rid, 0, n as i32, 0, &tname, "", now));
         out
     }
 
@@ -800,6 +847,8 @@ impl Server {
         me.next += 1;
         let next = me.next;
         let mut out = self.send_race(sender, encode_race_progress(rid, next as u16, true), now);
+        let tname = self.races.running[ri].track.name.clone();
+        out.extend(self.scripts_on_race(race_what::CHECKPOINT, rid, sender, n as i32, total as i32, &tname, "", now));
         if next >= total {
             out.extend(self.race_finish(ri, sender, now));
         }
@@ -826,6 +875,8 @@ impl Server {
             self.races.book.save();
         }
         let mut out = self.tell_race(ri, &encode_race_finish(rid, id, place, ms), now);
+        let tname = self.races.running[ri].track.name.clone();
+        out.extend(self.scripts_on_race(race_what::FINISH, rid, id, i32::from(place), ms.min(i32::MAX as u32) as i32, &tname, "", now));
         if self.races.running[ri].racers.iter().all(|x| x.done.is_some()) {
             out.extend(self.race_end(ri, "Everyone finished", now));
         }
@@ -906,6 +957,7 @@ impl Server {
             }
         }
         self.races.gone.retain(|_, g| g.race != r.id);
+        out.extend(self.scripts_on_race(race_what::END, r.id, 0, done.len() as i32, 0, &r.track.name, reason, now));
         out
     }
 
@@ -930,12 +982,21 @@ impl Server {
             Stage::Lobby => {
                 let r = &mut self.races.running[ri];
                 let mut changed = false;
-                for (until, why) in r.invites.values_mut() {
+                let mut silent = Vec::new();
+                for (id, (until, why)) in r.invites.iter_mut() {
                     if why.is_none() && now >= *until {
-                        *why = Some("no answer".into());
+                        *why = Some(NO_ANSWER.into());
+                        silent.push(*id);
                         changed = true;
                     }
                 }
+                let (org, can_again) = (r.organizer, !r.reinvited);
+                if !silent.is_empty() {
+                    let names: Vec<String> = silent.iter().map(|id| self.name_of(*id)).collect();
+                    let hint = if can_again { " (/race reinvite asks them once more)" } else { "" };
+                    out.extend(self.tell(org, &format!("No answer from {}{hint}", names.join(", ")), now));
+                }
+                let r = &mut self.races.running[ri];
                 let late: Vec<u16> = r.racers.iter().filter(|x| !x.ready && now >= x.arrive_by).map(|x| x.id).collect();
                 for id in late {
                     out.extend(self.race_drop(ri, id, &format!("You didn't reach the start within {} s", ARRIVE_TTL.as_secs()), false, now));
@@ -1549,6 +1610,12 @@ mod tests {
             s.later(31_000);
             let out = s.tick();
             assert!(session(&out, 1).iter().any(|e| matches!(e, SessionEvent::RaceLobby { players, .. } if players.iter().any(|(_, st)| *st == race_status::DECLINED))), "Bo did not answer");
+            assert!(has_line(&out, 1, "No answer from Bo (/race reinvite"), "{:?}", lines(&out, 1));
+            let out = s.say(1, "/race reinvite");
+            assert!(session(&out, 2).iter().any(|e| matches!(e, SessionEvent::RaceInvite { .. })), "Bo asked once more");
+            let out = s.say(1, "/race reinvite");
+            assert!(has_line(&out, 1, "only once"));
+            let _ = s.say(2, "/race no");
             s.later(15_000);
             let out = s.tick();
             assert!(session(&out, 3).iter().any(|e| matches!(e, SessionEvent::RaceEnd { reason, .. } if reason.contains("didn't reach the start"))), "Cy never came");

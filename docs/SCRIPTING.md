@@ -117,7 +117,8 @@ These hold for every Vice Link version and every future API:
 
 | API | Server version | Added |
 |:--|:--|:--|
-| 1 | 0.20.0 | Everything on this page. |
+| 1 | 0.20.0 | Everything on this page except `on_race`. |
+| 2 | 0.21.0 | `on_race`: races opening, starting, checkpoints, finishes and ends. |
 
 ## The ABI
 
@@ -137,6 +138,7 @@ Every export is optional. The script must export `memory` if it uses any call wi
 | `on_chat` | `(id) -> i32` | A public chat line. Text: `event_str(0)`. Return `1` to block it (nobody sees it, later scripts do not get it), `0` to let it through. |
 | `on_command` | `(id) -> i32` | A `/command` the server itself does not know. Command, lowercase, without `/`: `event_str(0)`; the rest: `event_str(1)`. Return `1` if this script handled it (later scripts do not get it), `0` if not (if no script takes it the player gets "Unknown command"). Server commands (`/login`, `/w`, `/pay`, ...) never reach scripts. |
 | `on_death` | `(victim, killer, weapon)` | A player died. `killer` is a player the server vouches for (PvP rules and duels checked), else `0`. `weapon` is the game's weapon hash. |
+| `on_race` | `(what, race, player, a, b)` | API 2. A race moment. `what`: `0` opened (`player` organizes, `a` = 1 if open to everyone), `1` the count started (`a` = racers), `2` `player` passed checkpoint `a` (from 0) of `b`, `3` `player` finished in place `a` after `b` ms, `4` ended (`a` = how many finished; the reason: `event_str(1)`). Track name: `event_str(0)`. `player` is `0` for `1` and `4`. |
 | `on_tick` | `()` | Once a second. |
 | `on_timer` | `(tag)` | A timer set with `timer_set` is due. |
 

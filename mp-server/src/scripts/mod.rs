@@ -77,6 +77,22 @@ pub enum Event<'a> {
     Command { id: u16, cmd: &'a str, args: &'a str },
     /// `victim` died; `killer` is a player the server vouches for, or 0.
     Death { victim: u16, killer: u16, weapon: u32 },
+    /// A race moment (API 2): `what` is [`race_what`]; `a`/`b` depend on it. `track`: its name.
+    Race { what: i32, race: u32, player: u16, a: i32, b: i32, track: &'a str, reason: &'a str },
+}
+
+/// [`Event::Race`] moments, as `on_race` gets them.
+pub mod race_what {
+    /// Opened: `player` organizes; `a` = 1 if open to everyone.
+    pub const OPEN: i32 = 0;
+    /// The count started: `a` = racers.
+    pub const START: i32 = 1;
+    /// `player` passed checkpoint `a` (from 0) of `b`.
+    pub const CHECKPOINT: i32 = 2;
+    /// `player` finished in place `a` after `b` ms.
+    pub const FINISH: i32 = 3;
+    /// Ended (or called off): `a` = how many finished. Reason: `event_str(1)`.
+    pub const END: i32 = 4;
 }
 
 /// What an event came to.

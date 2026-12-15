@@ -79,6 +79,15 @@ impl Server {
         self.run_script_event(Event::Join { id, number, name: &name }, now).1
     }
 
+    /// A race moment ([`crate::scripts::race_what`]); `reason` only for `END`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn scripts_on_race(&mut self, what: i32, race: u32, player: u16, a: i32, b: i32, track: &str, reason: &str, now: Instant) -> Vec<Datagram> {
+        if !self.scripts.is_active() {
+            return Vec::new();
+        }
+        self.run_script_event(Event::Race { what, race, player, a, b, track, reason }, now).1
+    }
+
     /// A player left (end of `remove_client`).
     pub(super) fn scripts_on_leave(&mut self, id: u16, now: Instant) -> Vec<Datagram> {
         if !self.scripts.is_active() {

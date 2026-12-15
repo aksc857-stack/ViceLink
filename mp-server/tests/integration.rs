@@ -1263,3 +1263,53 @@ fn udp_player_pose_relay_and_capability_isolation() {
 
     handle.stop().unwrap();
 }
+
+/// Races over real UDP sockets (0.21.0): three mods that can race. Ana opens a race on a saved
+/// track and invites Bo and Cy at once; Bo says yes and moves into the race's zone, so Cy, still
+/// in the world, is told Ana and Bo are out of sight.
+#[test]
+fn race_invites_and_zones_over_udp() {
+    let dir = std::env::temp_dir().join(format!("vl_race_udp_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let races = dir.join("races.txt");
+    std::fs::write(&races, "track\tDock Run\ttest\t0\t0.0,0.0,10.0;0.0,150.0,10.0;0.0,300.0,10.0\n").unwrap();
+    let port = alloc_test_port();
+    let handle = start(Config { name: "Race UDP Test".into(), port, races_file: Some(races), roster_interval: Duration::from_secs(30), ..Config::default() })
+        .expect("start server");
+    let all = caps::ALL_V3 | caps::RACE;
+    let mut ana = TestClient::new(handle.port());
+    let mut bo = TestClient::new(handle.port());
+    let mut cy = TestClient::new(handle.port());
+    let a = ana.join(1, "Ana", all).player_id;
+    let b = bo.join(2, "Bo", all).player_id;
+    let _c = cy.join(3, "Cy", all).player_id;
+
+    // Reads for `ms`, answering acks and pings; returns the server's session events per client.
+    fn pump(clients: &mut [&mut TestClient], ms: u64) -> Vec<Vec<SessionEvent>> {
+        let mut got = vec![Vec::new(); clients.len()];
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until {
+            for (i, c) in clients.iter_mut().enumerate() {
+                c.flush_reliable();
+                if let Some(p) = c.recv_one(Duration::from_millis(5)) {
+                    got[i].extend(c.handle_incoming_reliable(&p).iter().filter_map(decode_session_event));
+                }
+            }
+        }
+        got
+    }
+    let _ = pump(&mut [&mut ana, &mut bo, &mut cy], 200);
+    ana.enqueue_reliable(EventPayload::Chat { text: "/race open Dock Run".into() });
+    ana.enqueue_reliable(EventPayload::Chat { text: "/race invite Bo Cy".into() });
+    let got = pump(&mut [&mut ana, &mut bo, &mut cy], 600);
+    assert!(got[0].iter().any(|e| matches!(e, SessionEvent::RaceTrack { points, .. } if points.len() == 3)), "Ana got the track: {:?}", got[0]);
+    for (i, who) in [(1, "Bo"), (2, "Cy")] {
+        assert!(got[i].iter().any(|e| matches!(e, SessionEvent::RaceInvite { from, track, .. } if *from == a && track == "Dock Run")), "{who} invited: {:?}", got[i]);
+    }
+    bo.enqueue_reliable(EventPayload::Chat { text: "/race accept".into() });
+    let got = pump(&mut [&mut ana, &mut bo, &mut cy], 600);
+    assert!(got[1].iter().any(|e| matches!(e, SessionEvent::RaceGrid { .. })), "Bo got a grid spot: {:?}", got[1]);
+    assert!(got[0].iter().any(|e| matches!(e, SessionEvent::RaceLobby { players, .. } if players.iter().any(|(id, _)| *id == b))), "Ana sees Bo in the lobby");
+    assert!(got[2].contains(&SessionEvent::ZoneShown { player: a }) || got[2].contains(&SessionEvent::ZoneHidden { player: b }), "Cy is told Bo left sight: {:?}", got[2]);
+    handle.stop().unwrap();
+}

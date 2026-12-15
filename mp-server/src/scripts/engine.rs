@@ -53,7 +53,7 @@ pub struct Manifest {
 
 /// The scripting API this server offers. Raised only when something is added; nothing is ever
 /// taken away, so a script written for any earlier API keeps running on every newer server.
-pub const SCRIPT_API: u32 = 1;
+pub const SCRIPT_API: u32 = 2;
 
 /// Reads the manifest: `key = "text"` and `permissions = ["chat", ...]` lines, `#` comments.
 pub fn parse_manifest(text: &str, fallback_name: &str) -> Result<Manifest, String> {
@@ -122,6 +122,7 @@ struct Live {
     command: Option<TypedFunc<i32, i32>>,
     tick: Option<TypedFunc<(), ()>>,
     death: Option<TypedFunc<(i32, i32, i32), ()>>,
+    race: Option<TypedFunc<(i32, i32, i32, i32, i32), ()>>,
     timer: Option<TypedFunc<i32, ()>>,
 }
 
@@ -344,6 +345,7 @@ impl ScriptHost {
             command: get(&instance, &store, "on_command")?,
             tick: get(&instance, &store, "on_tick")?,
             death: get(&instance, &store, "on_death")?,
+            race: get(&instance, &store, "on_race")?,
             timer: get(&instance, &store, "on_timer")?,
             store,
         });
@@ -399,6 +401,11 @@ impl ScriptHost {
                 }
                 Event::Death { victim, killer, weapon } => {
                     s.call(|l| l.death, (id(victim), id(killer), weapon as i32), Default::default(), world, now, limits, logger, &mut out.actions);
+                    false
+                }
+                Event::Race { what, race, player, a, b, track, reason } => {
+                    let r = i32::try_from(race).unwrap_or(i32::MAX);
+                    s.call(|l| l.race, (what, r, id(player), a, b), [track.to_owned(), reason.to_owned()], world, now, limits, logger, &mut out.actions);
                     false
                 }
             };
