@@ -27,7 +27,7 @@ use vicelink_mp_proto::{
     RADIO_TIME_JUMP_MS, VehicleRadio,
 };
 
-use crate::logger::LogHandle;
+use crate::logger::{LineThrottle, LogHandle};
 
 // ---------------------------------------------------------------------------
 // Verified GTA VI Xbox Series 1.0.2.1 radio offsets, constants, and RVAs
@@ -451,7 +451,13 @@ pub struct RadioController {
     stations: Vec<(u32, RadioTrackState)>,
     missing_rva_mask: u32,
     log_window: Option<(Instant, u32)>,
+    /// The last force/seek line's (station, target in 1/100 s) and its repeat throttle (0.21.0:
+    /// one seek to the same 200.18 s every 4 s filled the log).
+    track_log: Option<((u32, i64), LineThrottle)>,
 }
+
+/// The same force/seek (station and target) is logged at most this often.
+const TRACK_LOG_EVERY: Duration = Duration::from_secs(60);
 
 impl RadioController {
     pub fn new() -> Self {
@@ -463,6 +469,19 @@ impl RadioController {
         self.stations.clear();
         self.missing_rva_mask = 0;
         self.log_window = None;
+        self.track_log = None;
+    }
+
+    /// A force/seek line: the same station and target again within [`TRACK_LOG_EVERY`] is counted, not written.
+    fn log_track(&mut self, now: Instant, logger: Option<&LogHandle>, station: u32, target_s: f64, msg: String) {
+        let key = (station, (target_s * 100.0).round() as i64);
+        if self.track_log.as_ref().is_none_or(|(k, _)| *k != key) {
+            self.track_log = Some((key, LineThrottle::default()));
+        }
+        let Some((_, t)) = self.track_log.as_mut() else { return };
+        let Some(skipped) = t.pass(now, TRACK_LOG_EVERY) else { return };
+        let msg = if skipped > 0 { format!("{msg} (same station and target {skipped} more times since the last line)") } else { msg };
+        self.log_rate_limited(now, logger, &msg);
     }
 
     fn log_missing_once(&mut self, bit: u8, logger: Option<&LogHandle>, msg: &str) {
@@ -868,10 +887,12 @@ impl RadioController {
                         if ok {
                             applied_count += 1;
                         }
-                        self.log_rate_limited(
+                        self.log_track(
                             now,
                             logger,
-                            &format!(
+                            w.station_hash,
+                            target_s,
+                            format!(
                                 "station {:#010x} (veh {:#x}) forced track {sound_hash:#010x} (list {list_hash:#010x}) @ {target_s:.2}s (ok={ok})",
                                 w.station_hash, w.net_id
                             ),
@@ -899,14 +920,20 @@ impl RadioController {
                     if ok {
                         applied_count += 1;
                     }
-                    self.log_rate_limited(
+                    // The sender's own reading and its age: a target that never moves is a
+                    // reading that never moves (0.20.0: 19 seeks to 200.18 s), or one too old.
+                    self.log_track(
                         now,
                         logger,
-                        &format!(
-                            "station {:#010x} (veh {:#x}) seek -> {target_s:.2}s (drift {:+.0} ms, ok={ok})",
+                        w.station_hash,
+                        target_s,
+                        format!(
+                            "station {:#010x} (veh {:#x}) seek -> {target_s:.2}s (drift {:+.0} ms, ok={ok}; sender at {} ms, sent {} ms ago)",
                             w.station_hash,
                             w.net_id,
-                            drift_s * 1000.0
+                            drift_s * 1000.0,
+                            w.radio.track_time_ms,
+                            server_clock_ms.wrapping_sub(w.radio.sent_server_ms) as i32
                         ),
                     );
                 }

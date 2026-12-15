@@ -1428,7 +1428,9 @@ impl SyncModule for PlayerSyncModule {
                     None => jump_snap.any_air_flag(),
                 };
                 self.last_local_jump_flags = Some(jump_snap);
-                if log_jump_change {
+                // A ragdoll or a body on the ground flips the air flags every few frames: not a jump.
+                let tumbling = matches!(local.state_id, PedDiscreteState::Ragdoll | PedDiscreteState::Dead);
+                if log_jump_change && !tumbling {
                     self.log_info(
                         ctx.logger,
                         format!(

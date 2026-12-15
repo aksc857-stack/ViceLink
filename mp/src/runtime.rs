@@ -600,6 +600,8 @@ fn run_ui_input_loop(
     let (mut accept_was, mut decline_was, mut interact_was) = (false, false, false);
     // Which 1v1 keys the game is kept from (interact, accept, decline).
     let mut duel_blocked = [false; 3];
+    // 0.21.0: the [G] hint comes and goes with every look at a player (286 lines in one session).
+    let mut duel_key_log = [crate::logger::LineThrottle::default(); 3];
     let mut aimed_shown: Option<u16> = None;
     let mut browser_fetch_in_flight = false;
     let empty_rvas = RvaTable::default();
@@ -806,9 +808,12 @@ fn run_ui_input_loop(
             for i in 0..3 {
                 let was = duel_blocked[i];
                 duel_blocked[i] = keys[i] != 0 && (want[i] || (duel_blocked[i] && crate::input::key_down(keys[i] as i32)));
-                if was != duel_blocked[i] {
+                if was != duel_blocked[i]
+                    && let Some(skipped) = duel_key_log[i].pass(Instant::now(), Duration::from_secs(60))
+                {
+                    let since = if skipped > 0 { format!(" ({skipped} changes not logged in the last minute)") } else { String::new() };
                     logger.info(format!(
-                        "[keys] {} key {:#04x} {}",
+                        "[keys] {} key {:#04x} {}{since}",
                         ["player (G)", "accept 1v1 (Y)", "decline 1v1 (X)"][i],
                         keys[i],
                         if duel_blocked[i] { "kept from the game" } else { "back to the game" }

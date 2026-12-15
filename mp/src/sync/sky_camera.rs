@@ -4,7 +4,7 @@
 //! With Empty World on, the session starts with the game's own "switch to multiplayer" camera:
 //! it rises into the sky, stops there while Empty World clears everything around the player
 //! without its keep-in-view rule (nobody can see the street from up there) and the player's
-//! character is put on (`character.rs` may change bodies while [`SKY_SWEEP`] is set), then comes
+//! character is put on (`character.rs` may change bodies while [`SKY_AT_TOP`] is set), then comes
 //! back down once both are done: a loading screen of our own.
 //!
 //! At Leave the same camera rises again (modules tick for a while after the session, see
@@ -36,6 +36,11 @@ use crate::sync::{SessionStartInfo, SyncModule, TickCtx};
 
 /// Set while the camera waits at the top: Empty World then clears without keep-in-view.
 pub static SKY_SWEEP: AtomicBool = AtomicBool::new(false);
+/// Set while our camera waits at the top, clearing or not (0.21.0): the time `character.rs` may
+/// change bodies. Before, that waited for [`SKY_SWEEP`], which a Co-op or full-world sky never
+/// sets, so the sky waited for the character and the character for the sky until [`MAX_SWEEP`]
+/// (every Co-op Join and Leave took 23-25 s: "time limit, character still loading").
+pub static SKY_AT_TOP: AtomicBool = AtomicBool::new(false);
 /// Entities Empty World removed during the sweep (the sky camera waits until it stops rising).
 pub static SKY_SWEEP_REMOVED: AtomicU32 = AtomicU32::new(0);
 
@@ -147,6 +152,12 @@ pub const LEAVE_HOLD: Duration = Duration::from_secs(2);
 pub const MAX_LOAD: Duration = Duration::from_secs(8);
 /// The whole switch never lasts longer than this: `STOP_PLAYER_SWITCH`.
 pub const HARD_LIMIT: Duration = Duration::from_secs(40);
+
+/// `(SKY_SWEEP, SKY_AT_TOP)` at the top: clear only when this session clears, and change bodies
+/// whenever the camera is up for the session itself (a far jump carries its own teleport).
+fn top_flags(sweep: bool, travelling: bool) -> (bool, bool) {
+    (sweep && !travelling, !travelling)
+}
 
 /// What the game says this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -429,9 +440,14 @@ impl SkyCameraModule {
                 let when = if self.leaving { "leave: " } else { "" };
                 self.log(ctx, format!("[sky] {when}start at ({:.1}, {:.1}, {:.1}) heading {heading:.0} deg: called={ok}", pos[0], pos[1], pos[2]));
             }
-            Cmd::SweepOn => SKY_SWEEP.store(self.sweep && self.travel.is_none() && self.travel_top.is_none(), Ordering::Release),
+            Cmd::SweepOn => {
+                let (sweep, at_top) = top_flags(self.sweep, self.travel.is_some() || self.travel_top.is_some());
+                SKY_SWEEP.store(sweep, Ordering::Release);
+                SKY_AT_TOP.store(at_top, Ordering::Release);
+            }
             Cmd::GoDown => {
                 SKY_SWEEP.store(false, Ordering::Release);
+                SKY_AT_TOP.store(false, Ordering::Release);
                 let _ = Self::n(ctx, gt, "native.clear_halt_switch_to_multi_secondpart", switch_rva::CLEAR_HALT_SWITCH_TO_MULTI_SECONDPART, &[]);
             }
             Cmd::Release => {
@@ -439,6 +455,7 @@ impl SkyCameraModule {
             }
             Cmd::Stop => {
                 SKY_SWEEP.store(false, Ordering::Release);
+                SKY_AT_TOP.store(false, Ordering::Release);
                 let _ = Self::n(ctx, gt, "native.stop_player_switch", switch_rva::STOP_PLAYER_SWITCH, &[]);
             }
         }
@@ -495,6 +512,7 @@ impl SyncModule for SkyCameraModule {
             return;
         }
         SKY_SWEEP.store(false, Ordering::Release);
+        SKY_AT_TOP.store(false, Ordering::Release);
         self.phase = Phase::Idle;
         // The ticks after the session start the Leave sky (0.19.0: always; the clearing flag
         // stays what this session had, so a Co-op Leave clears nothing).
@@ -552,6 +570,7 @@ impl SyncModule for SkyCameraModule {
         }
         if self.phase == Phase::Idle {
             SKY_SWEEP.store(false, Ordering::Release);
+            SKY_AT_TOP.store(false, Ordering::Release);
             self.leaving = false;
             self.travel_top = None;
             if let Some(t) = self.travel.take() {
@@ -575,6 +594,14 @@ impl SyncModule for SkyCameraModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_coop_or_full_world_sky_lets_the_character_change_at_the_top() {
+        // (SKY_SWEEP, SKY_AT_TOP): the character waits for SKY_AT_TOP only.
+        assert_eq!(top_flags(true, false), (true, true), "Empty World: clear and change");
+        assert_eq!(top_flags(false, false), (false, true), "Co-op / full world: change without clearing");
+        assert_eq!(top_flags(true, true), (false, false), "a far jump: neither");
+    }
 
     #[test]
     fn a_sky_without_a_player_is_cancelled_after_the_bound() {

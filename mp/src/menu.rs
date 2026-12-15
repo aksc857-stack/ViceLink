@@ -2618,7 +2618,8 @@ fn build_mp_menu(
             MenuItem::toggle("settings_tunnel", "Cloudflare Tunnel", config.use_tunnel),
             MenuItem::choice(
                 "settings_max_players",
-                "Max Players",
+                // The server holds co-op sessions to this many whatever is picked here.
+                format!("Max Players (co-op: {} at most)", vicelink_mp_server::config::COOP_MAX_PLAYERS),
                 max_player_labels,
                 max_players_choice_index(config.max_players),
             ),

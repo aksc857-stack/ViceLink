@@ -15,6 +15,7 @@ pub mod story_watch;
 pub mod world_rules;
 pub mod empty_world;
 pub mod markers;
+pub mod mem_watch;
 pub mod mission_lock;
 pub mod npcs;
 pub mod players;
@@ -158,6 +159,7 @@ pub fn modules() -> Vec<Box<dyn SyncModule>> {
         Box::new(cutscene_probe::CutsceneProbeModule::new(None)),
         Box::new(world_rules::WorldRulesModule::new(None)),
         Box::new(character::CharacterModule::new(None)),
+        Box::new(mem_watch::MemWatchModule::new(None)),
     ]
 }
 

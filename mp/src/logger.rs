@@ -457,10 +457,42 @@ fn local_hms_ms() -> (u16, u16, u16, u16) {
 /// IP addresses hidden from a log line (shared with the reports, see `vicelink_report::privacy`).
 pub use vicelink_report::mask_ips;
 
+/// At most one line per period for a chatty event (0.21.0: key hints, radio seeks); the lines
+/// skipped in between are counted into the next one that passes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LineThrottle {
+    last: Option<Instant>,
+    skipped: u32,
+}
+
+impl LineThrottle {
+    /// `Some(lines skipped since the last one)` when this line may be written.
+    pub fn pass(&mut self, now: Instant, every: Duration) -> Option<u32> {
+        if self.last.is_some_and(|t| now.saturating_duration_since(t) < every) {
+            self.skipped = self.skipped.saturating_add(1);
+            return None;
+        }
+        self.last = Some(now);
+        Some(std::mem::take(&mut self.skipped))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn line_throttle_passes_one_line_per_period_and_counts_the_rest() {
+        let mut t = LineThrottle::default();
+        let t0 = Instant::now();
+        let every = Duration::from_secs(60);
+        assert_eq!(t.pass(t0, every), Some(0));
+        assert_eq!(t.pass(t0 + Duration::from_secs(1), every), None);
+        assert_eq!(t.pass(t0 + Duration::from_secs(59), every), None);
+        assert_eq!(t.pass(t0 + every, every), Some(2));
+        assert_eq!(t.pass(t0 + every * 3, every), Some(0));
+    }
 
     #[test]
     fn log_writer_flushes_important_regular_and_profile_lines() {
