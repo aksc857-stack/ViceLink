@@ -89,6 +89,19 @@ static VEH_FAULT_RING: [AtomicU64; VEH_FAULT_RING_LEN] = [
     AtomicU64::new(0),
 ];
 static VEH_FAULT_RING_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Return address of each ring entry's read/write call, as an offset from `g2a_guarded_copy`
+/// (both live in this DLL, so the offset maps to our code with the build's symbols). The float
+/// "addresses" (0x3F800000 = 1.0f) in 0.20.0 logs had no call site; this names it (0.21.0).
+static VEH_FAULT_FROM: [AtomicU64; VEH_FAULT_RING_LEN] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
 
 /// One faulting memory access recorded inside [`veh_handler`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +110,8 @@ pub struct VehFaultSample {
     pub addr: u64,
     /// `true` for a write-probe fault, `false` for a read-probe fault.
     pub is_write: bool,
+    /// Caller's return address minus `g2a_guarded_copy` (`0` = unknown).
+    pub from: i64,
 }
 
 /// Whether the VEH should catch `STATUS_GUARD_PAGE_VIOLATION` outside the
@@ -300,7 +315,13 @@ unsafe extern "system" fn veh_handler(ep: *mut EXCEPTION_POINTERS) -> i32 {
     } else {
         (fault_addr & !VEH_FAULT_WRITE_BIT) | VEH_FAULT_WRITE_BIT
     };
+    // The probes sit in leaf routines that never move rsp, so [rsp] is the return address
+    // into the reading function (on this thread's own stack).
+    let ret = unsafe { *((*ctx).Rsp as *const u64) };
+    let copy_fn: unsafe extern "C" fn(*mut u8, *const u8, usize) -> u8 = g2a_guarded_copy;
+    let from = ret.wrapping_sub(copy_fn as usize as u64);
     let seq = VEH_FAULT_RING_SEQ.fetch_add(1, Ordering::Relaxed);
+    VEH_FAULT_FROM[(seq as usize) % VEH_FAULT_RING_LEN].store(from, Ordering::Relaxed);
     VEH_FAULT_RING[(seq as usize) % VEH_FAULT_RING_LEN].store(encoded, Ordering::Relaxed);
     unsafe { (*ctx).Rip = (&raw const g2a_probe_fault) as u64 };
     EXCEPTION_CONTINUE_EXECUTION
@@ -449,6 +470,7 @@ pub fn recent_veh_faults() -> Vec<VehFaultSample> {
         out.push(VehFaultSample {
             addr: encoded & !VEH_FAULT_WRITE_BIT,
             is_write: (encoded & VEH_FAULT_WRITE_BIT) != 0,
+            from: VEH_FAULT_FROM[idx].load(Ordering::Relaxed) as i64,
         });
     }
     out

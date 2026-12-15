@@ -44,7 +44,7 @@ use crate::vehicle::{
     RVA_SET_ENTITY_DAMAGE_PROOF, RVA_SET_PED_INTO_VEHICLE_DIRECT,
     RVA_SET_VEHICLE_AS_NO_LONGER_NEEDED_H, RVA_SPAWN_CHEAT_VEHICLE, RVA_SUBMIT_VEHICLE_CREATE,
     RVA_VEH_CLEAR_EXCLUSIVE_DRIVERS, RVA_VEH_DELETE_RECORD, RVA_VEH_KEEP_ENGINE_ON_ABANDONED_H,
-    RVA_VEH_POPULATION_BUDGET_MGR, RVA_VEH_SET_EXCLUSIVE_DRIVER, RVA_VEH_SET_LOCK_FLAG,
+    RVA_VEH_CREATE_QUEUE, RVA_VEH_POPULATION_BUDGET_MGR, RVA_VEH_SET_EXCLUSIVE_DRIVER, RVA_VEH_SET_LOCK_FLAG,
     RVA_WARP_PED_INTO_VEHICLE, classify, ecs_comp, read_entity_id, resolve_rva,
 };
 
@@ -59,6 +59,12 @@ pub const CHEAT_DROP_MAX_TICKS: u16 = 120;
 /// Player cars waiting for the one cheat-fallback slot; more fail with [`CHEAT_QUEUE_FULL`].
 pub const CHEAT_QUEUE_MAX: usize = 16;
 const CHEAT_QUEUE_FULL: &str = "cheat fallback queue full";
+/// Player-car copies wait (not fail) while this many wait for the cheat slot: the caller picks
+/// the nearest waiting copy again next frame, so a burst spawns nearest-first and never fills
+/// [`CHEAT_QUEUE_MAX`] (0.20.0: 22 cars at once filled it 13 times; each counted as a failure).
+pub const CHEAT_BACKLOG_DEFER: usize = 4;
+// Timed-out async jobs (up to ASYNC_VEH_MAX_INFLIGHT) still join a deferred backlog: room is left.
+const _: () = assert!(CHEAT_BACKLOG_DEFER + ASYNC_VEH_MAX_INFLIGHT < CHEAT_QUEUE_MAX);
 
 /// Pool kind value for vehicles in entity IDs (bits `17..=21`).
 const ENTITY_ID_KIND_VEH: u32 = 2;
@@ -102,6 +108,8 @@ pub struct SpawnDiagnostics {
     pub mission_vehicle_count: Option<usize>,
     /// Value read from `veh_population_budget_mgr() + 0xAC` (`0` = budget hold active).
     pub veh_budget_mgr_value: Option<u32>,
+    /// `[veh_create_queue + 0x64]`: the count the game's headroom check caps at 100.
+    pub create_count: Option<u32>,
 }
 
 impl SpawnDiagnostics {
@@ -133,7 +141,7 @@ impl SpawnDiagnostics {
             .veh_budget_mgr_value
             .map_or_else(|| "?".to_owned(), |b| b.to_string());
         format!(
-            "veh_spawn({:?}): submit_vehicle_create out_status={} ({}) req_id={:#x} model={:#x} pos=({:.1},{:.1},{:.1}) pool={pool_str} mission_vehs(pop6/7)={mission_str} budget_mgr+0xAC={budget_str}",
+            "veh_spawn({:?}): submit_vehicle_create out_status={} ({}) req_id={:#x} model={:#x} pos=({:.1},{:.1},{:.1}) pool={pool_str} mission_vehs(pop6/7)={mission_str} budget_mgr+0xAC={budget_str} create_count={}/100",
             self.purpose,
             self.out_status,
             Self::status_reason(self.out_status),
@@ -142,6 +150,7 @@ impl SpawnDiagnostics {
             self.pos[0],
             self.pos[1],
             self.pos[2],
+            self.create_count.map_or_else(|| "?".to_owned(), |n| n.to_string()),
         )
     }
 }
@@ -1211,6 +1220,13 @@ pub fn collect_spawn_diagnostics(
         None
     };
 
+    let queue_rva = resolve_rva(rvas, "veh_create_queue", RVA_VEH_CREATE_QUEUE);
+    let create_count = (base != 0 && queue_rva != 0)
+        .then(|| veh_read::<u64>((base + queue_rva) as usize))
+        .flatten()
+        .filter(|&q| (q as usize) >= USER_MIN_ADDR)
+        .and_then(|q| veh_read::<u32>((q + 0x64) as usize));
+
     SpawnDiagnostics {
         model,
         pos,
@@ -1221,6 +1237,7 @@ pub fn collect_spawn_diagnostics(
         pool_capacity,
         mission_vehicle_count,
         veh_budget_mgr_value,
+        create_count,
     }
 }
 
@@ -1286,6 +1303,12 @@ impl VehicleSpawner {
     /// Returns `true` if a `spawn_cheat_vehicle` fallback is currently in flight.
     pub fn has_cheat_fallback_inflight(&self) -> bool {
         self.cheat_fallback.is_some()
+    }
+
+    /// `true` while a new player-car spawn should wait a frame (see [`CHEAT_BACKLOG_DEFER`]).
+    /// The backlog drains by itself: each cheat job ends within its tick bounds.
+    pub fn backlogged(&self) -> bool {
+        self.cheat_queue.len() >= CHEAT_BACKLOG_DEFER
     }
 
     /// Resets all spawner state cleanly on session leave / direct rejoin:
@@ -2019,6 +2042,18 @@ fn finalize_spawned_vehicle(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_cheat_backlog_makes_new_spawns_wait_long_before_the_queue_is_full() {
+        let mut sp = super::VehicleSpawner::new();
+        for i in 0..super::CHEAT_BACKLOG_DEFER as u64 {
+            assert!(!sp.backlogged(), "{i} waiting");
+            sp.cheat_queue.push((i, 1, [0.0; 3], [0.0, 0.0, 0.0, 1.0], super::SpawnPurpose::Player));
+        }
+        assert!(sp.backlogged());
+        sp.cheat_queue.remove(0);
+        assert!(!sp.backlogged(), "one drained: spawning goes on");
+    }
+
     use super::*;
 
     #[test]
@@ -2173,6 +2208,7 @@ mod tests {
             pool_capacity: Some(300),
             mission_vehicle_count: Some(14),
             veh_budget_mgr_value: Some(0),
+            create_count: Some(100),
         };
         let line = diag.format_line();
         assert!(line.contains("out_status=2"));
@@ -2180,6 +2216,7 @@ mod tests {
         assert!(line.contains("pool=112/300"));
         assert!(line.contains("mission_vehs(pop6/7)=14"));
         assert!(line.contains("budget_mgr+0xAC=0"));
+        assert!(line.contains("create_count=100/100"));
         assert!(line.contains("req_id=0xffffffff"));
     }
 

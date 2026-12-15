@@ -77,13 +77,19 @@ pub fn format_veh_fault_sample(
     } else {
         DEFAULT_TITLE_IMAGE_SIZE
     };
-    if title_base != 0
+    let addr = if title_base != 0
         && sample.addr >= title_base
         && sample.addr < title_base.saturating_add(span)
     {
         format!("{rw}+0x{:X}", sample.addr - title_base)
     } else {
         format!("{rw}0x{:X}", sample.addr)
+    };
+    // Where in our DLL the read was made, from `g2a_guarded_copy` (map it with the build's symbols).
+    match sample.from {
+        0 => addr,
+        f if f < 0 => format!("{addr} from g-0x{:X}", f.unsigned_abs()),
+        f => format!("{addr} from g+0x{f:X}"),
     }
 }
 
@@ -900,6 +906,7 @@ mod tests {
                 VehFaultSample {
                     addr: base + 0x07C0_E9D8,
                     is_write: false,
+                    from: 0,
                 },
                 base,
                 0,
@@ -911,6 +918,7 @@ mod tests {
                 VehFaultSample {
                     addr: base + 0x1234,
                     is_write: true,
+                    from: 0,
                 },
                 base,
                 0x0B06_D000,
@@ -922,11 +930,16 @@ mod tests {
                 VehFaultSample {
                     addr: 0x2_5720_9FFF,
                     is_write: false,
+                    from: 0,
                 },
                 base,
                 0,
             ),
             "R0x257209FFF"
+        );
+        assert_eq!(
+            format_veh_fault_sample(VehFaultSample { addr: 0x3F80_0000, is_write: false, from: -0x1A2B }, base, 0),
+            "R0x3F800000 from g-0x1A2B"
         );
 
         // End-to-end flush with a real VEH fault inside an unmapped page.
@@ -955,7 +968,7 @@ mod tests {
 
         let text = std::fs::read_to_string(dir.path().join("profile.log")).expect("profile.log");
         assert!(
-            text.contains("veh_faults 1 [R+0x2000], mem_syscalls 0"),
+            text.contains("veh_faults 1 [R+0x2000 from g") && text.contains("], mem_syscalls 0"),
             "expected faulting address relative to title_base in profile.log:\n{text}"
         );
     }

@@ -4171,11 +4171,13 @@ impl VehiclesModule {
             want_spawn
                 .sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 
-            if want_spawn.len() > 1 {
+            if want_spawn.len() > 1 || (!want_spawn.is_empty() && self.spawner.backlogged()) {
                 ctx.budget.record_deferred();
             }
 
-            if let Some(&(net_id, _)) = want_spawn.first()
+            // 0.21.0: with a cheat backlog the nearest copy waits (still NeedsSpawn) instead of
+            // failing on a full queue; it is picked again, nearest first, once the backlog drains.
+            if let Some(&(net_id, _)) = want_spawn.first().filter(|_| !self.spawner.backlogged())
                 && let Some((model, pos, rot)) = self.remotes.get(&net_id).and_then(|rv| {
                     let latest = rv.buffer.latest()?;
                     Some((rv.model, latest.state.pos, latest.state.rot))
@@ -5884,6 +5886,7 @@ mod tests {
             pool_capacity: Some(300),
             mission_vehicle_count: Some(5),
             veh_budget_mgr_value: Some(0),
+            create_count: None,
         };
         module.record_spawn_refusal(
             0x0002_0001,

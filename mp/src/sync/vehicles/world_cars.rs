@@ -32,6 +32,24 @@ pub const WORLD_CAR_KEEP_M: f32 = 170.0;
 pub const MAX_WORLD_CARS: usize = 16;
 const SCAN_INTERVAL: Duration = Duration::from_secs(1);
 const SEND_INTERVAL: Duration = Duration::from_millis(100);
+/// An owner whose followers went keeps sharing this long before it releases its cars: a 1 s
+/// zone flip while flying released all 17 cars and the follower re-made 22 (0.20.0 log).
+pub const UNSHARE_GRACE: Duration = Duration::from_secs(5);
+
+/// Whether an owner keeps sharing its cars this tick (pure). `role` is `world.zone_sharing`.
+/// Following another owner or losing the grant ends at once; "no followers right now" is
+/// held for [`UNSHARE_GRACE`] while there are cars to keep (`idle_since` holds the gap start).
+fn keep_sharing(granted: bool, role: Option<bool>, has_cars: bool, idle_since: &mut Option<Instant>, now: Instant) -> bool {
+    if granted && role == Some(true) {
+        *idle_since = None;
+        return true;
+    }
+    if !granted || role == Some(false) || !has_cars {
+        *idle_since = None;
+        return false;
+    }
+    now.saturating_duration_since(*idle_since.get_or_insert(now)) < UNSHARE_GRACE
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct WorldCar {
@@ -51,6 +69,8 @@ pub(super) struct WorldCars {
     next_scan: Option<Instant>,
     next_send: Option<Instant>,
     cands: Vec<AmbientCandidate>,
+    /// Start of the current "nobody follows" gap (see [`keep_sharing`]).
+    idle_since: Option<Instant>,
 }
 
 impl WorldCars {
@@ -65,6 +85,7 @@ impl WorldCars {
         self.next_scan = None;
         self.next_send = None;
         self.granted = false;
+        self.idle_since = None;
     }
 }
 
@@ -96,16 +117,22 @@ impl VehiclesModule {
         now: Instant,
         logger: Option<&LogHandle>,
     ) {
-        let sharing = self.world_cars.granted && world::with_world(|w| w.zone_sharing) == Some(true);
-        if !sharing {
-            if !self.world_cars.cars.is_empty() {
+        let role = world::with_world(|w| w.zone_sharing);
+        let held = self.world_cars.idle_since.is_some();
+        let has_cars = !self.world_cars.cars.is_empty();
+        if !keep_sharing(self.world_cars.granted, role, has_cars, &mut self.world_cars.idle_since, now) {
+            if has_cars {
+                let why = if held { "nobody followed your zone for 5 s" } else { "nobody follows your zone" };
                 let ents: Vec<u64> = self.world_cars.cars.keys().copied().collect();
                 for e in ents {
-                    self.unshare_world_car(e, true, outbound, "nobody follows your zone", logger);
+                    self.unshare_world_car(e, true, outbound, why, logger);
                 }
                 world::with_world(|w| w.shared_vehicle_seats.clear());
             }
             return;
+        }
+        if !held && self.world_cars.idle_since.is_some() {
+            self.log_info(logger, format!("[world_cars] nobody follows your zone: keeping {} cars for {} s", self.world_cars.cars.len(), UNSHARE_GRACE.as_secs()));
         }
         let veh_slab = self.pools.vehicles.as_ref().map(|p| p.slab);
         let ped_slab = self.pools.peds.as_ref().map(|p| p.slab);
@@ -249,5 +276,30 @@ mod tests {
         let p = super::super::alloc_local_net_id(3, &mut c);
         assert!(!vicelink_mp_proto::is_world_car(p));
         assert_eq!(super::super::alloc_local_net_id(3, &mut c) & 0xFFFF, 1, "player ids wrap before the bit");
+    }
+
+    #[test]
+    fn a_short_follower_gap_keeps_the_cars_and_a_long_one_releases_them() {
+        let t0 = Instant::now();
+        let s = Duration::from_millis;
+        let mut idle = None;
+        assert!(keep_sharing(true, Some(true), true, &mut idle, t0));
+        // The 0.20.0 flip: about 1 s without followers, then back.
+        assert!(keep_sharing(true, None, true, &mut idle, t0 + s(100)), "gap starts: held");
+        assert!(keep_sharing(true, None, true, &mut idle, t0 + s(1100)), "1 s in: still held");
+        assert!(keep_sharing(true, Some(true), true, &mut idle, t0 + s(1200)));
+        assert_eq!(idle, None, "a follower back ends the gap");
+        // A real departure: released once the grace is over, counted from the gap's start.
+        assert!(keep_sharing(true, None, true, &mut idle, t0 + s(2000)));
+        assert!(keep_sharing(true, None, true, &mut idle, t0 + s(2000) + UNSHARE_GRACE - s(1)));
+        assert!(!keep_sharing(true, None, true, &mut idle, t0 + s(2000) + UNSHARE_GRACE));
+        // Released (no cars now): nothing to hold, so a lone owner never starts sharing.
+        assert!(!keep_sharing(true, None, false, &mut idle, t0 + s(9000)));
+        assert_eq!(idle, None, "the next gap starts its own grace");
+        // Following another owner or losing the grant ends it at once.
+        let mut idle = Some(t0);
+        assert!(!keep_sharing(true, Some(false), true, &mut idle, t0 + s(10)));
+        let mut idle = Some(t0);
+        assert!(!keep_sharing(false, Some(true), true, &mut idle, t0 + s(10)));
     }
 }

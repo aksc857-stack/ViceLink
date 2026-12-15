@@ -344,6 +344,9 @@ pub const RVA_VEH_REMOVE_MOD_ITEM_NATIVE: u64 = 0x04AA_5360;
 pub const RVA_VEH_APPLY_PRESET_NATIVE: u64 = 0x04AB_D8E0;
 /// `veh_population_budget_mgr` (`config/rvas.json:1005`, `src/hook.rs:38316`).
 pub const RVA_VEH_POPULATION_BUDGET_MGR: u64 = 0x0510_C780;
+/// `veh_create_queue`: global object pointer `submit_vehicle_create`'s check `0x04AB8720` reads;
+/// it refuses (out_status 2) once `[obj + 0x64] + 1 >= 101` (`0x01642A80`, exe 1.0.2.1).
+pub const RVA_VEH_CREATE_QUEUE: u64 = 0x0A92_2F10;
 /// `set_entity_damage_proof` / `get_damage_proof_comp` / `get_or_create_damage_proof_comp` / `set_damage_proof_comp_flag` (`config/rvas.json:500-503`).
 pub const RVA_SET_ENTITY_DAMAGE_PROOF: u64 = 0x0157_B6C0;
 pub const RVA_GET_DAMAGE_PROOF_COMP: u64 = 0x003D_DB40;
