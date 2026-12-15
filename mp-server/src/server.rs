@@ -18,7 +18,7 @@ use vicelink_mp_proto::{
     WorldState, caps, math::vec3_dist, seq_newer, version_mismatch_message, wflag,
 };
 
-use crate::config::{Config, PoseRelayTier, sanitize_player_name, truncate_utf8};
+use crate::config::{Config, POSE_FAR_NEAREST, POSE_RANK_REFRESH, PoseRelayTier, sanitize_player_name, truncate_utf8};
 use crate::registry::EntityRegistry;
 
 mod commands;
@@ -108,6 +108,9 @@ pub struct Client {
     pub last_player_seq: Option<u16>,
     pub last_pose_seq: Option<u16>,
     last_pose_relay: HashMap<u16, PoseRelayRecord>,
+    /// Nearest posing players to this client (ids, nearest first, at most
+    /// [`crate::config::POSE_FAR_NEAREST`]) and when the list was built: the pose crowd limit.
+    pose_nearest: (Option<Instant>, Vec<u16>),
     /// When a player state (key = sender id) or vehicle state (key = `1 << 32 | net_id`) was last
     /// relayed to this client, for the distance-tiered rate ([`crate::config::StateRelayTiers`]).
     last_state_relay: HashMap<u64, Instant>,
@@ -808,6 +811,7 @@ impl Server {
             last_player_seq: None,
             last_pose_seq: None,
             last_pose_relay: HashMap::new(),
+            pose_nearest: (None, Vec::new()),
             last_state_relay: HashMap::new(),
             last_vehicle_seq: HashMap::new(),
             last_state: None,
@@ -1215,6 +1219,22 @@ impl Server {
         out
     }
 
+    /// Ids of the posing players nearest to client `i` (at `rpos`) within `far_m`, nearest first,
+    /// at most [`POSE_FAR_NEAREST`].
+    fn nearest_posers(&self, i: usize, rpos: [f32; 3], far_m: f32) -> Vec<u16> {
+        let mut near: Vec<(f32, u16)> = self
+            .clients
+            .iter()
+            .enumerate()
+            .filter(|&(j, c)| j != i && (c.caps & caps::PED_POSE) != 0 && !self.is_invisible(c.id))
+            .filter_map(|(_, c)| Some((vec3_dist(c.pos()?, rpos), c.id)))
+            .filter(|&(d, _)| d <= far_m)
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        near.truncate(POSE_FAR_NEAREST);
+        near.into_iter().map(|(_, id)| id).collect()
+    }
+
     /// Immediately relays a `PlayerPose` (unreliable, latest-wins) only to peers that negotiated
     /// [`caps::PED_POSE`], rate-tiered by distance (`30 / 15 / 10 / 0 Hz` at `25 / 60 / 120 m`)
     /// using the positions tracked from `PlayerState`. Optional clothing rotations are preserved
@@ -1271,7 +1291,16 @@ impl Server {
                 continue;
             }
             let tier = match (sender_pos, rpos) {
-                (Some(spos), Some(rpos)) => tiers.classify(vec3_dist(spos, rpos)),
+                (Some(spos), Some(rpos)) => {
+                    if self.clients[i].pose_nearest.0.is_none_or(|t| now.saturating_duration_since(t) >= POSE_RANK_REFRESH) {
+                        let list = self.nearest_posers(i, rpos, tiers.far_m);
+                        self.clients[i].pose_nearest = (Some(now), list);
+                    }
+                    let list = &self.clients[i].pose_nearest.1;
+                    // A sender missing from a list with room is new since the last rebuild: next in line.
+                    let rank = list.iter().position(|&id| id == sender_id).or((list.len() < POSE_FAR_NEAREST).then_some(list.len()));
+                    tiers.classify(vec3_dist(spos, rpos)).crowd_capped(rank)
+                }
                 // Before both peers report an initial PlayerState position, treat as close range.
                 _ => PoseRelayTier::Close,
             };
@@ -4258,6 +4287,44 @@ mod tests {
         assert_eq!(close_clothing_seen, 30, "Close peer must retain optional clothing");
         assert_eq!(mid_clothing_seen, 0, "Mid peer must have clothing stripped");
         assert_eq!(far_clothing_seen, 0, "Far peer must have clothing stripped");
+    }
+
+    #[test]
+    fn player_pose_crowd_limit_gives_the_sixth_nearest_half_rate() {
+        use vicelink_mp_proto::{BoneRotation, pose_flag};
+
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config::default(), t0);
+        // Viewer at x = 0; six posing players at 1..6 m. The one at 6 m is 6th nearest (rank 5).
+        for idx in 1u8..=7 {
+            let _ = srv.on_datagram(addr(idx), &hello_bytes(u32::from(idx), &format!("P{idx}")), t0);
+            let st = Packet::new(10, 0, 0, 100, Payload::PlayerState(PlayerStateMsg {
+                player_id: 0,
+                state: PlayerState { pos: [f32::from(idx - 1), 0.0, 0.0], ..PlayerState::default() },
+            }))
+            .encode()
+            .unwrap();
+            let _ = srv.on_datagram(addr(idx), &st, t0 + Duration::from_millis(10));
+        }
+        let mut viewer_rx = 0usize;
+        let mut near_rx = 0usize;
+        for frame in 0..30u16 {
+            let raw = Packet::new(100 + frame, 0, 0, u32::from(frame) * 33, Payload::PlayerPose(PlayerPoseMsg {
+                pose_seq: frame + 1,
+                model_hash: 0xFBF1_DAE4_1545_B75D,
+                bone_set_id: 0x560,
+                flags: if frame == 0 { pose_flag::KEYFRAME } else { pose_flag::DELTA },
+                bones: vec![BoneRotation::new(0, [0.0, 0.0, 0.0, 1.0])],
+                ..PlayerPoseMsg::default()
+            }))
+            .encode()
+            .unwrap();
+            let out = srv.on_datagram(addr(7), &raw, t0 + Duration::from_millis(20 + u64::from(frame) * 33));
+            viewer_rx += decode_for(&out, addr(1)).len();
+            near_rx += decode_for(&out, addr(6)).len(); // at 4 m: the sender is its nearest
+        }
+        assert!((15..=16).contains(&viewer_rx), "6th nearest must be capped to ~15 Hz, got {viewer_rx}");
+        assert_eq!(near_rx, 30, "the nearest player keeps the full rate");
     }
 
     #[test]

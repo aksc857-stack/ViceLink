@@ -29,7 +29,8 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 10;
 pub const CONFIG_FILE_NAME: &str = "vicelink-mp-server.ini";
 
 /// Distance tier assigned to a `(sender, recipient)` pair for [`vicelink_mp_proto::PacketType::PlayerPose`] relay.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Ordered from the highest rate to none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PoseRelayTier {
     /// `0 ..= close_m` (default `<= 25 m`): full rate (`30 Hz`) including optional clothing rotations.
     Close,
@@ -71,6 +72,31 @@ impl Default for PoseRelayTiers {
             far_interval: Duration::from_millis(90),
             keyframe_bypass_cooldown: Duration::from_millis(400),
         }
+    }
+}
+
+/// Crowd limit on poses (0.21.0, after sixm's feed): per viewer, the nearest
+/// [`POSE_FULL_NEAREST`] posing players keep their distance rate, the next ones up to
+/// [`POSE_MID_NEAREST`] get at most the mid rate, up to [`POSE_FAR_NEAREST`] at most the far rate,
+/// and the rest no poses (their copies use the `PlayerState` animation fallback). With 4 or fewer
+/// players within `far_m` nothing changes.
+pub const POSE_FULL_NEAREST: usize = 4;
+pub const POSE_MID_NEAREST: usize = 10;
+pub const POSE_FAR_NEAREST: usize = 20;
+/// How often each viewer's nearest list is rebuilt.
+pub const POSE_RANK_REFRESH: Duration = Duration::from_millis(250);
+
+impl PoseRelayTier {
+    /// The tier after the crowd limit, for a sender at `rank` (0 = nearest) in the viewer's
+    /// nearest list, or `None` when it is not in the list.
+    pub fn crowd_capped(self, rank: Option<usize>) -> Self {
+        let cap = match rank {
+            Some(r) if r < POSE_FULL_NEAREST => Self::Close,
+            Some(r) if r < POSE_MID_NEAREST => Self::Mid,
+            Some(r) if r < POSE_FAR_NEAREST => Self::Far,
+            _ => Self::Culled,
+        };
+        self.max(cap)
     }
 }
 
@@ -1206,6 +1232,15 @@ pub fn default_ini_path() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pose_crowd_cap_by_rank() {
+        assert_eq!(PoseRelayTier::Close.crowd_capped(Some(3)), PoseRelayTier::Close);
+        assert_eq!(PoseRelayTier::Close.crowd_capped(Some(4)), PoseRelayTier::Mid);
+        assert_eq!(PoseRelayTier::Far.crowd_capped(Some(0)), PoseRelayTier::Far);
+        assert_eq!(PoseRelayTier::Close.crowd_capped(Some(12)), PoseRelayTier::Far);
+        assert_eq!(PoseRelayTier::Close.crowd_capped(None), PoseRelayTier::Culled);
+    }
+
     use super::*;
 
     #[test]
