@@ -27,6 +27,7 @@ pub mod radio;
 mod car_hits;
 mod garage;
 mod mission_cars;
+mod park;
 mod world_cars;
 
 use std::collections::{HashMap, VecDeque};
@@ -1027,11 +1028,19 @@ pub struct BufferedVehicleState {
 #[derive(Clone, Debug, Default)]
 pub struct VehicleStateBuffer {
     samples: VecDeque<BufferedVehicleState>,
+    /// 0.21.0: the newest sample is a park (it has no seq): the next state is newer.
+    any_next: bool,
 }
 
 impl VehicleStateBuffer {
     pub fn clear(&mut self) {
         self.samples.clear();
+        self.any_next = false;
+    }
+
+    /// The next state is taken as newer whatever its `(seq, timestamp_ms)` (after a park).
+    pub fn accept_any_next(&mut self) {
+        self.any_next = true;
     }
 
     pub fn len(&self) -> usize {
@@ -1048,6 +1057,9 @@ impl VehicleStateBuffer {
 
     /// Returns `true` if `(seq, timestamp_ms)` is strictly newer than the newest buffered sample.
     pub fn is_newer(&self, seq: u16, timestamp_ms: u32) -> bool {
+        if self.any_next {
+            return true;
+        }
         let Some(prev) = self.samples.back() else {
             return true;
         };
@@ -1071,6 +1083,7 @@ impl VehicleStateBuffer {
             self.samples.pop_front();
         }
         self.samples.push_back(sample);
+        self.any_next = false;
         true
     }
 }
@@ -1427,6 +1440,8 @@ pub enum PostExitStopReason {
     LocalDriverEntered,
     /// Vehicle entity vanished from the pool or could no longer be read.
     VehicleLost,
+    /// 0.21.0: settled; sent once as parked and watched from now on (no keepalive).
+    Parked,
 }
 
 /// Per-tick decision produced by [`PostExitGrace::step`].
@@ -1726,6 +1741,8 @@ struct RemoteVehicle {
     proofed_entity: u64,
     /// Copy entity we blew up because the owner's car was wrecked (`0` = none).
     wrecked_entity: u64,
+    /// 0.21.0: when its owner's `VehicleParked` came; a parked copy never times out from silence.
+    parked_at: Option<Instant>,
 }
 
 /// `ENTITY::SET_ENTITY_PROOFS(entity, mask, bool)` handler (`0x9076F4470511F663`): handle -> entity
@@ -1764,6 +1781,7 @@ impl RemoteVehicle {
             last_destroy_check: None,
             proofed_entity: 0,
             wrecked_entity: 0,
+            parked_at: None,
         }
     }
 }
@@ -1941,6 +1959,10 @@ pub struct VehiclesModule {
     mission_cars: mission_cars::MissionCars,
     garage: garage::Garage,
     car_hits: car_hits::CarHits,
+    /// 0.21.0: the server knows `caps::VEHICLE_PARK` (else the 0.20.0 parked keepalive).
+    park_enabled: bool,
+    /// Cars we own and nobody drives (see [`park`]).
+    loose: Vec<park::LooseCar>,
 }
 
 impl VehiclesModule {
@@ -1998,6 +2020,8 @@ impl VehiclesModule {
             mission_cars: mission_cars::MissionCars::default(),
             garage: garage::Garage::default(),
             car_hits: car_hits::CarHits::default(),
+            park_enabled: false,
+            loose: Vec::new(),
         }
     }
 
@@ -2210,6 +2234,12 @@ impl VehiclesModule {
                 ));
             }
         }
+        // Parked cars (0.21.0): someone else sends a car we were sending alone (the server let them).
+        if state.owner_id != self.local_player_id
+            && let Some(spawned) = self.yield_loose(state.net_id, state.owner_id)
+        {
+            handed_back_spawned |= spawned;
+        }
         // Owner side: a passenger kept our car going while our game was paused.
         if self.active_driver.is_some_and(|d| d.net_id == state.net_id)
             && state.owner_id != self.local_player_id
@@ -2301,6 +2331,13 @@ impl VehiclesModule {
                     state,
                 });
                 if pushed {
+                    // Moving again (or taken): a state that may predate the park does not count.
+                    if entry.parked_at.is_some_and(|t| owner_changed || now.saturating_duration_since(t) >= Duration::from_millis(vicelink_mp_proto::PARK_ORDER_SLACK_MS)) {
+                        entry.parked_at = None;
+                        if let Some(ref log) = self.logger {
+                            log.info(format!("[park] copy net_id={net_id:#x}: #{new_owner} sends it again (awake)"));
+                        }
+                    }
                     entry.last_rx_at = now;
                     entry.model = new_model;
                     if let Some(rad) = state.radio {
@@ -2353,6 +2390,37 @@ impl VehiclesModule {
         true
     }
 
+    /// 0.21.0: `sender`'s car `state.net_id` is parked (reliable `VehicleParked`, also replayed by
+    /// the server to late joiners). Its copy stands there with nothing more sent until a newer
+    /// state, a `VehicleRelease`, or its owner leaving.
+    pub fn on_vehicle_parked_at(&mut self, sender: u16, mut state: VehicleState, now: Instant) -> bool {
+        if sender == 0 || sender == self.local_player_id {
+            return false;
+        }
+        state.owner_id = sender;
+        let state = park::parked_pose(&state);
+        if let Some(rv) = self.remotes.get_mut(&state.net_id) {
+            rv.buffer.accept_any_next();
+            rv.parked_at = None;
+        }
+        if !self.on_vehicle_state_at(0, 0, state, now) {
+            return false;
+        }
+        let Some(rv) = self.remotes.get_mut(&state.net_id) else { return false };
+        // The park has no seq of its own: the owner's next state counts as newer, on a fresh clock.
+        rv.buffer.accept_any_next();
+        rv.clock.reset();
+        rv.parked_at = Some(now);
+        self.log_info(
+            None,
+            format!(
+                "[park] copy net_id={:#x} parked by #{sender} at ({:.1}, {:.1}, {:.1}) doors={:#04x} health={}: kept with no sending",
+                state.net_id, state.pos[0], state.pos[1], state.pos[2], state.doors_open & vdoor::STANDARD_MASK, state.health
+            ),
+        );
+        true
+    }
+
     fn start_post_exit_grace(
         &mut self,
         prev: ActiveLocalDriver,
@@ -2379,15 +2447,18 @@ impl VehiclesModule {
                 prev.last_doors_mask,
                 prev.last_status_flags,
             ));
+            let then = if self.park_enabled && !vicelink_mp_proto::is_world_car(prev.net_id) {
+                "then parked once, no keepalive".to_string()
+            } else {
+                format!("then parked keepalive every {}s for at most {}s", PARKED_KEEPALIVE_INTERVAL.as_secs(), PARKED_MAX_DURATION.as_secs())
+            };
             self.log_info(
                 logger,
                 format!(
-                    "[sync_vehicles] post-exit grace started for net_id={:#x} (doors={:#04x}, fast up to {}s, then parked keepalive every {}s for at most {}s)",
+                    "[sync_vehicles] post-exit grace started for net_id={:#x} (doors={:#04x}, fast up to {}s, {then})",
                     prev.net_id,
                     prev.last_doors_mask.unwrap_or(0),
                     POST_EXIT_MAX_DURATION.as_secs(),
-                    PARKED_KEEPALIVE_INTERVAL.as_secs(),
-                    PARKED_MAX_DURATION.as_secs(),
                 ),
             );
         } else {
@@ -2466,6 +2537,17 @@ impl VehiclesModule {
             let a = grace.step(snap.doors_open, snap.flags, now);
             (a, !was && grace.is_parked())
         };
+        // Shared street cars (0.18.0) stay with their zone owner's own rules.
+        if now_parked && self.park_enabled && !vicelink_mp_proto::is_world_car(net_id) {
+            // 0.21.0: one reliable park, then watched with nothing sent (no keepalive).
+            let mut state = snapshot_to_proto_state(snap, net_id, self.local_player_id, None);
+            state.controls = VehicleControls::None;
+            self.stop_post_exit_grace(PostExitStopReason::Parked, logger);
+            if state.is_valid() {
+                self.park_after_exit(&state, grace_copy.entity, grace_copy.entity_id, outbound, now, logger);
+            }
+            return;
+        }
         if now_parked {
             self.log_info(logger, format!("[sync_vehicles] post-exit net_id={net_id:#x}: parked (doors={:#04x}), keepalive every {}s", snap.doors_open & vdoor::STANDARD_MASK, PARKED_KEEPALIVE_INTERVAL.as_secs()));
         }
@@ -2724,6 +2806,7 @@ impl VehiclesModule {
         let snap_model = input.snapshot.as_ref().map_or(0, |s| s.model);
         let snap_ent_id = input.snapshot.as_ref().map_or(0, |s| s.entity_id);
         let net_id = self.resolve_or_assign_local_net_id(cur_veh, snap_ent_id, snap_model, logger);
+        self.loose_driven_again(net_id, logger);
 
         if self.active_driver.is_none_or(|d| d.net_id != net_id) {
             self.active_driver = Some(ActiveLocalDriver {
@@ -3009,6 +3092,10 @@ impl VehiclesModule {
             return;
         }
         let Some(rv) = self.remotes.get(&net_id) else { return };
+        // A parked car is silent by design, not paused.
+        if rv.parked_at.is_some() {
+            return;
+        }
         let owner = rv.owner_id;
         let spawned_here = matches!(rv.lifecycle, CopyLifecycle::Live { spawned_here: true, .. });
         let silence = now.saturating_duration_since(rv.last_rx_at);
@@ -3224,7 +3311,7 @@ impl VehiclesModule {
             && !self.local_entity_ids.contains_key(&entity)
             && let Some(&evict) = self.local_entity_ids.keys().find(|&&k| {
                 let id = Some(self.local_entity_ids[&k].net_id);
-                id != active_id && id != grace_id
+                id != active_id && id != grace_id && !self.loose.iter().any(|c| Some(c.net_id) == id)
             })
         {
             self.local_entity_ids.remove(&evict);
@@ -3245,7 +3332,8 @@ impl VehiclesModule {
                 // 0.19.1: a paused game (Co-op cutscene wait) sends no car states: its car stays,
                 // with the owner in it, until they go on. Thanks to LimeColobus.
                 let owner_paused = crate::coop::player_paused(rv.owner_id);
-                !local_inside && !owner_paused && now.saturating_duration_since(rv.last_rx_at) >= REMOTE_VEHICLE_TIMEOUT
+                // 0.21.0: a parked car is silent by design; it goes on release or its owner leaving.
+                !local_inside && !owner_paused && rv.parked_at.is_none() && now.saturating_duration_since(rv.last_rx_at) >= REMOTE_VEHICLE_TIMEOUT
             })
             .map(|(&id, _)| id)
             .collect();
@@ -3986,6 +4074,8 @@ impl VehiclesModule {
         // 3. Apply projected motion & class-gated controls within frame budget (P0).
         let apply_opts = self.apply_opts;
         let veh_slab = self.pools.vehicles.as_ref().map(|p| &p.slab);
+        // 0.21.0: parked copies pushed away on our screen while we are near (we pushed them).
+        let mut disturbed: Vec<(u32, f32)> = Vec::new();
         for (net_id, _, _) in live_ids {
             if ctx.budget.overrun() {
                 ctx.budget.record_deferred();
@@ -4022,6 +4112,20 @@ impl VehiclesModule {
                 if matches!(report.motion, MotionCommand::Snap { .. }) {
                     self.counters.snaps += 1;
                 }
+                if let Some(parked_at) = rv.parked_at
+                    && local_veh != ent
+                    && let CopyLifecycle::Live { spawned_at, .. } = rv.lifecycle
+                {
+                    let err_m = match report.motion {
+                        MotionCommand::Hold { err_m } | MotionCommand::Blend { err_m, .. } | MotionCommand::Snap { err_m, .. } => err_m,
+                    };
+                    let settled_for = now.saturating_duration_since(spawned_at.max(parked_at));
+                    let p = latest.state.pos;
+                    let near = ((local_pos[0] - p[0]).powi(2) + (local_pos[1] - p[1]).powi(2) + (local_pos[2] - p[2]).powi(2)).sqrt();
+                    if park::copy_wake_due(err_m, settled_for, near) {
+                        disturbed.push((net_id, err_m));
+                    }
+                }
                 let lights_line = rv
                     .status_log
                     .maybe_format_lights(net_id, &report.status, &target, now);
@@ -4037,6 +4141,13 @@ impl VehiclesModule {
                 if let Some(line) = doors_line {
                     self.log_info(ctx.logger, line);
                 }
+            }
+        }
+
+        if !disturbed.is_empty() {
+            let slab = self.pools.vehicles.as_ref().map(|p| p.slab);
+            for (net_id, err_m) in disturbed {
+                self.wake_parked_copy(net_id, err_m, Some((gt, base, rvas, slab.as_ref())), ctx.outbound, now, ctx.logger);
             }
         }
 
@@ -4793,6 +4904,8 @@ impl SyncModule for VehiclesModule {
         self.radio_enabled =
             info.negotiated_caps == 0 || (info.negotiated_caps & caps::VEHICLE_RADIO) != 0;
         self.looks_enabled = (info.negotiated_caps & caps::VEHICLE_LOOKS) != 0;
+        self.park_enabled = (info.negotiated_caps & caps::VEHICLE_PARK) != 0;
+        self.loose.clear();
         let both = caps::NPC_SYNC | caps::NPC_FULL;
         self.world_cars.reset();
         self.world_cars.granted = info.negotiated_caps & both == both;
@@ -4838,8 +4951,8 @@ impl SyncModule for VehiclesModule {
         self.log_info(
             None,
             format!(
-                "[sync_vehicles] session started (local_id={}, tick_hz={}, radio={}, looks={})",
-                self.local_player_id, self.vehicle_tick_hz, self.radio_enabled, self.looks_enabled
+                "[sync_vehicles] session started (local_id={}, tick_hz={}, radio={}, looks={}, park={})",
+                self.local_player_id, self.vehicle_tick_hz, self.radio_enabled, self.looks_enabled, self.park_enabled
             ),
         );
     }
@@ -4851,6 +4964,12 @@ impl SyncModule for VehiclesModule {
         let remotes = core::mem::take(&mut self.remotes);
         for (_, rv) in remotes {
             self.queue_remote_release(&rv);
+        }
+        // Copies we woke and kept (0.21.0) are ours to delete too.
+        for c in std::mem::take(&mut self.loose) {
+            if c.spawned_here {
+                self.pending_releases.push(PendingRelease { entity: c.entity, spawned_here: true, ..PendingRelease::default() });
+            }
         }
 
         // If we are on the game thread with valid base/RVAs, release every live copy and clear
@@ -4954,6 +5073,9 @@ impl SyncModule for VehiclesModule {
                 if let EventPayload::VehicleLooks(ref vlooks) = ev.payload {
                     let _ = self.on_vehicle_looks_at(ev.sender_id, vlooks.clone());
                 }
+                if let EventPayload::VehicleParked(state) = ev.payload {
+                    let _ = self.on_vehicle_parked_at(ev.sender_id, state, Instant::now());
+                }
                 // Another player shot our car's copy: the server sends it only to the owner (us).
                 if let EventPayload::EntityHit { vehicle: true, net_id, damage, .. } = ev.payload {
                     self.queue_car_hit(net_id, damage);
@@ -4967,6 +5089,9 @@ impl SyncModule for VehiclesModule {
                     })
                 {
                     if let Some(rv) = self.remotes.remove(&net_id) {
+                        if rv.parked_at.is_some() {
+                            self.log_info(None, format!("[park] copy net_id={net_id:#x} removed: released by #{}", ev.sender_id));
+                        }
                         self.queue_remote_release(&rv);
                     }
                     world::with_world(|w| {
@@ -5055,6 +5180,8 @@ impl SyncModule for VehiclesModule {
 
             // Pause care (0.21.0): a paused owner's car we keep going.
             self.step_caretake_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, ctx.now, ctx.logger);
+            // Parked cars (0.21.0): ours nobody drives, sent while they move, watched while parked.
+            self.step_loose_cars_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, local_input.local_ped, local_input.vehicle_entity, ctx.now, ctx.logger);
 
             // Free tools: spawn, save, repair and tune our car (0.19.0).
             self.step_garage_game(gt, ctx.title_base, ctx.rvas, &local_input, ctx.now, ctx.logger);
@@ -6502,6 +6629,107 @@ mod tests {
         assert!(!door_echo_held(None, 0x20008, t0));
     }
 
+    fn drain_parks(queues: &NetQueues) -> Vec<EventPayload> {
+        let mut evs = Vec::new();
+        queues.outbound_events.drain_into(&mut evs, 32);
+        evs.into_iter().filter_map(|e| if let crate::net::OutboundEvent::Reliable(p) = e { Some(p) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_left_car_is_parked_once_kept_with_no_timeout_and_woken_by_a_newer_state() {
+        world::clear();
+        let mut sender = VehiclesModule::new(None);
+        sender.on_session_start(&start_info(2));
+        let mut receiver = VehiclesModule::new(None);
+        receiver.on_session_start(&start_info(1));
+        let queues = Arc::new(NetQueues::new());
+        let outbound = queues.outbound_sender();
+        let t0 = Instant::now();
+        let (veh, model) = (0x4000_0000u64, 0x9861_6824_B640_027Au64);
+        let id = (2u32 << 16) | 1;
+
+        let mut snap = sample_snapshot(veh, model, GameVehicleClass::Road);
+        snap.lin_vel = [0.0; 3];
+        let drv = LocalVehicleInput { local_ped: 0x2000_0000, vehicle_entity: veh, seat: Some(0), snapshot: Some(snap.clone()), ..LocalVehicleInput::default() };
+        sender.step_local_input(&drv, &outbound, t0, 0, None, None);
+        let foot = LocalVehicleInput { local_ped: 0x2000_0000, post_exit_snapshot: Some(snap.clone()), ..LocalVehicleInput::default() };
+        let t_exit = t0 + Duration::from_secs(1);
+        sender.step_local_input(&foot, &outbound, t_exit, 0, None, None);
+        sender.step_local_input(&foot, &outbound, t_exit + Duration::from_millis(300), 0, None, None);
+        let t_park = t_exit + Duration::from_millis(300) + POST_EXIT_CLOSED_STEADY;
+        sender.step_local_input(&foot, &outbound, t_park, 0, None, None);
+
+        // Parked: the grace is over, one reliable park went out, the car is watched (no keepalive).
+        assert!(sender.post_exit_grace().is_none());
+        assert!(sender.loose.iter().any(|c| c.net_id == id && c.is_parked()));
+        let parks: Vec<VehicleState> = drain_parks(&queues).into_iter().filter_map(|p| if let EventPayload::VehicleParked(s) = p { Some(s) } else { None }).collect();
+        assert_eq!(parks.len(), 1);
+        let park = parks[0];
+        assert_eq!((park.net_id, park.controls, park.radio, park.lin_vel), (id, VehicleControls::None, None, [0.0; 3]));
+        let mut states = Vec::new();
+        queues.outbound_states.drain_into(&mut states, 64);
+        for n in 1..=30 {
+            sender.step_local_input(&foot, &outbound, t_park + Duration::from_secs(n * 20), 0, None, None);
+        }
+        assert_eq!(queues.outbound_states.len(), 0, "nothing repeated while parked");
+        assert!(drain_parks(&queues).is_empty());
+
+        // Receiver: a late joiner gets only the park; the copy never times out from silence.
+        let t_rx = t_park + Duration::from_millis(50);
+        assert!(receiver.on_vehicle_parked_at(2, park, t_rx));
+        assert_eq!(receiver.expire_timed_out_remotes(t_rx + Duration::from_secs(3600), None), 0);
+        assert_eq!(receiver.remote_latest_state(id).map(|s| s.state.pos), Some(park.pos));
+        // A state that may have left before the park (within the slack): still parked.
+        let early = VehicleState { owner_id: 2, ..park };
+        assert!(receiver.on_vehicle_state_at(0xF000, 9, early, t_rx + Duration::from_millis(500)), "any seq after a park");
+        assert_eq!(receiver.expire_timed_out_remotes(t_rx + Duration::from_secs(600), None), 0);
+        // The owner sends it again later: awake, so silence times it out as before.
+        let t_awake = t_rx + Duration::from_secs(700);
+        assert!(receiver.on_vehicle_state_at(0xF001, 20, early, t_awake));
+        assert_eq!(receiver.expire_timed_out_remotes(t_awake + REMOTE_VEHICLE_TIMEOUT, None), 1);
+
+        // Sender: another player sends our parked car (took it): we stop watching it.
+        let taken = VehicleState { owner_id: 3, ..park };
+        assert!(sender.on_vehicle_state_at(5, 500, taken, t_awake));
+        assert!(sender.loose.is_empty());
+    }
+
+    #[test]
+    fn past_the_cap_our_oldest_loose_car_is_released() {
+        world::clear();
+        let mut m = VehiclesModule::new(None);
+        m.on_session_start(&start_info(2));
+        let queues = Arc::new(NetQueues::new());
+        let outbound = queues.outbound_sender();
+        let t0 = Instant::now();
+        for i in 0..=vicelink_mp_proto::MAX_PARKED_PER_PLAYER as u32 {
+            m.push_loose(park::LooseCar::awake(0x2_0001 + i, 0x10 + u64::from(i), 0, false, t0 + Duration::from_secs(u64::from(i))), Some(&outbound), None);
+        }
+        assert_eq!(m.loose.len(), vicelink_mp_proto::MAX_PARKED_PER_PLAYER);
+        assert!(!m.loose.iter().any(|c| c.net_id == 0x2_0001));
+        assert_eq!(drain_parks(&queues), vec![EventPayload::VehicleRelease { net_id: 0x2_0001 }]);
+    }
+
+    #[test]
+    fn a_0_20_0_server_keeps_the_old_keepalive() {
+        world::clear();
+        let mut m = VehiclesModule::new(None);
+        m.on_session_start(&SessionStartInfo { negotiated_caps: caps::ALL_V3 & !caps::VEHICLE_PARK, ..start_info(2) });
+        let queues = Arc::new(NetQueues::new());
+        let outbound = queues.outbound_sender();
+        let t0 = Instant::now();
+        let snap = sample_snapshot(0x4000_0000, 0x99, GameVehicleClass::Road);
+        let drv = LocalVehicleInput { local_ped: 1, vehicle_entity: 0x4000_0000, seat: Some(0), snapshot: Some(snap.clone()), ..LocalVehicleInput::default() };
+        m.step_local_input(&drv, &outbound, t0, 0, None, None);
+        let foot = LocalVehicleInput { local_ped: 1, post_exit_snapshot: Some(snap), ..LocalVehicleInput::default() };
+        for n in 0..40 {
+            m.step_local_input(&foot, &outbound, t0 + Duration::from_millis(1_000 + n * 500), 0, None, None);
+        }
+        assert!(m.post_exit_grace().is_some_and(|g| g.is_parked()), "keepalive, as 0.20.0");
+        assert!(m.loose.is_empty());
+        assert!(!drain_parks(&queues).iter().any(|p| matches!(p, EventPayload::VehicleParked(_))));
+    }
+
     #[test]
     fn post_exit_grace_module_sends_logs_and_stops_on_takeover_reentry_and_loss() {
         world::clear();
@@ -6509,8 +6737,9 @@ mod tests {
         let log_path = dir.path().join("mp_post_exit.log");
         let log = LogHandle::start(log_path.clone(), dir.path().join("profile.log"));
 
+        // A server without VEHICLE_PARK (0.20.0): the parked car is kept alive by keepalive.
         let mut sender = VehiclesModule::new(Some(log.clone()));
-        sender.on_session_start(&start_info(2));
+        sender.on_session_start(&SessionStartInfo { negotiated_caps: caps::ALL_V3 & !caps::VEHICLE_PARK, ..start_info(2) });
         let mut receiver = VehiclesModule::new(Some(log.clone()));
         receiver.on_session_start(&start_info(1));
 

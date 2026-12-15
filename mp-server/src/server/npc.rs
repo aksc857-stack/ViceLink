@@ -156,6 +156,7 @@ impl Server {
                 }
                 self.vehicle_owners.remove(net_id);
                 self.vehicle_looks.remove(net_id);
+                self.parked.remove(*net_id);
                 true
             }
             _ => true,
@@ -170,7 +171,8 @@ impl Server {
             EventPayload::EntityHit { vehicle: false, net_id, .. } => self.registry.get(*net_id).is_some_and(|e| e.owner_id == id),
             EventPayload::EntityHit { vehicle: true, net_id, .. } => self.vehicle_owners.get(net_id).is_some_and(|&(o, _)| o == id),
             EventPayload::NpcHitPlayer { victim_id, .. } => *victim_id == id,
-            EventPayload::VehicleRelease { .. } => self.clients[idx].caps & caps::NPC_FULL != 0,
+            // Street cars (0.18.0) and parked cars (0.21.0).
+            EventPayload::VehicleRelease { .. } => self.clients[idx].caps & (caps::NPC_FULL | caps::VEHICLE_PARK) != 0,
             _ => true,
         }
     }
