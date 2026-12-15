@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Simulated players for server tests (0.21.0 zones and races): join, move, send events, and
+//! read what each one received.
+
+use std::net::SocketAddr;
+use std::time::Instant;
+
+use vicelink_mp_proto::{EventPayload, Hello, MP_VERSION, Packet, Payload, PlayerState, PlayerStateMsg, ReliableEvent, ReliableEventsMsg};
+
+use super::{Datagram, Server};
+use crate::session_events::{SessionEvent, decode_session_event};
+
+pub fn addr(n: u8) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 32_000 + u16::from(n)))
+}
+
+/// Joins simulated player `n` with `caps`; returns its player id.
+pub fn join(srv: &mut Server, n: u8, name: &str, caps: u32, now: Instant) -> u16 {
+    let h = Hello { nonce: u32::from(n), mp_version: MP_VERSION.into(), player_name: name.into(), caps, password: String::new(), host_key: None };
+    let _ = srv.on_datagram(addr(n), &Packet::new(1, 0, 0, 10, Payload::Hello(h)).encode().unwrap(), now);
+    srv.clients.iter().find(|c| c.addr == addr(n)).expect("joined").id
+}
+
+/// Simulated player `n` reports a state at `pos` (`seq` must grow per player).
+pub fn at(srv: &mut Server, n: u8, pos: [f32; 3], seq: u16, now: Instant) -> Vec<Datagram> {
+    at_state(srv, n, PlayerState { pos, ..PlayerState::default() }, seq, now)
+}
+
+pub fn at_state(srv: &mut Server, n: u8, state: PlayerState, seq: u16, now: Instant) -> Vec<Datagram> {
+    let st = PlayerStateMsg { player_id: 0, state };
+    srv.on_datagram(addr(n), &Packet::new(seq, 0, 0, 10, Payload::PlayerState(st)).encode().unwrap(), now)
+}
+
+/// Simulated player `n` sends one reliable event (`seq`: 0 for its first, then one more each).
+pub fn send(srv: &mut Server, n: u8, seq: u16, payload: EventPayload, now: Instant) -> Vec<Datagram> {
+    let ev = ReliableEvent { event_seq: seq, sender_id: 0, payload };
+    let pkt = Packet::new(seq, 0, 0, 10, Payload::ReliableEvents(ReliableEventsMsg { events: vec![ev] }));
+    srv.on_datagram(addr(n), &pkt.encode().unwrap(), now)
+}
+
+/// A chat line or command from simulated player `n`.
+pub fn say(srv: &mut Server, n: u8, seq: u16, text: &str, now: Instant) -> Vec<Datagram> {
+    send(srv, n, seq, EventPayload::Chat { text: text.into() }, now)
+}
+
+pub fn packets(out: &[Datagram], n: u8) -> Vec<Packet> {
+    out.iter().filter(|(a, _)| *a == addr(n)).filter_map(|(_, b)| Packet::decode(b).ok()).collect()
+}
+
+/// Reliable events simulated player `n` received.
+pub fn events(out: &[Datagram], n: u8) -> Vec<ReliableEvent> {
+    packets(out, n)
+        .into_iter()
+        .filter_map(|p| if let Payload::ReliableEvents(ReliableEventsMsg { events }) = p.payload { Some(events) } else { None })
+        .flatten()
+        .collect()
+}
+
+/// Server session events (`$VLMP:`) simulated player `n` received.
+pub fn session(out: &[Datagram], n: u8) -> Vec<SessionEvent> {
+    events(out, n).iter().filter_map(decode_session_event).collect()
+}
+
+/// Server text lines (command replies) simulated player `n` received.
+pub fn lines(out: &[Datagram], n: u8) -> Vec<String> {
+    session(out, n).into_iter().filter_map(|e| if let SessionEvent::Info { text } = e { Some(text) } else { None }).collect()
+}
+
+/// Player states simulated player `n` received, by sender.
+pub fn states_from(out: &[Datagram], n: u8) -> Vec<u16> {
+    packets(out, n).into_iter().filter_map(|p| if let Payload::PlayerState(s) = p.payload { Some(s.player_id) } else { None }).collect()
+}

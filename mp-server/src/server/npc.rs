@@ -120,6 +120,11 @@ impl Server {
     /// Takes part in zones: needs the full shared world (0.18.0) too, so an older mod keeps its
     /// own people and cars instead of getting entities it can't decode.
     fn npc_client(&self, idx: usize) -> bool {
+        self.npc_client_any_zone(idx) && self.clients[idx].zone == super::zone::WORLD
+    }
+
+    /// Takes part in street people and cars when in the shared world (any zone).
+    pub(super) fn npc_client_any_zone(&self, idx: usize) -> bool {
         let both = caps::NPC_SYNC | caps::NPC_FULL;
         self.clients[idx].caps & both == both
     }
@@ -434,6 +439,12 @@ impl Server {
     }
 
     /// Before the registry hands a leaver's entities on: its people go with it.
+    /// Player `id` gets its street-area message again, and areas are re-assigned next tick.
+    pub(super) fn npc_area_again(&mut self, id: u16) {
+        self.zones.sent.remove(&id);
+        self.zones.next_assign = None;
+    }
+
     pub(super) fn npc_on_leave(&mut self, leaving_id: u16, now: Instant) -> Vec<Datagram> {
         let out = self.npc_drop_owned(leaving_id, DespawnReason::OwnerLeft, now);
         self.zones.owner_of.remove(&leaving_id);

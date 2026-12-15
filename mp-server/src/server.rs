@@ -50,6 +50,9 @@ mod query_limit; // browser queries per IP (0.20.0)
 mod staff;
 mod script_hooks; // owner scripts (Phase 7): every hook below is one `scripts_*` call
 mod weapon_names;
+mod zone; // parts of the world for races (0.21.0)
+#[cfg(test)]
+mod testkit;
 pub use bans::{BanEntry, Bans, parse_duration};
 pub use commands::{CONSOLE_ID, CONSOLE_SERVER_COMMANDS, EXIT_RESTART, ExitKind, RestartCountdown, StopKind};
 pub use staff::staff_key;
@@ -167,6 +170,8 @@ pub struct Client {
     pub econ: economy::PlayerEcon,
     /// Staff tools: invisible, kills/deaths, report badge (0.20.0).
     pub tools: moderation::ClientTools,
+    /// Part of the world this player is in ([`zone::WORLD`] unless racing, 0.21.0).
+    pub zone: u32,
 }
 
 impl Client {
@@ -843,6 +848,7 @@ impl Server {
             packets_rx: 1,
             econ: economy::PlayerEcon::default(),
             tools: moderation::ClientTools::default(),
+            zone: zone::WORLD,
         });
         let new_idx = self.clients.len() - 1;
 
@@ -940,6 +946,8 @@ impl Server {
                 flush_new = true;
             }
         }
+        // Players racing elsewhere (0.21.0 zones): out of sight both ways, still in the list.
+        out.extend(self.hide_other_zones(new_idx, now));
         if flush_new {
             out.extend(self.flush_reliable_for(new_idx, now));
         }
@@ -1201,11 +1209,12 @@ impl Server {
             (c.id, c.pos())
         };
         let range = self.cfg.voice_range_m;
+        let sender_zone = self.zone_of(sender_id);
         let Some(spos) = sender_pos.filter(|_| range > 0.0) else { return Vec::new() };
         msg.player_id = sender_id;
         let mut out = Vec::new();
         for other in &self.clients {
-            if other.id == sender_id || (other.caps & caps::VOICE) == 0 {
+            if other.id == sender_id || (other.caps & caps::VOICE) == 0 || other.zone != sender_zone {
                 continue;
             }
             let Some(gain) = other.pos().and_then(|p| voice_gain(vec3_dist(spos, p), range)) else { continue };
@@ -1226,7 +1235,7 @@ impl Server {
             .clients
             .iter()
             .enumerate()
-            .filter(|&(j, c)| j != i && (c.caps & caps::PED_POSE) != 0 && !self.is_invisible(c.id))
+            .filter(|&(j, c)| j != i && c.zone == self.clients[i].zone && (c.caps & caps::PED_POSE) != 0 && !self.is_invisible(c.id))
             .filter_map(|(_, c)| Some((vec3_dist(c.pos()?, rpos), c.id)))
             .filter(|&(d, _)| d <= far_m)
             .collect();
@@ -1277,7 +1286,7 @@ impl Server {
             if hidden {
                 break;
             }
-            if self.clients[i].id == sender_id {
+            if self.clients[i].id == sender_id || self.clients[i].zone != self.zone_of(sender_id) {
                 continue;
             }
             // Capability isolation: old clients without PED_POSE never receive packet type 19.
@@ -1543,10 +1552,11 @@ impl Server {
         if self.is_invisible(sender_id) {
             return Vec::new();
         }
+        let sender_zone = self.zone_of(sender_id);
         let cfg = &self.cfg;
         let mut out = Vec::with_capacity(self.clients.len().saturating_sub(1));
         for other in &mut self.clients {
-            if other.id == sender_id {
+            if other.id == sender_id || other.zone != sender_zone {
                 continue;
             }
             if !cfg.should_relay(sender_id, other.id, subject_pos, other.pos()) {
@@ -1663,12 +1673,17 @@ impl Server {
                     }
                 }
             }
+            let sender_zone = self.zone_of(sender_id);
             for i in 0..self.clients.len() {
                 if self.clients[i].id == sender_id {
                     continue;
                 }
+                let other_zone = self.clients[i].zone != sender_zone;
                 let mut enqueued_any = false;
                 for ev in &delivered {
+                    if other_zone && !zone::crosses_zones(&ev.payload) {
+                        continue;
+                    }
                     if let EventPayload::PlayerHit { victim_id, .. } = ev.payload
                         && (self.clients[i].id != victim_id
                             || (self.clients[i].caps & caps::PVP) == 0)

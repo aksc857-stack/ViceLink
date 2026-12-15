@@ -432,7 +432,7 @@ impl Default for Config {
             timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
             ping_interval: Duration::from_secs(1),
             roster_interval: Duration::from_secs(1),
-            server_caps: caps::ALL_V3,
+            server_caps: caps::ALL_V3 | caps::RACE,
             required_caps: 0,
             require_character: false,
             spawn_points: Vec::new(),
@@ -1406,6 +1406,6 @@ mod tests {
         assert_eq!(plain & (caps::COOP | caps::NPC_SYNC), 0);
         let shared = Config { npc_sync: true, ..Config::default() }.advertised_caps();
         assert_eq!(shared & (caps::COOP | caps::NPC_SYNC), caps::NPC_SYNC);
-        assert_eq!(Config { coop: true, ..Config::default() }.advertised_caps(), caps::ALL_V3);
+        assert_eq!(Config { coop: true, ..Config::default() }.advertised_caps(), caps::ALL_V3 | caps::RACE);
     }
 }

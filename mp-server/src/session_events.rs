@@ -72,6 +72,11 @@ pub enum SessionEvent {
     /// Player `from` challenges us to a 1v1, first to `first_to`, `minutes` long (0 = no limit);
     /// answer within `secs`.
     DuelInvite { from: u16, first_to: u8, secs: u8, minutes: u16 },
+    /// Zones (0.21.0, `caps::RACE`): `player` went to another part of the world (a race): drop
+    /// their copy, keep them in the player list.
+    ZoneHidden { player: u16 },
+    /// Zones: `player` is in our part of the world again.
+    ZoneShown { player: u16 },
     /// A duel between `a` and `b` starts (sent to every duel-capable player, so others know
     /// not to hit them). Arena: `center`, `radius` m; `loadout`: weapon hashes, same for both.
     /// `limit_secs`: time limit after the 3-2-1 (0 = none).
@@ -375,6 +380,14 @@ pub fn encode_coop_skip(scene: u32) -> EventPayload {
 
 pub fn encode_drop_gone(id: u32, taker: u16) -> EventPayload {
     EventPayload::Chat { text: format!("{PREFIX}EDG:{id}:{taker}") }
+}
+
+pub fn encode_zone_hidden(player: u16) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}ZH:{player}") }
+}
+
+pub fn encode_zone_shown(player: u16) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}ZS:{player}") }
 }
 
 pub fn encode_duel_invite(from: u16, first_to: u8, secs: u8, minutes: u16) -> EventPayload {
@@ -683,6 +696,8 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
             Some(SessionEvent::Teleport { to: to_s.parse().ok()?, pos })
         }
         "Q" => Some(SessionEvent::TeleportAsk { from: body.parse().ok()? }),
+        "ZH" => Some(SessionEvent::ZoneHidden { player: body.parse().ok()? }),
+        "ZS" => Some(SessionEvent::ZoneShown { player: body.parse().ok()? }),
         "DI" => {
             let mut f = body.split(':');
             let (from, first_to, secs) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?);

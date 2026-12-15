@@ -214,6 +214,11 @@ pub mod caps {
     /// `VehicleState` every 2 s (the 0.20.0 keepalive), and a client without it on the server
     /// keeps the 0.20.0 keepalive itself.
     pub const VEHICLE_PARK: u32 = 1 << 23;
+    /// Races and zones (0.21.0): the client understands the race events and `ZoneHidden` /
+    /// `ZoneShown` (a player went to another part of the server's world and comes back), so a
+    /// server tells it those instead of `PlayerLeft` / `PlayerJoined`, and may invite it to races.
+    /// Not in [`ALL_V3`] until the mod side of races ships.
+    pub const RACE: u32 = 1 << 24;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY
