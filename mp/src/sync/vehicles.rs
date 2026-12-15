@@ -53,7 +53,7 @@ use vicelink_game::vehicle::{
     VehicleClass as GameVehicleClass, VehicleControls as GameVehicleControls, VehicleCopyState,
     VehicleLightsRaw, VehicleLooks, VehicleLooksApplyOutcome, VehicleRadio as GameVehicleRadio,
     VehicleSnapshot, VehicleSpawner, WireVehicleState, apply_vehicle, apply_vehicle_looks_detailed,
-    classify, clear_vehicle_exclusive_drivers, read_car_parts_with_handle, read_vehicle,
+    call_damage_proof, classify, clear_vehicle_exclusive_drivers, read_car_parts_with_handle, read_vehicle,
     read_vehicle_exclusive_driver_raw, read_vehicle_looks, read_vehicle_seats,
     release_vehicle_copy, set_vehicle_exclusive_driver, snap_own_vehicle, spawn_vehicle_copy, vdoor,
     warp_ped_into_passenger_seat_raw, write_neutral_car_inputs,
@@ -3207,6 +3207,13 @@ impl VehiclesModule {
             && let Some(h) = get_script_handle(gt, base, rvas, entity)
         {
             let _ = set_copy_vehicle_proofs(gt, base, rvas, h, false);
+        }
+        // 0.21.0: and the proofs every spawned car gets (`finalize_spawned_vehicle`). Flag 4 is one
+        // SET_ENTITY_PROOFS never touches (exe 0x5BF2BC0 sets flags 0,0xB,1,6,2,3,8,9,0xA only), so a
+        // car taken over kept it and our hits never stuck (0.20.0 log: "engine 1000 -> 989", then
+        // 1000 again at the next hit).
+        if let Some((gt, base, rvas, veh_slab)) = game_ctx {
+            let _ = call_damage_proof(gt, base, rvas, veh_slab, entity, false);
         }
 
         // Restore normal exclusive-driver rules when the local player legitimately takes over

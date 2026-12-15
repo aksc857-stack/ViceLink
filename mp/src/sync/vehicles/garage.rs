@@ -24,8 +24,8 @@ use vicelink_game::rva::RvaTable;
 use vicelink_game::vehicle::math::quat_from_heading_deg;
 use vicelink_game::vehicle::read::read_vehicle_seats;
 use vicelink_game::vehicle::{
-    SpawnPurpose, SpawnResult, VehicleLooks, VehicleLooksApplyOutcome, apply_vehicle_looks_detailed, read_vehicle_looks_all,
-    spawn_vehicle_copy,
+    SpawnPurpose, SpawnResult, VehicleLooks, VehicleLooksApplyOutcome, apply_vehicle_looks_detailed, call_damage_proof,
+    read_vehicle_looks_all, spawn_vehicle_copy,
 };
 
 use super::{LocalVehicleInput, VehiclesModule};
@@ -412,6 +412,14 @@ impl VehiclesModule {
         }
         let ped_slab = self.pools.peds.as_ref().map(|p| p.slab);
         let ctx = PedContext::new(base, rvas, ped_slab.as_ref(), veh_slab.as_ref());
+        if tries == 0 {
+            // 0.21.0: the spawner proofs every car it makes against everything (it was built for
+            // copies, `finalize_spawned_vehicle`), and nothing took that off ours: shots,
+            // explosions and crashes left it at full health (0.20.1 log: parked "health=1000"
+            // after crashes that threw us out). Ours takes damage like any car.
+            let cleared = call_damage_proof(gt, base, rvas, veh_slab.as_ref(), entity, false);
+            self.log_info(logger, format!("[free_tools] spawned car {entity:#x}: damage proofs cleared {cleared}"));
+        }
         if let Some(l) = &looks {
             let _ = apply_vehicle_looks_detailed(gt, base, rvas, veh_slab.as_ref(), entity, model, l, false);
         }
