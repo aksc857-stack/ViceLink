@@ -691,13 +691,13 @@ impl HostManager {
             if config.use_tunnel {
                 log.important(format!(
                     "In-process mp-server started on 127.0.0.1:{port} (max {}, Cloudflare Tunnel starting)",
-                    config.max_players
+                    info.max_players
                 ));
             } else {
                 log.important(format!(
                     "In-process mp-server started on {} (max {}, UPnP attempted)",
                     crate::logger::mask_ips(&lan_display),
-                    config.max_players
+                    info.max_players
                 ));
             }
         }

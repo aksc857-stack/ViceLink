@@ -564,7 +564,7 @@ impl CharacterModule {
     fn settled(&mut self, ctx: &TickCtx<'_>, gt: &GameThread, local: ScriptHandle) -> bool {
         let note = if Self::flag(ctx, gt, "native.is_screen_faded_out", rva::IS_SCREEN_FADED_OUT, &[]) {
             Some("screen faded out")
-        } else if !crate::sync::sky_camera::SKY_SWEEP.load(std::sync::atomic::Ordering::Acquire)
+        } else if !crate::sync::sky_camera::SKY_AT_TOP.load(std::sync::atomic::Ordering::Acquire)
             && Self::flag(ctx, gt, "native.is_player_switch_in_progress", rva::IS_PLAYER_SWITCH_IN_PROGRESS, &[])
         {
             // Our own sky camera waiting at the top is the time to change: it waits for us.
@@ -972,7 +972,7 @@ impl CharacterModule {
                 // Session over or no character wanted: back to the story character. At Leave the
                 // sky camera is rising: wait for the top, where nobody sees the swap.
                 let rising = !self.in_session
-                    && !crate::sync::sky_camera::SKY_SWEEP.load(std::sync::atomic::Ordering::Acquire)
+                    && !crate::sync::sky_camera::SKY_AT_TOP.load(std::sync::atomic::Ordering::Acquire)
                     && Self::flag(ctx, gt, "native.is_player_switch_in_progress", rva::IS_PLAYER_SWITCH_IN_PROGRESS, &[]);
                 if want_model == 0 && rising {
                     self.phase = Phase::Active { body, handle, outfit, wish, dead_since };

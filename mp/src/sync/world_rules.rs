@@ -17,7 +17,7 @@
 //!
 //! Every action is logged before it is made, so a crash points at its line.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -91,6 +91,43 @@ fn police_wanted(police_setting: bool, coop_story_mission: bool) -> bool {
 }
 
 const EVENT_SCAN_INTERVAL: Duration = Duration::from_millis(500);
+/// 0.21.0: a script the game starts again this many times within [`RELAUNCH_WINDOW`] of our stops
+/// is left alone for the rest of the session. Its controller relaunches it every 1.5 s for as
+/// long as we stop it (0.20.0 log: `cubancontact` stopped 399 times in 10 minutes); left alone it
+/// ends by itself in about 4 s (same log, 01:21:41 -> 01:21:45).
+const RELAUNCH_LIMIT: usize = 5;
+const RELAUNCH_WINDOW: Duration = Duration::from_secs(30);
+
+/// Per script: our recent stops, and the scripts we stopped fighting this session.
+#[derive(Default)]
+struct RelaunchGuard {
+    recent: HashMap<u32, Vec<Instant>>,
+    given_up: HashSet<u32>,
+}
+
+enum StopVerdict {
+    Stop,
+    /// Stopped too often: leave it alone from now on (log once).
+    GiveUp,
+    Skip,
+}
+
+impl RelaunchGuard {
+    fn check(&mut self, hash: u32, now: Instant) -> StopVerdict {
+        if self.given_up.contains(&hash) {
+            return StopVerdict::Skip;
+        }
+        let stops = self.recent.entry(hash).or_default();
+        stops.retain(|t| now.saturating_duration_since(*t) < RELAUNCH_WINDOW);
+        if stops.len() >= RELAUNCH_LIMIT {
+            self.recent.remove(&hash);
+            self.given_up.insert(hash);
+            return StopVerdict::GiveUp;
+        }
+        stops.push(now);
+        StopVerdict::Stop
+    }
+}
 const POLICE_INTERVAL: Duration = Duration::from_secs(1);
 /// The max wanted level is re-applied this often (missions set it back to 3 or 5).
 const POLICE_REAPPLY: Duration = Duration::from_secs(10);
@@ -115,6 +152,7 @@ pub struct WorldRulesModule {
     trains_off: bool,
     stopped: HashSet<u32>,
     stopped_total: u32,
+    relaunch: RelaunchGuard,
 }
 
 impl WorldRulesModule {
@@ -215,10 +253,22 @@ impl WorldRulesModule {
         let live: HashSet<u32> = threads.iter().map(|t| t.thread_id).collect();
         self.stopped.retain(|id| live.contains(id));
         for t in threads {
-            if self.stopped.contains(&t.thread_id) {
+            // Thread 0 is a slot whose script already ended (`state 7` in the `[story]` lines).
+            if t.thread_id == 0 || self.stopped.contains(&t.thread_id) {
                 continue;
             }
             let Some(name) = encounter_name(t.script_hash) else { continue };
+            match self.relaunch.check(t.script_hash, ctx.now) {
+                StopVerdict::Stop => {}
+                StopVerdict::Skip => continue,
+                StopVerdict::GiveUp => {
+                    self.log(ctx.logger, format!(
+                        "[world] '{name}' started again {RELAUNCH_LIMIT} times in {} s after our stops: left alone for this session (it ends by itself; stopping it only makes the game start it again)",
+                        RELAUNCH_WINDOW.as_secs()
+                    ));
+                    continue;
+                }
+            }
             self.log(ctx.logger, format!("[world] stopping random event '{name}' (thread {}, random_events = false)", t.thread_id));
             // SAFETY: verified `_REQUEST_THREAD_EXIT` inner `void(u32 thread_id)`: graceful exit
             // request (thread+0x3A8 = 3), no scrThread context needed.
@@ -248,6 +298,7 @@ impl SyncModule for WorldRulesModule {
         self.police_applied = false;
         self.stopped.clear();
         self.stopped_total = 0;
+        self.relaunch = RelaunchGuard::default();
     }
 
     fn on_session_end(&mut self, _reason: &str) {
@@ -302,6 +353,23 @@ mod tests {
         // Shops, banks and the story controller are never stopped.
         for keep in [0x9866_AF61u32 /* worldshops */, 0x77ED_AB43 /* gunnut */, 0xF226_8CED /* bank */, 0x5B5E_EFFE /* story000 */, 0x52C3_C328 /* bankfleecatequesta */] {
             assert_eq!(encounter_name(keep), None);
+        }
+    }
+
+    #[test]
+    fn a_script_started_again_and_again_is_left_alone_after_the_limit() {
+        let mut g = RelaunchGuard::default();
+        let t0 = Instant::now();
+        let step = Duration::from_millis(1500);
+        for i in 0..RELAUNCH_LIMIT as u32 {
+            assert!(matches!(g.check(1, t0 + step * i), StopVerdict::Stop), "stop {i}");
+        }
+        assert!(matches!(g.check(1, t0 + step * RELAUNCH_LIMIT as u32), StopVerdict::GiveUp));
+        assert!(matches!(g.check(1, t0 + Duration::from_secs(600)), StopVerdict::Skip), "never again this session");
+        // Other scripts, and stops far apart, are not affected.
+        assert!(matches!(g.check(2, t0), StopVerdict::Stop));
+        for i in 0..10u32 {
+            assert!(matches!(g.check(3, t0 + RELAUNCH_WINDOW * i), StopVerdict::Stop), "one stop per window is fine");
         }
     }
 
