@@ -48,6 +48,8 @@ pub mod vflag {
     /// A story mission's car on the owner's side (0.19.1): a follower on its own mission hides
     /// its own car of that model and shows only this one. Older builds ignore the bit.
     pub const MISSION: u16 = 1 << 11;
+    /// Wire-only bit: body health and broken parts follow (0.21.0).
+    pub(crate) const HAS_DAMAGE: u16 = 1 << 12;
     /// Wire-only bit: 1-byte [`crate::VehicleState::doors_open`] bitmask follows.
     pub(crate) const HAS_DOORS: u16 = 1 << 13;
     /// Wire-only bit: class-specific control sub-record follows.
@@ -55,7 +57,7 @@ pub mod vflag {
     /// Wire-only bit: optional [`crate::VehicleRadio`] sub-record follows.
     pub(crate) const HAS_RADIO: u16 = 1 << 15;
     /// Mask of wire-managed presence bits stripped from [`crate::VehicleState::flags`].
-    pub(crate) const WIRE_MASK: u16 = HAS_DOORS | HAS_CONTROLS | HAS_RADIO;
+    pub(crate) const WIRE_MASK: u16 = HAS_DAMAGE | HAS_DOORS | HAS_CONTROLS | HAS_RADIO;
 }
 
 /// Bitmask constants for [`VehicleState::doors_open`] (doors `0..=5` plus 2 extra slots).
@@ -361,6 +363,20 @@ pub struct VehicleState {
     /// Bitmask of open doors (`vdoor`: bit `i` = door `i` open, `0..=5` incl. bonnet/boot).
     /// Wire-compatible within protocol v3: omitted when `0`, carried as 1 trailing byte when non-zero.
     pub doors_open: u8,
+    /// Body health as the owner's game reads it, `0..=1000` (`1000` = whole; 0.21.0).
+    pub body_health: u16,
+    /// Broken parts (0.21.0): [`vbroken`] windows from bit 0, doors torn off from bit 8.
+    pub broken: u16,
+}
+
+/// Bits of [`VehicleState::broken`] (from SixM's damage.rs, GPL-3.0-or-later).
+pub mod vbroken {
+    /// Windows `0..8` (`IS_VEHICLE_WINDOW_INTACT` numbering).
+    pub const WINDOWS: u8 = 8;
+    /// Doors `0..6` torn off, from this bit.
+    pub const DOORS_AT: u8 = 8;
+    pub const DOORS: u8 = 6;
+    pub const MASK: u16 = 0x3FFF;
 }
 
 impl Default for VehicleState {
@@ -380,6 +396,8 @@ impl Default for VehicleState {
             controls: VehicleControls::None,
             radio: None,
             doors_open: 0,
+            body_health: 1000,
+            broken: 0,
         }
     }
 }
@@ -388,7 +406,7 @@ impl VehicleState {
     /// Fixed wire size without controls, radio, or doors sub-record.
     pub const BASE_SIZE: usize = 72;
     /// Maximum possible wire size (aircraft controls + radio + doors bitmask byte).
-    pub const MAX_SIZE: usize = Self::BASE_SIZE + AircraftControls::SIZE + VehicleRadio::SIZE + 1;
+    pub const MAX_SIZE: usize = Self::BASE_SIZE + AircraftControls::SIZE + VehicleRadio::SIZE + 1 + 4;
 
     /// Returns `true` if all numeric fields are finite/in-bounds and `controls` matches `class`.
     pub fn is_valid(&self) -> bool {
@@ -403,6 +421,8 @@ impl VehicleState {
             && valid_vel(&self.lin_vel)
             && finite3(&self.ang_vel, MAX_ANG_SPEED)
             && self.siren_state <= MAX_SIREN_STATE
+            && self.body_health <= 1000
+            && self.broken & !vbroken::MASK == 0
             && controls_ok
     }
 
@@ -451,6 +471,10 @@ impl VehicleState {
         if self.doors_open != 0 {
             wire_flags |= vflag::HAS_DOORS;
         }
+        let damaged = self.body_health != 1000 || self.broken != 0;
+        if damaged {
+            wire_flags |= vflag::HAS_DAMAGE;
+        }
         w.u32(self.net_id)
             .u16(self.owner_id)
             .u64(self.model)
@@ -470,6 +494,9 @@ impl VehicleState {
         }
         if self.doors_open != 0 {
             w.u8(self.doors_open);
+        }
+        if damaged {
+            w.u16(self.body_health).u16(self.broken);
         }
         Ok(())
     }
@@ -518,6 +545,15 @@ impl VehicleState {
         } else {
             0
         };
+        let (body_health, broken) = if raw_flags & vflag::HAS_DAMAGE != 0 {
+            let (b, p) = (r.u16()?, r.u16()?);
+            if b > 1000 || p & !vbroken::MASK != 0 {
+                return Err(DecodeError::Malformed("vehicle damage out of range"));
+            }
+            (b, p)
+        } else {
+            (1000, 0)
+        };
         Ok(Self {
             net_id,
             owner_id,
@@ -533,6 +569,8 @@ impl VehicleState {
             controls,
             radio,
             doors_open,
+            body_health,
+            broken,
         })
     }
 }

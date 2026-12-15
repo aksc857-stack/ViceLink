@@ -83,11 +83,11 @@ fn header_layout_and_version_mismatch() {
 
     // VLMP newer version -> VersionMismatch with readable message
     let mut newer = raw.clone();
-    newer[4] = 6;
+    newer[4] = 7;
     let err = Packet::decode(&newer).unwrap_err();
-    assert_eq!(err, DecodeError::VersionMismatch { found: 6, expected: PROTO_VERSION });
+    assert_eq!(err, DecodeError::VersionMismatch { found: 7, expected: PROTO_VERSION });
     let msg = err.to_string();
-    assert!(msg.contains("v6") && msg.contains("v5"), "unexpected message: {msg}");
+    assert!(msg.contains("v7") && msg.contains("v6"), "unexpected message: {msg}");
 
     // VLMP older version
     let mut older = raw.clone();
@@ -258,6 +258,8 @@ fn vehicle_state_all_classes_controls_and_radio_roundtrip() {
         controls: VehicleControls::None,
         radio: None,
         doors_open: 0,
+        body_health: 1000,
+        broken: 0,
     };
 
     // Wheeled & Bike with DriverInputs (and with radio)
@@ -367,6 +369,8 @@ fn vehicle_state_flags_indicators_and_doors_roundtrip_and_v3_compat() {
         controls: VehicleControls::None,
         radio: None,
         doors_open: 0,
+        body_health: 1000,
+        broken: 0,
     };
     assert!(closed.hazards());
     let raw_closed = roundtrip(Payload::VehicleState(closed));
@@ -417,6 +421,8 @@ fn vehicle_state_flags_indicators_and_doors_roundtrip_and_v3_compat() {
     let mut dirty = VehicleState {
         flags: vflag::LIGHTS | (1 << 13) | (1 << 14) | (1 << 15),
         doors_open: 0,
+        body_health: 1000,
+        broken: 0,
         ..VehicleState::default()
     };
     let raw_dirty = Packet::new(1, 0, 0, 0, Payload::VehicleState(dirty)).encode().unwrap();
@@ -743,6 +749,8 @@ fn max_packet_sizes_never_exceed_1200_bytes() {
         }),
         radio: Some(sample_radio()),
         doors_open: crate::vehicle::vdoor::STANDARD_MASK,
+        body_health: 1,
+        broken: crate::vehicle::vbroken::MASK,
     }));
     assert_eq!(raw.len(), HEADER_SIZE + VehicleState::MAX_SIZE);
     assert!(raw.len() <= MAX_PACKET_SIZE);
@@ -1560,6 +1568,7 @@ fn player_pose_caps_roundtrip_and_precision_under_0_05_deg() {
             root_quat: deterministic_unit_quat(777),
         },
         bones: sample_pose_bones(0..160u16, 1000),
+        positions: Vec::new(),
         clothing_parts: vec![
             ClothingPartPose {
                 part_hash: 0xAA11_BB22,
@@ -1665,6 +1674,7 @@ fn player_pose_caps_roundtrip_and_precision_under_0_05_deg() {
         flags: pose_flag::DELTA | pose_flag::SEATED,
         root: RootPoseData::default(),
         bones: sample_pose_bones([1, 14, 72, 210, 440, 595], 9000),
+        positions: Vec::new(),
         clothing_parts: Vec::new(),
     };
     let raw_sparse = roundtrip(Payload::PlayerPose(sparse_delta.quantized()));
@@ -1680,6 +1690,7 @@ fn player_pose_caps_roundtrip_and_precision_under_0_05_deg() {
         flags: pose_flag::KEYFRAME | pose_flag::CROSS_MODEL_PALETTE | pose_flag::RAGDOLL,
         root: RootPoseData::default(),
         bones: sample_pose_bones(0..51u16, 4000),
+        positions: Vec::new(),
         clothing_parts: Vec::new(),
     };
     let raw_cross = roundtrip(Payload::PlayerPose(cross_model.quantized()));
@@ -1727,6 +1738,7 @@ fn player_pose_budget_150_plus_bones_keyframes_deltas_and_clothing_trim() {
     let mut with_heavy_clothing = PlayerPoseMsg {
         flags: pose_flag::KEYFRAME,
         bones: sample_pose_bones(0..155u16, 300),
+        positions: Vec::new(),
         clothing_parts: vec![
             ClothingPartPose { part_hash: 0x1111, bones: sample_pose_bones(0..20u16, 400) },
             ClothingPartPose { part_hash: 0x2222, bones: sample_pose_bones(0..20u16, 500) },
@@ -1887,6 +1899,7 @@ fn player_pose_malformed_and_fuzz_inputs_never_panic() {
     ));
 
     let empty_cloth = PlayerPoseMsg {
+        positions: Vec::new(),
         clothing_parts: vec![ClothingPartPose { part_hash: 1, bones: Vec::new() }],
         ..PlayerPoseMsg::default()
     };
@@ -1904,6 +1917,7 @@ fn player_pose_malformed_and_fuzz_inputs_never_panic() {
         Payload::PlayerPose(PlayerPoseMsg {
             flags: pose_flag::KEYFRAME,
             bones: sample_pose_bones(0..40u16, 11),
+            positions: Vec::new(),
             clothing_parts: vec![ClothingPartPose {
                 part_hash: 0xDEAD,
                 bones: sample_pose_bones(0..4u16, 22),
@@ -1938,8 +1952,9 @@ fn player_pose_malformed_and_fuzz_inputs_never_panic() {
 
     // 3. Targeted wire corruptions: unknown flags, KEYFRAME|DELTA, unknown encoding, bad bitmask bounds.
     let mut bad_wire_flags = idxlist_raw.clone();
+    // 0x40 is the positions section since 0.21.0: set without the section, the packet is cut short.
     bad_wire_flags[HEADER_SIZE + 20] |= 0x40;
-    assert!(matches!(Packet::decode(&bad_wire_flags), Err(DecodeError::Malformed(_))));
+    assert!(Packet::decode(&bad_wire_flags).is_err());
 
     let mut both_kf_delta = idxlist_raw.clone();
     both_kf_delta[HEADER_SIZE + 20] = pose_flag::KEYFRAME | pose_flag::DELTA;
@@ -2313,4 +2328,42 @@ fn a_later_status_may_append_fields_this_version_skips() {
     bytes.extend_from_slice(&[0xAA, 0xBB]);
     let Payload::InfoResponse(back) = Packet::decode(&bytes).unwrap().payload else { panic!() };
     assert_eq!(back, resp);
+}
+#[test]
+fn player_pose_positions_round_trip() {
+    let msg = PlayerPoseMsg {
+        bones: vec![BoneRotation::new(0, [0.0, 0.0, 0.0, 1.0]), BoneRotation::new(1, [0.0, 0.0, 0.0, 1.0])],
+        positions: vec![
+            BonePosition { bone_idx: 0, pos: [0.0, 0.0, 0.0] },
+            BonePosition { bone_idx: 1, pos: [0.012, -0.004, 0.987] },
+            BonePosition { bone_idx: 40, pos: [-1.5, 2.25, 0.0005] },
+        ],
+        ..PlayerPoseMsg::default()
+    };
+    let raw = Packet::new(1, 0, 0, 0, Payload::PlayerPose(msg.clone())).encode().unwrap();
+    let Payload::PlayerPose(back) = Packet::decode(&raw).unwrap().payload else { panic!("not a pose") };
+    assert_eq!(back, msg.quantized());
+    assert_eq!(raw.len(), msg.wire_packet_size());
+    // Out of order or too many positions never encode.
+    let mut bad = msg.clone();
+    bad.positions.swap(0, 1);
+    assert!(Packet::new(1, 0, 0, 0, Payload::PlayerPose(bad)).encode().is_err());
+    let mut many = msg;
+    many.positions = (0..7).map(|i| BonePosition { bone_idx: i, pos: [0.0; 3] }).collect();
+    assert!(Packet::new(1, 0, 0, 0, Payload::PlayerPose(many)).encode().is_err());
+}
+
+#[test]
+fn vehicle_damage_section_roundtrips_and_rejects_bad_values() {
+    let whole = VehicleState { net_id: 0x0001_0001, owner_id: 1, model: 0x77, ..VehicleState::default() };
+    assert_eq!(roundtrip(Payload::VehicleState(whole)).len(), HEADER_SIZE + VehicleState::BASE_SIZE, "a whole car sends no damage");
+    let hurt = VehicleState { body_health: 412, broken: 0b10_0000_0000_0101, ..whole };
+    let raw = roundtrip(Payload::VehicleState(hurt));
+    assert_eq!(raw.len(), HEADER_SIZE + VehicleState::BASE_SIZE + 4);
+    let Payload::VehicleState(back) = Packet::decode(&raw).unwrap().payload else { panic!("expected VehicleState") };
+    assert_eq!((back.body_health, back.broken), (412, 0b10_0000_0000_0101));
+    for bad in [VehicleState { body_health: 1001, ..whole }, VehicleState { broken: 1 << 15, ..whole }] {
+        let p = Packet { header: Header::new(PacketType::VehicleState, 1, 0, 0, 0), payload: Payload::VehicleState(bad) };
+        assert!(p.encode().is_err());
+    }
 }

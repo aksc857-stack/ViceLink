@@ -3475,7 +3475,7 @@ fn issue_go_while_aiming(
     true
 }
 
-fn read_ped_weapon_entity_pos(
+pub fn read_ped_weapon_entity_pos(
     _gt: &GameThread,
     ctx: &PedContext<'_>,
     ped: u64,

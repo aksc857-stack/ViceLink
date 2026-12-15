@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Portions ported from SixM (https://github.com/traidy2222/sixm), mods/sixm/src/pose.rs, GPL-3.0-or-later.
+//! Remote players' poses written where the game builds a skeleton (0.21.0).
+//!
+//! An animation moves about 80 of a person's ~560 shared bones. The game works out the rest
+//! (muscles, joints, clothes) from those in the job at title+0x48B3530, then builds the skeleton
+//! at title+0x4DA5740. We write a copy's animated bones (turn and place under the parent) into
+//! the pose data before both, so the game itself works out everything after them: the weapon in
+//! the hand (attachments read the built skeleton), hit capsules, clothes. Before 0.21.0 the pose
+//! was swapped into the GPU upload only, the game's skeleton never held it, and the gun floated
+//! beside the posed hand.
+//!
+//! Driven bones (worked out by the game) are learned per rig and never sent or written: written
+//! as turns without their places, bodies and shirts tore (SixM, 2026-12-12).
+//!
+//! The two entries are patched only when their first 19 bytes are the ones they were read from
+//! (game 1.0.2.1), with every other game thread suspended and none inside those bytes.
+
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use vicelink_game::mem::{USER_MIN_ADDR, veh_read};
+use vicelink_game::ped::skeleton::{OFF_PART0_PARENTS, OFF_SKEL_PARENTS_SUB, OFF_SKEL_PART0, read_skeleton_header};
+
+/// The job that works out driven bones: `(job)`; job+0x28 the pose data, *(job+0x40)+0x40 the
+/// skeleton, *(*(job+0x48))+0x20 each bone's slots in the data.
+pub const DRIVERS_RVA: usize = 0x48B_3530;
+const DRIVERS_ENTRY: [u8; 19] =
+    [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xC8, 0x00, 0x00, 0x00];
+/// Builds a skeleton from its pose data: `(skeleton, data, slots, _)`. A body far off skips the
+/// driver job, so the pose is written again here.
+pub const COMPOSE_RVA: usize = 0x4DA_5740;
+const COMPOSE_ENTRY: [u8; 19] =
+    [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x28, 0x01, 0x00, 0x00];
+
+/// Driver steps seen on a rig before its driven bones count as known (a body has about six a
+/// frame, each for other bones).
+const STEPS_TO_KNOW: usize = 60;
+/// A pose not refreshed for this long is left alone: our tick stopped publishing it.
+const STALE: Duration = Duration::from_millis(250);
+/// Most bones a rig may have here (the game's shared bone counts are ~560).
+const MAX_SHARED: usize = 1024;
+
+type Quat = [f32; 4];
+
+/// What the game has shown of a rig's shared bones.
+pub struct Bones {
+    driven: Vec<AtomicBool>,
+    animated: Vec<AtomicBool>,
+    seen: AtomicUsize,
+    print: u32,
+}
+
+impl Bones {
+    fn new(shared: usize, print: u32) -> Self {
+        let none = || (0..shared).map(|_| AtomicBool::new(false)).collect();
+        Self { driven: none(), animated: none(), seen: AtomicUsize::new(0), print }
+    }
+    fn driven(&self, i: usize) -> bool {
+        self.driven.get(i).is_some_and(|d| d.load(Ordering::Relaxed))
+    }
+    /// Moved by an animation at some time, and not worked out by the game.
+    pub fn animated(&self, i: usize) -> bool {
+        !self.driven(i) && self.animated.get(i).is_some_and(|a| a.load(Ordering::Relaxed))
+    }
+    /// Whether enough driver steps were seen to tell a driven bone.
+    pub fn known(&self) -> bool {
+        self.seen.load(Ordering::Relaxed) >= STEPS_TO_KNOW
+    }
+    pub fn shared(&self) -> usize {
+        self.driven.len()
+    }
+}
+
+/// One copy's pose for its skeleton, refreshed by our tick.
+pub struct FramePose {
+    /// Local turn per shared bone, `None` where none was sent.
+    pub rot: Vec<Option<Quat>>,
+    /// Local places of a few bones (root, pelvis, bones that moved).
+    pub pos: Vec<(usize, [f32; 3])>,
+    /// `1` shows the pose; less blends it with the game's own animation.
+    pub weight: f32,
+    pub bones: Arc<Bones>,
+    pub at: Instant,
+}
+
+static TARGETS: RwLock<Option<HashMap<usize, Arc<FramePose>>>> = RwLock::new(None);
+/// Our own skeleton(s), whose bones are learned while we send them.
+static LEARNING: RwLock<Option<HashMap<usize, Arc<Bones>>>> = RwLock::new(None);
+static RIGS: RwLock<Option<HashMap<u32, Arc<Bones>>>> = RwLock::new(None);
+static DRIVERS_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+static COMPOSE_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
+static HOOKED: AtomicBool = AtomicBool::new(false);
+static BASE: AtomicUsize = AtomicUsize::new(0);
+static WRITES: AtomicU64 = AtomicU64::new(0);
+static DRIVER_STEPS: AtomicU64 = AtomicU64::new(0);
+static FAULTS: AtomicU64 = AtomicU64::new(0);
+/// Rigs that just became known: (print, shared bones, animated, driven), for the log.
+static NEWLY_KNOWN: std::sync::Mutex<Vec<(u32, usize, usize, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// Lines for the rigs learned since the last call.
+pub fn take_learned() -> Vec<String> {
+    NEWLY_KNOWN.lock().map_or_else(
+        |_| Vec::new(),
+        |mut n| {
+            n.drain(..)
+                .map(|(print, shared, animated, driven)| {
+                    format!("[pose] rig {print:#010x} learned after {STEPS_TO_KNOW} steps: {shared} shared bones, {animated} moved by animation (sent and written), {driven} worked out by the game (never touched)")
+                })
+                .collect()
+        },
+    )
+}
+
+/// The bones known so far of the rig with `print` (shared bone count `shared`).
+pub fn rig_bones(print: u32, shared: usize) -> Arc<Bones> {
+    if let Some(b) = RIGS.read().ok().and_then(|r| r.as_ref()?.get(&print).cloned())
+        && b.shared() == shared
+    {
+        return b;
+    }
+    let Ok(mut all) = RIGS.write() else { return Arc::new(Bones::new(shared, print)) };
+    let entry = all.get_or_insert_default().entry(print).or_insert_with(|| Arc::new(Bones::new(shared, print)));
+    if entry.shared() != shared {
+        *entry = Arc::new(Bones::new(shared, print));
+    }
+    entry.clone()
+}
+
+/// Learns our own skeleton's bones from the game's steps while we send its pose.
+pub fn learn_own(skeleton: u64, bones: Arc<Bones>) {
+    if let Ok(mut l) = LEARNING.write() {
+        let map = l.get_or_insert_default();
+        map.retain(|&s, _| s == skeleton as usize);
+        map.insert(skeleton as usize, bones);
+    }
+}
+
+/// Shows `pose` on `skeleton` from its next build on.
+pub fn publish(skeleton: u64, pose: FramePose) {
+    if let Ok(mut t) = TARGETS.write() {
+        let map = t.get_or_insert_default();
+        map.retain(|_, p| p.at.elapsed() <= STALE);
+        map.insert(skeleton as usize, Arc::new(pose));
+    }
+}
+
+/// Stops posing `skeleton` (its copy stopped taking poses or is gone).
+pub fn forget(skeleton: u64) {
+    if let Ok(mut t) = TARGETS.write()
+        && let Some(map) = t.as_mut()
+    {
+        map.remove(&(skeleton as usize));
+    }
+}
+
+pub fn clear() {
+    if let Ok(mut t) = TARGETS.write() {
+        *t = None;
+    }
+    if let Ok(mut l) = LEARNING.write() {
+        *l = None;
+    }
+}
+
+pub fn hooked() -> bool {
+    HOOKED.load(Ordering::Acquire)
+}
+
+/// `(bone writes, driver steps seen, faults caught)` since start, for the log.
+pub fn counters() -> (u64, u64, u64) {
+    (WRITES.load(Ordering::Relaxed), DRIVER_STEPS.load(Ordering::Relaxed), FAULTS.load(Ordering::Relaxed))
+}
+
+/// A skeleton's shared bone count and the print of their parents (FNV-1a over the count and each
+/// parent, `0xFFFF` for none): two bodies take each other's poses only on the same print.
+pub fn rig_of(skeleton: u64) -> Option<(usize, u32)> {
+    let h = read_skeleton_header(skeleton)?;
+    let shared = usize::try_from(h.part0_bones).ok().filter(|&n| (1..=MAX_SHARED).contains(&n))?;
+    let parents = parents_of(skeleton, shared)?;
+    let mut hash: u32 = 0x811C_9DC5;
+    let mut eat = |b: u8| {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    };
+    for b in (shared as u32).to_le_bytes() {
+        eat(b);
+    }
+    for p in &parents {
+        for b in p.map_or(u16::MAX, |p| p as u16).to_le_bytes() {
+            eat(b);
+        }
+    }
+    Some((shared, hash))
+}
+
+/// Each shared bone's parent (`None` for a root). A parent is always a lower index.
+pub fn parents_of(skeleton: u64, shared: usize) -> Option<Vec<Option<usize>>> {
+    let part0 = veh_read::<u64>((skeleton + OFF_SKEL_PART0) as usize)? as usize;
+    let table = veh_read::<u64>(part0 + OFF_PART0_PARENTS as usize)? as usize;
+    if table < USER_MIN_ADDR {
+        return None;
+    }
+    let _ = OFF_SKEL_PARENTS_SUB; // parents past the shared bones: never sent, never needed here
+    (0..shared)
+        .map(|i| veh_read::<i16>(table + 2 * i).map(|p| usize::try_from(p).ok().filter(|&p| p < i)))
+        .collect()
+}
+
+/// A bone's slots in the pose data: (turn, place); `None` where the data has no room for it.
+///
+/// # Safety
+/// `map` is the slot map of the pose data at `frame`, with more than `i` bones.
+unsafe fn slots(frame: usize, map: usize, i: usize) -> (Option<*mut [f32; 4]>, Option<*mut [f32; 4]>) {
+    // SAFETY: by the caller's contract; 12 bytes per bone, u16 place then u16 turn, in 4-byte units.
+    let (t, q) = unsafe {
+        let m = (map + 12 * i) as *const u16;
+        (m.read_unaligned(), m.add(1).read_unaligned())
+    };
+    let slot = |v: u16| (v & 0x8000 == 0).then(|| (frame + 4 * usize::from(v)) as *mut [f32; 4]);
+    (slot(q), slot(t))
+}
+
+fn blend(a: Quat, b: Quat, t: f32) -> Quat {
+    let side = if (0..4).map(|k| a[k] * b[k]).sum::<f32>() < 0.0 { -1.0 } else { 1.0 };
+    let mix: Quat = std::array::from_fn(|k| a[k] * side * (1.0 - t) + b[k] * t);
+    let n = mix.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if n > 0.001 { mix.map(|v| v / n) } else { b }
+}
+
+/// Writes `pose` into the pose data `skeleton` is about to be built from.
+///
+/// # Safety
+/// `frame` and `map` are the pose data the game is building `skeleton` from on this thread.
+unsafe fn write(skeleton: usize, frame: usize, map: usize, pose: &FramePose) {
+    let Some(h) = read_skeleton_header(skeleton as u64) else { return };
+    let shared = h.part0_bones as usize;
+    // A driven bone written before it is known as one would never be worked out again.
+    if shared != pose.bones.shared() || !pose.bones.known() || pose.weight <= 0.0 {
+        return;
+    }
+    let w = pose.weight.min(1.0);
+    // SAFETY (whole block): slots inside the data the game handed this build.
+    unsafe {
+        for (i, q) in pose.rot.iter().enumerate().take(shared) {
+            let Some(q) = q else { continue };
+            if pose.bones.driven(i) {
+                continue;
+            }
+            let Some(slot) = slots(frame, map, i).0 else { continue };
+            let q = if w < 1.0 {
+                let game = slot.read_unaligned();
+                let norm = game.iter().map(|x| x * x).sum::<f32>();
+                if !(0.8..1.2).contains(&norm) {
+                    continue;
+                }
+                blend(game, *q, w)
+            } else {
+                *q
+            };
+            slot.write_unaligned(q);
+        }
+        for &(i, v) in &pose.pos {
+            if i >= shared || pose.bones.driven(i) {
+                continue;
+            }
+            let Some(slot) = slots(frame, map, i).1 else { continue };
+            let v = if w < 1.0 {
+                let game = slot.read_unaligned();
+                if !game[..3].iter().all(|x| x.is_finite()) {
+                    continue;
+                }
+                std::array::from_fn(|k| game[k] + (v[k] - game[k]) * w)
+            } else {
+                v
+            };
+            slot.write_unaligned([v[0], v[1], v[2], 0.0]);
+        }
+    }
+    WRITES.fetch_add(1, Ordering::Relaxed);
+}
+
+fn target_of(skeleton: usize) -> Option<Arc<FramePose>> {
+    TARGETS
+        .read()
+        .ok()
+        .and_then(|t| t.as_ref()?.get(&skeleton).cloned())
+        .filter(|p| p.at.elapsed() <= STALE)
+}
+
+type Fn4 = extern "system" fn(usize, usize, usize, usize) -> usize;
+
+fn tramp(t: &AtomicUsize) -> Fn4 {
+    // SAFETY: set before the entry was patched; runs the moved bytes and goes on in the game.
+    unsafe { std::mem::transmute::<usize, Fn4>(t.load(Ordering::Acquire)) }
+}
+
+extern "system" fn compose_hook(skeleton: usize, frame: usize, map: usize, d: usize) -> usize {
+    if catch_unwind(AssertUnwindSafe(|| {
+        if let Some(p) = target_of(skeleton) {
+            // SAFETY: the pose data the game is about to build this skeleton from.
+            unsafe { write(skeleton, frame, map, &p) };
+        }
+    }))
+    .is_err()
+    {
+        FAULTS.fetch_add(1, Ordering::Relaxed);
+    }
+    tramp(&COMPOSE_TRAMPOLINE)(skeleton, frame, map, d)
+}
+
+thread_local! {
+    static TURNS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+extern "system" fn drivers_hook(job: usize, b: usize, c: usize, d: usize) -> usize {
+    let run = || tramp(&DRIVERS_TRAMPOLINE)(job, b, c, d);
+    let parts = (|| {
+        let frame = veh_read::<usize>(job + 0x28)?;
+        let creature = veh_read::<usize>(job + 0x40)?;
+        let map = veh_read::<usize>(veh_read::<usize>(job + 0x48)?)?;
+        let skeleton = veh_read::<usize>(creature + 0x40)?;
+        (frame >= USER_MIN_ADDR && map >= USER_MIN_ADDR && skeleton >= USER_MIN_ADDR).then_some((skeleton, frame, map + 0x20))
+    })();
+    let Some((skeleton, frame, map)) = parts else { return run() };
+    let mut bones = None;
+    if let Ok(Some(p)) = catch_unwind(AssertUnwindSafe(|| target_of(skeleton))) {
+        // SAFETY: the job's own pose data.
+        if catch_unwind(AssertUnwindSafe(|| unsafe { write(skeleton, frame, map, &p) })).is_err() {
+            FAULTS.fetch_add(1, Ordering::Relaxed);
+        }
+        bones = Some(p.bones.clone());
+    }
+    if bones.is_none() {
+        bones = LEARNING.read().ok().and_then(|l| l.as_ref()?.get(&skeleton).cloned());
+    }
+    match bones {
+        Some(bones) => learned(skeleton, frame, map, &bones, run),
+        None => run(),
+    }
+}
+
+/// Runs the game's driver step and notes which bones it worked out.
+fn learned(skeleton: usize, frame: usize, map: usize, bones: &Bones, run: impl FnOnce() -> usize) -> usize {
+    let shared = bones.shared();
+    if read_skeleton_header(skeleton as u64).is_none_or(|h| h.part0_bones as usize != shared) {
+        return run();
+    }
+    // SAFETY: the running job's own pose data, its bones below `shared`.
+    let first = |i: usize| unsafe { slots(frame, map, i).0.map(|p| p.cast::<u32>().read_unaligned()) };
+    let mut before = TURNS.take();
+    before.clear();
+    before.extend((0..shared).map(|i| first(i).unwrap_or(u32::MAX)));
+    let result = run();
+    for (i, &was) in before.iter().enumerate() {
+        // All ones in the data means no value: the rest pose is used.
+        if first(i).is_none_or(|v| v == u32::MAX) {
+            continue;
+        }
+        let which = if was != u32::MAX { &bones.animated } else { &bones.driven };
+        which[i].store(true, Ordering::Relaxed);
+    }
+    if bones.seen.fetch_add(1, Ordering::Relaxed) + 1 == STEPS_TO_KNOW
+        && let Ok(mut n) = NEWLY_KNOWN.lock()
+    {
+        let count = |v: &[AtomicBool]| v.iter().filter(|b| b.load(Ordering::Relaxed)).count();
+        n.push((bones.print, bones.shared(), (0..bones.shared()).filter(|&i| bones.animated(i)).count(), count(&bones.driven)));
+    }
+    DRIVER_STEPS.fetch_add(1, Ordering::Relaxed);
+    TURNS.set(before);
+    result
+}
+
+fn abs_jump(to: usize) -> [u8; 14] {
+    let mut j = [0xFF, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    j[6..].copy_from_slice(&to.to_le_bytes());
+    j
+}
+
+/// Patches both entries (once). `Err` says why nothing was patched.
+pub fn install(base: u64) -> Result<(), &'static str> {
+    if HOOKED.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let base = base as usize;
+    if base < USER_MIN_ADDR {
+        return Err("no game base");
+    }
+    let entries = [(DRIVERS_RVA, DRIVERS_ENTRY, drivers_hook as *const () as usize, &DRIVERS_TRAMPOLINE), (COMPOSE_RVA, COMPOSE_ENTRY, compose_hook as *const () as usize, &COMPOSE_TRAMPOLINE)];
+    for (rva, entry, _, _) in &entries {
+        let mut there = [0u8; 19];
+        if !vicelink_game::mem::veh_read_bytes(base + rva, &mut there) || there != *entry {
+            return Err("the skeleton build code is not the one these hooks were made for (game build?)");
+        }
+    }
+    let mut patches: Vec<(usize, [u8; 19])> = Vec::new();
+    for (rva, entry, hook, trampoline) in entries {
+        let at = base + rva;
+        if trampoline.load(Ordering::Acquire) == 0 {
+            let t = sys::alloc_exec(64).ok_or("no executable memory for a trampoline")?;
+            // SAFETY: our own fresh 64-byte RWX block.
+            unsafe {
+                std::ptr::copy_nonoverlapping(entry.as_ptr(), t as *mut u8, 19);
+                std::ptr::copy_nonoverlapping(abs_jump(at + 19).as_ptr(), (t + 19) as *mut u8, 14);
+            }
+            trampoline.store(t, Ordering::Release);
+        }
+        let mut patch = [0x90u8; 19];
+        patch[..14].copy_from_slice(&abs_jump(hook));
+        patches.push((at, patch));
+    }
+    sys::patch_code(&patches.iter().map(|(a, p)| (*a, &p[..])).collect::<Vec<_>>())?;
+    BASE.store(base, Ordering::Release);
+    HOOKED.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Puts both entries back as they were (on unload). Threads inside our hooks finish first.
+pub fn uninstall() {
+    clear();
+    if !HOOKED.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let base = BASE.load(Ordering::Acquire);
+    let _ = sys::patch_code(&[(base + DRIVERS_RVA, &DRIVERS_ENTRY[..]), (base + COMPOSE_RVA, &COMPOSE_ENTRY[..])]);
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+#[cfg(windows)]
+mod sys {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, CONTEXT_CONTROL_AMD64, FlushInstructionCache, GetThreadContext};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next};
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualProtect};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_SUSPEND_RESUME,
+    };
+
+    pub fn alloc_exec(len: usize) -> Option<usize> {
+        // SAFETY: a fresh allocation of our own.
+        let p = unsafe { VirtualAlloc(std::ptr::null(), len, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) };
+        (!p.is_null()).then_some(p as usize)
+    }
+
+    /// Writes code with every other thread of the game suspended and none of them inside the
+    /// bytes written; gives up after 50 tries (about a second) with the reason.
+    pub fn patch_code(edits: &[(usize, &[u8])]) -> Result<(), &'static str> {
+        for _ in 0..50 {
+            let held = suspend_others();
+            let inside = held.iter().any(|&t| rip(t).is_some_and(|ip| edits.iter().any(|&(at, code)| ip >= at && ip < at + code.len())));
+            if !inside {
+                for &(at, code) in edits {
+                    let mut old = 0;
+                    // SAFETY: game code the caller compared; the page is made writable for the copy.
+                    unsafe {
+                        if VirtualProtect(at as *const _, code.len(), PAGE_EXECUTE_READWRITE, &mut old) != 0 {
+                            std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, code.len());
+                            VirtualProtect(at as *const _, code.len(), old, &mut old);
+                            FlushInstructionCache(GetCurrentProcess(), at as *const _, code.len());
+                        }
+                    }
+                }
+            }
+            resume(held);
+            if !inside {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Err("a game thread stayed inside the code to patch for a second")
+    }
+
+    fn suspend_others() -> Vec<HANDLE> {
+        let mut held = Vec::with_capacity(256);
+        // SAFETY: snapshot walk of our own process's threads; every thread suspended is resumed by `resume`.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if snap == INVALID_HANDLE_VALUE {
+                return held;
+            }
+            let mut e: THREADENTRY32 = std::mem::zeroed();
+            e.dwSize = size_of::<THREADENTRY32>() as u32;
+            let (me, pid) = (GetCurrentThreadId(), GetCurrentProcessId());
+            let mut more = Thread32First(snap, &mut e);
+            while more != 0 && held.len() < 1024 {
+                if e.th32OwnerProcessID == pid && e.th32ThreadID != me {
+                    let t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, 0, e.th32ThreadID);
+                    if !t.is_null() {
+                        if SuspendThread(t) != u32::MAX {
+                            held.push(t);
+                        } else {
+                            CloseHandle(t);
+                        }
+                    }
+                }
+                more = Thread32Next(snap, &mut e);
+            }
+            CloseHandle(snap);
+        }
+        held
+    }
+
+    fn rip(t: HANDLE) -> Option<usize> {
+        // SAFETY: a suspended thread of ours; CONTEXT is 16-byte aligned by its type.
+        unsafe {
+            let mut c: CONTEXT = std::mem::zeroed();
+            c.ContextFlags = CONTEXT_CONTROL_AMD64;
+            (GetThreadContext(t, &mut c) != 0).then_some(c.Rip as usize)
+        }
+    }
+
+    fn resume(held: Vec<HANDLE>) {
+        for t in held {
+            // SAFETY: handles we suspended in `suspend_others`.
+            unsafe {
+                ResumeThread(t);
+                CloseHandle(t);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod sys {
+    pub fn alloc_exec(_: usize) -> Option<usize> {
+        None
+    }
+    pub fn patch_code(_: &[(usize, &[u8])]) -> Result<(), &'static str> {
+        Err("not on Windows")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn learning_marks_animated_and_driven_bones() {
+        let b = Bones::new(4, 7);
+        assert!(!b.known() && !b.animated(1));
+        b.animated[1].store(true, Ordering::Relaxed);
+        b.driven[2].store(true, Ordering::Relaxed);
+        b.animated[2].store(true, Ordering::Relaxed);
+        assert!(b.animated(1) && !b.animated(2), "a driven bone is never animated");
+        b.seen.store(STEPS_TO_KNOW, Ordering::Relaxed);
+        assert!(b.known());
+    }
+
+    #[test]
+    fn blend_takes_the_short_way_and_stays_unit() {
+        let a = [0.0, 0.0, 0.0, 1.0];
+        let b = [0.0, 0.0, 0.0, -1.0]; // the same turn
+        let m = blend(a, b, 0.5);
+        assert!((m.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 1e-5);
+        assert!(m[3].abs() > 0.99);
+    }
+
+    #[test]
+    fn pose_data_slots_follow_the_map_and_skip_full_ones() {
+        let frame = [0f32; 64];
+        // bone 0: place slot 4, turn slot 8; bone 1: no room for a place (top bit), turn slot 12.
+        let map: [u16; 12] = [4, 8, 0, 0, 0, 0, 0x8000, 12, 0, 0, 0, 0];
+        let f = frame.as_ptr() as usize;
+        // SAFETY: both arrays outlive the call and hold two bones.
+        let (q0, t0) = unsafe { slots(f, map.as_ptr() as usize, 0) };
+        let (q1, t1) = unsafe { slots(f, map.as_ptr() as usize, 1) };
+        assert_eq!(q0, Some((f + 32) as *mut [f32; 4]));
+        assert_eq!(t0, Some((f + 16) as *mut [f32; 4]));
+        assert_eq!(q1, Some((f + 48) as *mut [f32; 4]));
+        assert_eq!(t1, None);
+    }
+}

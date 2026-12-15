@@ -4214,6 +4214,7 @@ mod tests {
                     bones: (0..155u16)
                         .map(|i| BoneRotation::new(i, [0.0, 0.0, 0.0, 1.0]))
                         .collect(),
+                    positions: Vec::new(),
                     clothing_parts: vec![ClothingPartPose {
                         part_hash: 0xCAFE,
                         bones: vec![BoneRotation::new(0, [0.0, 0.0, 0.0, 1.0])],
@@ -4317,6 +4318,7 @@ mod tests {
                     bone_set_id: 0x560,
                     flags,
                     bones,
+                    positions: Vec::new(),
                     clothing_parts: vec![ClothingPartPose {
                         part_hash: 0x1111,
                         bones: vec![BoneRotation::new(0, [0.0, 0.0, 0.0, 1.0])],

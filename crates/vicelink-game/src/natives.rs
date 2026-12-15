@@ -173,6 +173,20 @@ pub mod rva {
     pub const IS_PED_GETTING_INTO_A_VEHICLE: u64 = 0x04BF_5B70;
     /// `VEHICLE::IS_VEHICLE_WRECKED(vehicle) -> bool` (`0x3F617F44825B0699`).
     pub const IS_VEHICLE_WRECKED: u64 = 0x04A8_AC90;
+    /// `VEHICLE::IS_VEHICLE_WINDOW_INTACT(vehicle, int) -> bool` (`0xC1FA4ED3F186EF59`; handler
+    /// read for 0.21.0: the handle, then the window at `+0x10`).
+    pub const IS_VEHICLE_WINDOW_INTACT: u64 = 0x04A8_ABD0;
+    /// `VEHICLE::_IS_VEHICLE_DOOR_BROKEN(vehicle, int) -> bool` (`0xFD52CBFD168644A9`; read 0.21.0).
+    pub const IS_VEHICLE_DOOR_BROKEN: u64 = 0x04A8_9F20;
+    /// `VEHICLE::REMOVE_VEHICLE_WINDOW(vehicle, int)` (`0xEA0D220E8BA0EA5D`; read 0.21.0).
+    pub const REMOVE_VEHICLE_WINDOW: u64 = 0x04A8_D2D0;
+    /// `VEHICLE::SET_VEHICLE_DOOR_BROKEN(vehicle, int, bool delete)` (`0x5E39287F699930DF`; the bool
+    /// at `+0x18`, read 0.21.0).
+    pub const SET_VEHICLE_DOOR_BROKEN: u64 = 0x04A9_2BC0;
+    /// `VEHICLE::SET_VEHICLE_FIXED(vehicle)` (`0x562E51A9867EED7D`).
+    pub const SET_VEHICLE_FIXED: u64 = 0x04A9_3300;
+    /// `VEHICLE::SET_VEHICLE_CAN_BREAK(vehicle, bool)` (`0x4B9B99EE3A1262A6`).
+    pub const SET_VEHICLE_CAN_BREAK: u64 = 0x04A9_22D0;
     /// `VEHICLE::EXPLODE_VEHICLE(vehicle, bool, bool, culprit)` (`0x13A896288A231261`): the handle,
     /// a slot the handler never reads, the bool at `+0x18`, the culprit handle at `+0x20`.
     pub const EXPLODE_VEHICLE: u64 = 0x04A8_1600;

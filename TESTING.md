@@ -130,6 +130,18 @@ The Server Browser is one list of every server, with Search, Refresh, Sort, Filt
 - [ ] Two PCs on the same network (or the same VPN): one hosts, the other opens the browser. The host's game appears under On my network with a LAN mark within a second, even when it is not public.
 - [ ] "What's new" shows on the right while you are on Refresh, Sort or Filters. Without internet it says "Could not load the news" and shows what came with this version. If a post has a picture, it appears a moment after the text.
 
+## 6e. Other players' movement and cars (0.21.0, two players)
+
+Play together for 30 seconds or more at each step (the log writes its `[smooth]` line every 30 s), then both send your logs with `/sendlogs`. For each step write: smooth / some stutter / clearly wrong.
+
+- [ ] Stand close without weapons, then walk and run. The log should show `[pose] skeleton-build hooks installed` and `[pose] rig ... learned`.
+- [ ] Hold a pistol, aim and shoot. Is the gun in the other player's hand on your screen?
+- [ ] Punch each other. Does the hit show and land?
+- [ ] Jump, climb, fall from a height.
+- [ ] One car, a driver and a passenger: swap seats, then get out of the driver's seat while the car still moves.
+- [ ] Crash the car, shoot out a window, then repair it. Do both screens show the same damage?
+- [ ] A rocket or a grenade, if you have one. Known: not shared yet; the log says `[projectile]`.
+
 ## 7. A good report
 
 ```

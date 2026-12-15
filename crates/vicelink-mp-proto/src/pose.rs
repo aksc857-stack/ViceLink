@@ -95,6 +95,8 @@ pub mod pose_flag {
     pub const HAS_ROOT_QUAT: u8 = 1 << 5;
     /// Wire-only flag indicating an optional trailing clothing-parts section follows.
     pub(crate) const HAS_CLOTHING: u8 = 1 << 7;
+    /// Wire-only flag: an optional trailing bone-positions section follows (0.21.0).
+    pub(crate) const HAS_POSITIONS: u8 = 1 << 6;
     /// Mask of all caller-visible flags accepted on [`PlayerPoseMsg::flags`].
     pub(crate) const PUBLIC_MASK: u8 =
         KEYFRAME | DELTA | CROSS_MODEL_PALETTE | SEATED | RAGDOLL | HAS_ROOT_QUAT;
@@ -211,6 +213,30 @@ impl BoneRotation {
     }
 }
 
+/// Most bone positions in one pose (SixM sends bones 0 and 1 and up to four that moved).
+pub const MAX_BONE_POSITIONS: usize = 6;
+/// Largest local bone position on the wire per axis (`i16` millimetres).
+pub const MAX_BONE_POSITION_M: f32 = 32.767;
+
+/// One parent-relative local bone position (0.21.0), millimetres on the wire.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BonePosition {
+    /// `part0` bone index (`< MAX_POSE_BONE_INDEX`).
+    pub bone_idx: u16,
+    /// Position under the parent bone, metres.
+    pub pos: [f32; 3],
+}
+
+impl BonePosition {
+    fn quantized(&self) -> Self {
+        Self { bone_idx: self.bone_idx, pos: self.pos.map(|v| f32::from(pos_mm(v)) / 1000.0) }
+    }
+}
+
+fn pos_mm(v: f32) -> i16 {
+    (v * 1000.0).round().clamp(-32767.0, 32767.0) as i16
+}
+
 /// Optional local bone rotations for one attached MetaPed clothing/hair sub-skeleton part.
 ///
 /// Senders include clothing parts only when they fit inside the 1200 B datagram budget;
@@ -266,6 +292,9 @@ pub struct PlayerPoseMsg {
     pub bones: Vec<BoneRotation>,
     /// Optional MetaPed clothing-part local rotations included only when they fit the byte budget.
     pub clothing_parts: Vec<ClothingPartPose>,
+    /// Optional local positions of a few bones (root, pelvis and bones that moved), strictly
+    /// ascending by `bone_idx`, at most [`MAX_BONE_POSITIONS`] (0.21.0; older senders send none).
+    pub positions: Vec<BonePosition>,
 }
 
 impl Default for PlayerPoseMsg {
@@ -280,6 +309,7 @@ impl Default for PlayerPoseMsg {
             root: RootPoseData::default(),
             bones: Vec::new(),
             clothing_parts: Vec::new(),
+            positions: Vec::new(),
         }
     }
 }
@@ -327,6 +357,7 @@ impl PlayerPoseMsg {
                 .iter()
                 .map(ClothingPartPose::quantized)
                 .collect(),
+            positions: self.positions.iter().map(BonePosition::quantized).collect(),
         }
     }
 
@@ -348,9 +379,14 @@ impl PlayerPoseMsg {
         }
     }
 
+    /// Exact byte length of the optional bone-positions section (`0` when empty).
+    pub fn positions_wire_size(&self) -> usize {
+        if self.positions.is_empty() { 0 } else { 1 + self.positions.len() * 8 }
+    }
+
     /// Computes the exact encoded payload size (excluding the 18-byte common header).
     pub fn wire_payload_size(&self) -> usize {
-        PLAYER_POSE_FIXED_SIZE + self.part0_bones_wire_size() + self.clothing_wire_size()
+        PLAYER_POSE_FIXED_SIZE + self.part0_bones_wire_size() + self.clothing_wire_size() + self.positions_wire_size()
     }
 
     /// Computes the exact total UDP datagram size (including the 18-byte common header).
@@ -375,7 +411,7 @@ impl PlayerPoseMsg {
             }
         }
 
-        let base_size = HEADER_SIZE + PLAYER_POSE_FIXED_SIZE + self.part0_bones_wire_size();
+        let base_size = HEADER_SIZE + PLAYER_POSE_FIXED_SIZE + self.part0_bones_wire_size() + self.positions_wire_size();
         if base_size >= cap {
             self.clothing_parts.clear();
             return 0;
@@ -512,13 +548,26 @@ impl PlayerPoseMsg {
             validate_bone_slice(&part.bones)?;
         }
 
+        if self.positions.len() > MAX_BONE_POSITIONS {
+            return Err(EncodeError::TooManyItems { count: self.positions.len(), max: MAX_BONE_POSITIONS });
+        }
+        for (i, p) in self.positions.iter().enumerate() {
+            if p.bone_idx >= MAX_POSE_BONE_INDEX || (i > 0 && p.bone_idx <= self.positions[i - 1].bone_idx) {
+                return Err(EncodeError::InvalidValue("PlayerPose positions must be ascending and in range"));
+            }
+            if !p.pos.iter().all(|v| v.is_finite() && v.abs() <= MAX_BONE_POSITION_M) {
+                return Err(EncodeError::InvalidValue("PlayerPose bone position out of range"));
+            }
+        }
+
         let total_size = self.wire_packet_size();
         if total_size > MAX_PACKET_SIZE {
             return Err(EncodeError::Oversize { len: total_size, max: MAX_PACKET_SIZE });
         }
 
         let wire_flags = (self.flags & pose_flag::PUBLIC_MASK)
-            | if self.clothing_parts.is_empty() { 0 } else { pose_flag::HAS_CLOTHING };
+            | if self.clothing_parts.is_empty() { 0 } else { pose_flag::HAS_CLOTHING }
+            | if self.positions.is_empty() { 0 } else { pose_flag::HAS_POSITIONS };
 
         w.u16(self.player_id)
             .u16(self.pose_seq)
@@ -565,6 +614,15 @@ impl PlayerPoseMsg {
                 }
             }
         }
+        if !self.positions.is_empty() {
+            w.u8(self.positions.len() as u8);
+            for p in &self.positions {
+                w.u16(p.bone_idx);
+                for v in p.pos {
+                    w.i16(pos_mm(v));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -576,7 +634,7 @@ impl PlayerPoseMsg {
         let bone_set_id = r.u32()?;
         let wire_flags = r.u8()?;
 
-        let allowed_wire_mask = pose_flag::PUBLIC_MASK | pose_flag::HAS_CLOTHING;
+        let allowed_wire_mask = pose_flag::PUBLIC_MASK | pose_flag::HAS_CLOTHING | pose_flag::HAS_POSITIONS;
         if (wire_flags & !allowed_wire_mask) != 0 {
             return Err(DecodeError::Malformed("unknown PlayerPose flags"));
         }
@@ -698,6 +756,25 @@ impl PlayerPoseMsg {
             Vec::new()
         };
 
+        let positions = if (wire_flags & pose_flag::HAS_POSITIONS) != 0 {
+            let count = usize::from(r.u8()?);
+            if count == 0 || count > MAX_BONE_POSITIONS {
+                return Err(DecodeError::Malformed("invalid PlayerPose position count"));
+            }
+            let mut out: Vec<BonePosition> = Vec::with_capacity(count);
+            for _ in 0..count {
+                let bone_idx = r.u16()?;
+                if bone_idx >= MAX_POSE_BONE_INDEX || out.last().is_some_and(|p| bone_idx <= p.bone_idx) {
+                    return Err(DecodeError::Malformed("PlayerPose positions must be ascending and in range"));
+                }
+                let pos = [r.i16()?, r.i16()?, r.i16()?].map(|v| f32::from(v) / 1000.0);
+                out.push(BonePosition { bone_idx, pos });
+            }
+            out
+        } else {
+            Vec::new()
+        };
+
         Ok(Self {
             player_id,
             pose_seq,
@@ -708,6 +785,7 @@ impl PlayerPoseMsg {
             root,
             bones,
             clothing_parts,
+            positions,
         })
     }
 }

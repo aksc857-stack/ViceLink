@@ -533,6 +533,8 @@ pub struct CarStatusApplied {
     pub doors: DoorApply,
     pub damage: Option<[f32; 3]>,
     pub damage_at_ms: Option<f64>,
+    /// Broken parts already shown on the copy (`vicelink_mp_proto::vbroken` bits; 0.21.0).
+    pub broken: u16,
 }
 
 /// Per-copy road `carinput` tracking state (NEVER active on aircraft).
@@ -1867,6 +1869,36 @@ pub fn apply_vehicle_status(
                 }
             }
         }
+    }
+
+    // Broken windows and doors torn off (0.21.0, after SixM's damage.rs): only new ones are
+    // broken; the owner's repair (none left) fixes the copy and sets its health again.
+    if target.broken != applied.broken {
+        use crate::natives::{Arg, call, rva as n};
+        let native = |name: &str, fallback: u64, args: &[Arg]| call(gt, base, rvas.get(name).unwrap_or(fallback), args);
+        if target.broken == 0 {
+            native("native.set_vehicle_fixed", n::SET_VEHICLE_FIXED, &[Arg::Handle(handle)]);
+            applied.damage = None;
+            applied.damage_at_ms = None;
+        }
+        let new = target.broken & !applied.broken;
+        for w in 0..8u8 {
+            if new & 1 << w != 0
+                && native("native.is_vehicle_window_intact", n::IS_VEHICLE_WINDOW_INTACT, &[Arg::Handle(handle), Arg::I32(i32::from(w))])
+                    .is_some_and(crate::natives::ret_bool)
+            {
+                native("native.remove_vehicle_window", n::REMOVE_VEHICLE_WINDOW, &[Arg::Handle(handle), Arg::I32(i32::from(w))]);
+            }
+        }
+        if new >> 8 != 0 {
+            native("native.set_vehicle_can_break", n::SET_VEHICLE_CAN_BREAK, &[Arg::Handle(handle), Arg::Bool(true)]);
+            for d in 0..6u8 {
+                if new & 1 << (8 + d) != 0 {
+                    native("native.set_vehicle_door_broken", n::SET_VEHICLE_DOOR_BROKEN, &[Arg::Handle(handle), Arg::I32(i32::from(d)), Arg::Bool(false)]);
+                }
+            }
+        }
+        applied.broken = target.broken;
     }
 
     // Legacy steer bias fallback ONLY for Road/Bike when `carinput` is NOT active.

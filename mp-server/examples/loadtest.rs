@@ -1517,6 +1517,8 @@ impl Bot {
                             }),
                             radio,
                             doors_open: 0,
+                            body_health: 1000,
+                            broken: 0,
                         };
                         self.send_packet(Payload::VehicleState(vs), epoch, now, in_steady, live);
                     }
@@ -1564,6 +1566,7 @@ impl Bot {
                             } else {
                                 self.delta_bones.clone()
                             },
+                            positions: Vec::new(),
                             clothing_parts: self.clothing_parts.clone(),
                         };
                         self.send_packet(Payload::PlayerPose(pose), epoch, now, in_steady, live);
@@ -1819,6 +1822,7 @@ fn main() {
         bones: (0..136u16)
             .map(|i| BoneRotation::new(i, [0.0, 0.0, 0.0, 1.0]))
             .collect(),
+        positions: Vec::new(),
         clothing_parts: vec![
             ClothingPartPose {
                 part_hash: 1,
@@ -1841,6 +1845,7 @@ fn main() {
         bones: (0..120u16)
             .map(|i| BoneRotation::new(i, [0.0, 0.0, 0.0, 1.0]))
             .collect(),
+        positions: Vec::new(),
         clothing_parts: vec![
             ClothingPartPose {
                 part_hash: 1,

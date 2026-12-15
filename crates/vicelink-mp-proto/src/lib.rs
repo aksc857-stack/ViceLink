@@ -13,7 +13,7 @@
 //! | Offset | Size | Field |
 //! | --- | --- | --- |
 //! | 0 | 4 | Magic [`MAGIC`] (`VLMP`) |
-//! | 4 | 1 | Protocol version ([`PROTO_VERSION`] = `5`) |
+//! | 4 | 1 | Protocol version ([`PROTO_VERSION`] = `6`) |
 //! | 5 | 1 | [`PacketType`] discriminant |
 //! | 6 | 2 | `seq`: wrapping `u16` sender packet sequence number |
 //! | 8 | 2 | `ack`: latest received packet sequence number from peer |
@@ -73,7 +73,7 @@ pub use math::{
 };
 pub use player::{MAX_MOVE_BLEND_RATIO, PlayerDiscreteState, PlayerState, PlayerStateMsg, pflag};
 pub use pose::{
-    BoneRotation, ClothingPartPose, DEFAULT_BONE_DELTA_THRESHOLD_DEG, MAX_BONES_PER_PACKET,
+    BonePosition, BoneRotation, ClothingPartPose, MAX_BONE_POSITION_M, MAX_BONE_POSITIONS, DEFAULT_BONE_DELTA_THRESHOLD_DEG, MAX_BONES_PER_PACKET,
     MAX_CLOTHING_BONES_PER_PART, MAX_CLOTHING_PARTS, MAX_PELVIS_DELTA_M, MAX_POSE_BONE_INDEX,
     PELVIS_DELTA_SCALE, PLAYER_POSE_FIXED_SIZE, POSE_BONE_SET_PALETTE_V1, POSE_KEYFRAME_INTERVAL,
     PlayerPoseMsg, RootPoseData, dequantize_pelvis_delta, pose_flag, quantize_pelvis_delta,
@@ -96,9 +96,9 @@ pub const MAGIC: [u8; 4] = *b"VLMP";
 pub const LEGACY_V2_MAGIC: [u8; 4] = *b"MYCP";
 /// Protocol version number (4 since 0.10.0: `PlayerState` carries a shot counter; 5 since
 /// 0.20.0: every packet is sealed by [`secure`], so older builds get a clear refusal).
-pub const PROTO_VERSION: u8 = 5;
+pub const PROTO_VERSION: u8 = 6;
 /// Human-readable MP release version string.
-pub const MP_VERSION: &str = "0.20.3";
+pub const MP_VERSION: &str = "0.21.0";
 /// Fixed header length in bytes (`magic[4] + ver[1] + type[1] + seq[2] + ack[2] + ack_bits[4] + ts[4]`).
 pub const HEADER_SIZE: usize = 18;
 /// Largest datagram on the wire (MTU-safe), sealed or not.

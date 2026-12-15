@@ -17,11 +17,11 @@ use std::time::{Duration, Instant};
 use vicelink_game::ped::pose::{
     BoneTransform, CanonicalPose, LocalPoseFrame, Part0BoneSet, Quat, SkeletonBindModel,
     capture_part0_sparse_rotations_into, decode_palette_wire_into_canonical_pose,
-    decode_part0_sparse_into_local_pose, quat_angle_deg, quat_nlerp, quat_normalize, vec3_dist,
-    vec3_lerp,
+    decode_part0_sparse_into_local_pose, quat_angle_deg, quat_conj, quat_nlerp, quat_normalize, quat_rot, vec3_dist,
+    vec3_lerp, vec3_sub,
 };
 use vicelink_mp_proto::{
-    BoneRotation, DEFAULT_BONE_DELTA_THRESHOLD_DEG, MAX_BONES_PER_PACKET, MAX_PACKET_SIZE,
+    BonePosition, BoneRotation, DEFAULT_BONE_DELTA_THRESHOLD_DEG, MAX_BONE_POSITION_M, MAX_BONE_POSITIONS, MAX_BONES_PER_PACKET, MAX_PACKET_SIZE,
     POSE_BONE_SET_PALETTE_V1, POSE_KEYFRAME_INTERVAL, PlayerDiscreteState, PlayerPoseMsg,
     PlayerState, RootPoseData, pflag, pose_flag, seq_newer,
 };
@@ -117,14 +117,8 @@ pub enum PoseMode {
 pub struct PoseModeInput {
     /// Whether `[sync] pose_sync` is enabled and `caps::PED_POSE` was negotiated.
     pub pose_sync_enabled: bool,
-    /// `true` while the remote is in a vehicle, entering/exiting a vehicle, or hidden for vehicle.
-    pub vehicle_blocked: bool,
     /// `true` while the remote player is dead.
     pub remote_is_dead: bool,
-    /// `true` while the remote holds a weapon: the game's own task animation must drive the copy,
-    /// because the gun is attached to the live skeleton, not to the skinned network pose (0.9.0:
-    /// guns floated beside the hand). Blends out smoothly like a stale pose.
-    pub armed: bool,
     /// `true` when we have a compatible, decoded pose ready for this humanoid copy.
     pub has_valid_pose: bool,
     /// Elapsed milliseconds since the newest valid `PlayerPoseMsg` arrived (`None` if never received).
@@ -146,12 +140,6 @@ impl PoseModeStep {
     #[inline]
     pub fn is_pose_active(&self) -> bool {
         self.mode != PoseMode::TaskOnly && self.blend_weight > 0.0
-    }
-
-    /// `true` when the copy's `CEntity` root should be placed kinematically on `t_play`.
-    #[inline]
-    pub fn use_kinematic_root(&self) -> bool {
-        self.mode == PoseMode::PoseDriven && self.blend_weight > 0.0
     }
 
     /// `true` on the frame transitioning from `PoseDriven`/`BlendingOut` back to `TaskOnly`.
@@ -196,7 +184,7 @@ impl PoseModeController {
     pub fn step(&mut self, input: PoseModeInput) -> PoseModeStep {
         let prev_mode = self.mode;
 
-        if !input.pose_sync_enabled || input.vehicle_blocked || input.remote_is_dead {
+        if !input.pose_sync_enabled || input.remote_is_dead {
             self.mode = PoseMode::TaskOnly;
             self.blend_weight = 0.0;
             return PoseModeStep {
@@ -206,8 +194,9 @@ impl PoseModeController {
             };
         }
 
-        let fresh = !input.armed
-            && input.has_valid_pose
+        // 0.21.0: armed and seated copies keep the pose too: it is written where the game builds
+        // the skeleton, so the gun follows the posed hand (before, only the drawn skin moved).
+        let fresh = input.has_valid_pose
             && input
                 .pose_age_ms
                 .is_some_and(|age| age.is_finite() && age <= POSE_STALE_TIMEOUT_MS);
@@ -279,6 +268,7 @@ struct PoseKeyframe {
     flags: u8,
     root: RootPoseData,
     bones: Vec<BoneRotation>,
+    positions: Vec<BonePosition>,
 }
 
 /// Interpolated pose sample produced by [`PoseTrack::sample_into`] at `t_play`.
@@ -292,6 +282,8 @@ pub struct SampledPose {
     /// Strictly ascending `(bone_idx, local_quat)` pairs ready to decode into [`LocalPoseFrame`]
     /// or [`CanonicalPose`].
     pub bones: Vec<(u16, Quat)>,
+    /// Local places of a few bones (root, pelvis, bones that moved), ascending (0.21.0).
+    pub positions: Vec<(u16, [f32; 3])>,
     /// `true` when `t_play` moved past the newest buffered keyframe (holding newest pose; never
     /// extrapolating joint rotations).
     pub holding: bool,
@@ -508,6 +500,7 @@ impl PoseTrack {
             flags: msg.flags,
             root: msg.root,
             bones: self.assembled_bones.clone(),
+            positions: msg.positions.clone(),
         });
         PosePushOutcome::Added
     }
@@ -575,6 +568,8 @@ fn copy_keyframe_into(kf: &PoseKeyframe, ts_ms: f64, holding: bool, out: &mut Sa
     out.holding = holding;
     out.bones.clear();
     out.bones.extend(kf.bones.iter().map(|b| (b.bone_idx, b.quat)));
+    out.positions.clear();
+    out.positions.extend(kf.positions.iter().map(|p| (p.bone_idx, p.pos)));
 }
 
 fn interpolate_keyframes_into(
@@ -625,6 +620,79 @@ fn interpolate_keyframes_into(
     while bi < b.bones.len() {
         out.bones.push((b.bones[bi].bone_idx, b.bones[bi].quat));
         bi += 1;
+    }
+    // Places: the newer frame's bones, moved from the older frame's place where both have one.
+    out.positions.clear();
+    out.positions.extend(b.positions.iter().map(|pb| {
+        let from = a.positions.iter().find(|pa| pa.bone_idx == pb.bone_idx).map_or(pb.pos, |pa| pa.pos);
+        (pb.bone_idx, vec3_lerp(from, pb.pos, t))
+    }));
+}
+
+// ---------------------------------------------------------------------------
+// Local bone places (0.21.0, from SixM's pose.rs, GPL-3.0-or-later)
+// ---------------------------------------------------------------------------
+
+/// A bone shifted this much (metres) between samples has its place sent from then on.
+const PLACE_SHIFTED_M: f32 = 0.005;
+
+/// Which of our bones move under their parent (a crouch lowers the pelvis, a reach stretches a
+/// shoulder): their places are sent beside the turns. Bones 0 and 1 always, then up to four that
+/// have shifted, the most moving first. Sticky: a bone that moved stays sent when it stops, or the
+/// copy's own animation would move it back (SixM, 2026-12-12).
+#[derive(Clone, Debug, Default)]
+pub struct LocalPlaces {
+    previous: Vec<Option<[f32; 3]>>,
+    recent: Vec<f32>,
+    shifted: Vec<bool>,
+}
+
+impl LocalPlaces {
+    /// Samples the places from object-space bones and returns the ones to send, ascending.
+    pub fn observe(&mut self, obj: &[BoneTransform], valid: &[bool], parents: &[Option<usize>]) -> Vec<BonePosition> {
+        let n = parents.len().min(obj.len()).min(valid.len());
+        let now: Vec<Option<[f32; 3]>> = (0..n)
+            .map(|i| {
+                if !valid[i] {
+                    return None;
+                }
+                Some(match parents[i] {
+                    Some(p) if valid[p] => {
+                        let pq = quat_normalize(obj[p].quat);
+                        quat_rot(quat_conj(pq), vec3_sub(obj[i].pos, obj[p].pos))
+                    }
+                    Some(_) => return None,
+                    None => obj[i].pos,
+                })
+            })
+            .collect();
+        if self.previous.len() != n {
+            self.recent = vec![0.0; n];
+            self.shifted = vec![false; n];
+        } else {
+            for i in 0..n {
+                if let (Some(a), Some(b)) = (self.previous[i], now[i]) {
+                    let d = vec3_dist(a, b);
+                    self.recent[i] = (self.recent[i] * 0.9).max(d);
+                    self.shifted[i] |= d > PLACE_SHIFTED_M;
+                }
+            }
+        }
+        self.previous = now;
+        let mut moved: Vec<usize> = (2..n).filter(|&i| self.shifted[i]).collect();
+        moved.sort_unstable_by(|&a, &b| self.recent[b].total_cmp(&self.recent[a]).then(a.cmp(&b)));
+        moved.truncate(MAX_BONE_POSITIONS.saturating_sub(2));
+        moved.extend(0..2.min(n));
+        moved.sort_unstable();
+        moved
+            .into_iter()
+            .filter_map(|i| {
+                let pos = self.previous[i]?;
+                pos.iter()
+                    .all(|v| v.is_finite() && v.abs() <= MAX_BONE_POSITION_M)
+                    .then_some(BonePosition { bone_idx: i as u16, pos })
+            })
+            .collect()
     }
 }
 
@@ -716,6 +784,7 @@ impl PoseSender {
         src_obj_bones: &[BoneTransform],
         src_valid: &[bool],
         root_tilt: Quat,
+        positions: Vec<BonePosition>,
     ) -> Option<PlayerPoseMsg> {
         if model_hash == 0 || bone_set.bone_indices.is_empty() {
             return None;
@@ -808,6 +877,7 @@ impl PoseSender {
             flags,
             root,
             bones,
+            positions,
             clothing_parts: Vec::new(),
         };
 
@@ -876,6 +946,7 @@ mod tests {
                 root_quat: QUAT_IDENTITY,
             },
             bones,
+            positions: Vec::new(),
             clothing_parts: Vec::new(),
         }
     }
@@ -993,9 +1064,7 @@ mod tests {
         // 1. Enter PoseDriven on first valid fresh pose -> ramps 0 -> 1 over 150 ms.
         let s1 = ctrl.step(PoseModeInput {
             pose_sync_enabled: true,
-            vehicle_blocked: false,
             remote_is_dead: false,
-            armed: false,
             has_valid_pose: true,
             pose_age_ms: Some(10.0),
             dt_ms: 75.0,
@@ -1003,24 +1072,9 @@ mod tests {
         assert_eq!(s1.mode, PoseMode::PoseDriven);
         assert!((s1.blend_weight - 0.5).abs() < 1e-4);
 
-        // Armed: blends back to the task animation (the gun lives on the live skeleton).
-        let mut armed = ctrl;
-        let a1 = armed.step(PoseModeInput {
-            pose_sync_enabled: true,
-            vehicle_blocked: false,
-            remote_is_dead: false,
-            armed: true,
-            has_valid_pose: true,
-            pose_age_ms: Some(10.0),
-            dt_ms: 150.0,
-        });
-        assert_eq!(a1.mode, PoseMode::TaskOnly, "armed copy fades to the task animation");
-
         let s2 = ctrl.step(PoseModeInput {
             pose_sync_enabled: true,
-            vehicle_blocked: false,
             remote_is_dead: false,
-            armed: false,
             has_valid_pose: true,
             pose_age_ms: Some(20.0),
             dt_ms: 75.0,
@@ -1031,9 +1085,7 @@ mod tests {
         // 2. Idle 10 Hz gap and a 250 ms network stutter stay PoseDriven without flicker!
         let s_idle = ctrl.step(PoseModeInput {
             pose_sync_enabled: true,
-            vehicle_blocked: false,
             remote_is_dead: false,
-            armed: false,
             has_valid_pose: true,
             pose_age_ms: Some(250.0),
             dt_ms: 16.0,
@@ -1044,9 +1096,7 @@ mod tests {
         // 3. Past the 500 ms stale timeout -> transitions to BlendingOut and ramps down over 150 ms.
         let s_out1 = ctrl.step(PoseModeInput {
             pose_sync_enabled: true,
-            vehicle_blocked: false,
             remote_is_dead: false,
-            armed: false,
             has_valid_pose: true,
             pose_age_ms: Some(510.0),
             dt_ms: 75.0,
@@ -1054,14 +1104,11 @@ mod tests {
         assert_eq!(s_out1.mode, PoseMode::BlendingOut);
         assert!((s_out1.blend_weight - 0.5).abs() < 1e-4);
         assert!(s_out1.is_pose_active());
-        assert!(!s_out1.use_kinematic_root());
 
         // 4. Fresh pose arrives mid-fadeout -> immediately recovers back to PoseDriven from 0.5!
         let s_recover = ctrl.step(PoseModeInput {
             pose_sync_enabled: true,
-            vehicle_blocked: false,
             remote_is_dead: false,
-            armed: false,
             has_valid_pose: true,
             pose_age_ms: Some(5.0),
             dt_ms: 30.0,
@@ -1072,18 +1119,14 @@ mod tests {
         // 5. Go stale again all the way to TaskOnly (150 ms fadeout).
         let _ = ctrl.step(PoseModeInput {
             pose_sync_enabled: true,
-            vehicle_blocked: false,
             remote_is_dead: false,
-            armed: false,
             has_valid_pose: true,
             pose_age_ms: Some(550.0),
             dt_ms: 75.0,
         });
         let s_done = ctrl.step(PoseModeInput {
             pose_sync_enabled: true,
-            vehicle_blocked: false,
             remote_is_dead: false,
-            armed: false,
             has_valid_pose: true,
             pose_age_ms: Some(650.0),
             dt_ms: 100.0,
@@ -1092,12 +1135,10 @@ mod tests {
         assert_eq!(s_done.blend_weight, 0.0);
         assert!(s_done.exited_pose_sync());
 
-        // 6. Vehicle entry immediately forces TaskOnly (vehicles out of scope in Phase 3).
+        // 6. A death immediately forces TaskOnly.
         let _ = ctrl.step(PoseModeInput {
             pose_sync_enabled: true,
-            vehicle_blocked: false,
             remote_is_dead: false,
-            armed: false,
             has_valid_pose: true,
             pose_age_ms: Some(10.0),
             dt_ms: 150.0,
@@ -1105,9 +1146,7 @@ mod tests {
         assert_eq!(ctrl.mode(), PoseMode::PoseDriven);
         let s_veh = ctrl.step(PoseModeInput {
             pose_sync_enabled: true,
-            vehicle_blocked: true,
-            remote_is_dead: false,
-            armed: false,
+            remote_is_dead: true,
             has_valid_pose: true,
             pose_age_ms: Some(10.0),
             dt_ms: 16.0,
@@ -1155,6 +1194,7 @@ mod tests {
                 &rest_obj,
                 &valid,
                 QUAT_IDENTITY,
+                Vec::new(),
             )
             .expect("first packet must be keyframe");
         assert!(m0.is_keyframe());
@@ -1174,6 +1214,7 @@ mod tests {
                     &rest_obj,
                     &valid,
                     QUAT_IDENTITY,
+                    Vec::new(),
                 )
                 .is_none(),
             "idle unchanged pose must wait for 10 Hz (100 ms)"
@@ -1192,6 +1233,7 @@ mod tests {
                 &rest_obj,
                 &valid,
                 QUAT_IDENTITY,
+                Vec::new(),
             )
             .expect("10 Hz idle heartbeat");
         assert!(m_idle.is_delta());
@@ -1213,6 +1255,7 @@ mod tests {
                 &moved_obj,
                 &valid,
                 QUAT_IDENTITY,
+                Vec::new(),
             )
             .expect("30 Hz moving delta");
         assert!(m_move.is_delta());
@@ -1239,6 +1282,7 @@ mod tests {
                     &obj,
                     &valid,
                     QUAT_IDENTITY,
+                    Vec::new(),
                 )
                 .expect("30 Hz packet");
             if msg.is_keyframe() {
@@ -1366,6 +1410,7 @@ mod tests {
                     &obj_stand,
                     &valid_stand,
                     QUAT_IDENTITY,
+                    Vec::new(),
                 )
                 .expect("standing keyframe");
             assert!(kf.is_keyframe());
@@ -1395,6 +1440,7 @@ mod tests {
                     &obj_jump,
                     &valid_jump,
                     QUAT_IDENTITY,
+                    Vec::new(),
                 )
                 .expect("midjump delta");
             assert!(delta.is_delta());
@@ -1460,4 +1506,23 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn local_places_send_roots_and_sticky_shifted_bones() {
+        let t = |p: [f32; 3]| BoneTransform { quat: QUAT_IDENTITY, pos: p };
+        let parents = [None, Some(0), Some(1), Some(1)];
+        let valid = [true; 4];
+        let mut lp = LocalPlaces::default();
+        let a = [t([0.0; 3]), t([0.0, 0.0, 1.0]), t([0.0, 0.1, 1.0]), t([0.0, -0.1, 1.0])];
+        let first: Vec<u16> = lp.observe(&a, &valid, &parents).iter().map(|p| p.bone_idx).collect();
+        assert_eq!(first, vec![0, 1]);
+        let mut b = a.clone();
+        b[2].pos = [0.0, 0.2, 1.0];
+        let sent = lp.observe(&b, &valid, &parents);
+        assert_eq!(sent.iter().map(|p| p.bone_idx).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert!((sent[2].pos[1] - 0.2).abs() < 1e-5, "local to the parent");
+        // Still again: bone 2 stays sent.
+        assert_eq!(lp.observe(&b, &valid, &parents).len(), 3);
+    }
+
 }

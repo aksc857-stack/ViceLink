@@ -4,6 +4,35 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.21.0 (Vice Link) — Experimental: other players move like in the real game
+
+**Experimental.** This version changes how other players' bodies are shown on your screen, so they move like in single player: arms, legs, head, aiming, punches and getting in and out of cars. Some ideas come from the open-source mod SixM (GPL-3.0), credited in our license files. **Everyone on a server needs 0.21.0**: 0.20.x is refused with a message to update. Nothing here has been tested in game with two players yet. Every line is covered by automated tests.
+
+### Players
+- **Other players' bodies are built by the game itself.** Before, Vice Link swapped the finished picture of the body, so the game's own skeleton never knew the pose. Now the pose goes into the game before it builds the skeleton, so hands, weapons, clothes and physics follow the body.
+- **Bones the game moves by itself are left to the game** (cloth, hair, small helper bones). Vice Link learns which ones they are for each body type in the first second and never sends or overwrites them.
+- **Hips and root move with the body,** so jumps, falls, crouching and climbing keep the right height.
+- **The pose is also sent inside cars,** so a driver or passenger turns, aims and leans like the real player.
+- **Hits blend in:** when you hit another player, their own reaction plays for a moment, then their real pose takes over smoothly.
+- **Weapons stay in the hand:** the gun is put back in the hand when it drifts.
+
+### Cars
+- **Car damage is shared:** body damage, broken windows and broken or lost doors now show on everyone's screen, and a repair fixes the car for everyone.
+- Fixed: a copy of a car took its engine health as its body and fuel health too.
+
+### Logs (send them with `/sendlogs`)
+- `[smooth]` now says how often each player's pose was written, and why it was not (hidden, other body type, no skeleton...), how far their gun is from their hand, and how long their copy sat in the wrong car seat.
+- `[smooth] us` shows the same for your own character as a baseline.
+- `[pose] rig ... learned` once per body type, `[seat]` when a copy is in the wrong seat for over a second, `[veh_drift]` when a parked car copy slides away from its owner's car, `[veh_damage]` when car damage arrives.
+- `[projectile]`: rockets and grenades are **not shared yet**. Others don't see them or their explosions. The log now says so when you use one or get hit by one.
+
+### For server owners and script makers
+- **Update your server to 0.21.0.** The connection protocol is now 6: 0.20.x players get a clear "update Vice Link" message, and the server list shows 0.20 servers as another version. The scripting API stays 2: no script changes are needed.
+
+### Known issues
+- **Rockets, grenades and explosions are not shared** with other players yet.
+- **Crashing your car repeatedly can leave you on very low health without dying.** Still not found. Send your logs if it happens.
+
 ## 0.20.3 (Vice Link) — Experimental: crash guard, crowds, better logs
 
 **Experimental.** A fix for a crash seen in a two-player session, lighter traffic in crowds, and many new log lines so the next problem can be found from your logs. **0.20.0 to 0.20.3 can play together.** Nothing here has been tested in game yet. Every line is covered by automated tests.

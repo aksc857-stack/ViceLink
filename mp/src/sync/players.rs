@@ -33,8 +33,7 @@ use vicelink_game::entity::{
 };
 use vicelink_game::mem::{USER_MIN_ADDR, veh_read, veh_write};
 use vicelink_game::ped::pose::{
-    BoneTransform, CORE_BONE_COUNT, LocalPoseFrame, Part0BoneSet, entity_tilt_quat,
-    reconstruct_canonical_rotations, vec3_lerp,
+    BoneTransform, CORE_BONE_COUNT, Part0BoneSet,
 };
 use vicelink_game::ped::skeleton::{
     PedSkeletonSet, SkeletonCache, SkeletonRefresh, build_skeleton_cache,
@@ -46,8 +45,8 @@ use vicelink_game::ped::{
     JumpEdgeStatus, LocalPlayerReader, MetaPedItemQueue, MissingRvaLogOnce, ModelRequestBook,
     OutfitApplyResult, PedContext, PedOrderBudget, PedOrderTier, RemotePedTarget, SpawnError,
     WalkHold, apply_copy_movement, apply_discrete_state, apply_ped_outfit, check_item_rvas,
-    check_read_rvas, despawn_player_copy, dist_3d, phys_freeze_entity, phys_unfreeze_entity,
-    place_ped_kinematic_root, plan_dress, poll_or_request_ped_model, read_ped_looks,
+    check_read_rvas, despawn_player_copy, dist_3d, phys_unfreeze_entity,
+    plan_dress, poll_or_request_ped_model, read_ped_looks,
     read_ped_outfit_hash, read_worn_items, reap_model_requests, release_all_model_requests,
     remove_ped_categories, rvas as ped_rvas, set_entity_collision, set_ped_can_ragdoll, set_ped_health,
     ped_flag, PedDiscreteState,
@@ -76,8 +75,8 @@ use crate::sync::players::looks::{
     format_outcome_failures,
 };
 use crate::sync::players::pose::{
-    PoseMode, PoseModeController, PoseModeInput, PosePushOutcome, PoseSender, PoseTrack,
-    SampledPose, is_locomotion_active, is_vehicle_pose_blocked,
+    LocalPlaces, PoseMode, PoseModeController, PoseModeInput, PosePushOutcome, PoseSender, PoseTrack,
+    SampledPose, is_locomotion_active,
 };
 use crate::sync::players::seat::{
     SEAT_EXIT_GRACE, SEAT_LOST_GRACE, SEAT_RETRY_INTERVAL, SeatDecision, SeatInput,
@@ -239,6 +238,9 @@ impl RemotePoseState {
     }
 
     fn release_slot_only(&mut self, engine: Option<&PoseHookEngine>) {
+        if let Some(c) = &self.cache {
+            crate::pose::frame::forget(c.header.skel);
+        }
         if let Some(slot) = self.slot.take()
             && let Some(eng) = engine
         {
@@ -519,6 +521,11 @@ pub struct PlayerSyncModule {
     local_pose_bone_set: Option<Part0BoneSet>,
     local_pose_obj_scratch: Vec<BoneTransform>,
     local_pose_valid_scratch: Vec<bool>,
+    /// Our skeleton's rig (skeleton, shared bones, print, parents) for the pose we send (0.21.0).
+    local_pose_rig: Option<(u64, usize, u32, Vec<Option<usize>>)>,
+    local_pose_places: LocalPlaces,
+    /// The skeleton-build hooks ([`crate::pose::frame`]): tried once, the answer kept.
+    frame_hooks: Option<Result<(), &'static str>>,
     pose_sender: PoseSender,
 
     // Remote players, async model book, per-frame order budget, looks queue, and pools
@@ -548,7 +555,6 @@ pub struct PlayerSyncModule {
     pose_engine: Option<Arc<PoseHookEngine>>,
     pose_engine_hook_attempted: bool,
     sampled_pose_scratch: SampledPose,
-    decoded_local_pose_scratch: LocalPoseFrame,
 
     // Game-thread context cached on first live tick so `on_session_end` can despawn cleanly.
     game_thread_id: Option<ThreadId>,
@@ -587,6 +593,9 @@ impl PlayerSyncModule {
             local_base_not_sent: Vec::new(),
             local_pose_cache: None,
             local_pose_bone_set: None,
+            local_pose_rig: None,
+            local_pose_places: LocalPlaces::default(),
+            frame_hooks: None,
             local_pose_obj_scratch: Vec::new(),
             local_pose_valid_scratch: Vec::new(),
             pose_sender: PoseSender::new(),
@@ -608,7 +617,6 @@ impl PlayerSyncModule {
             pose_engine: None,
             pose_engine_hook_attempted: false,
             sampled_pose_scratch: SampledPose::default(),
-            decoded_local_pose_scratch: LocalPoseFrame::default(),
             game_thread_id: None,
             cached_title_base: 0,
             cached_rvas: None,
@@ -832,6 +840,11 @@ impl PlayerSyncModule {
     }
 
     fn flush_diag_if_due(&mut self, now: Instant, ctx_logger: Option<&LogHandle>) {
+        for line in crate::pose::frame::take_learned() {
+            if let Some(log) = ctx_logger.or(self.logger.as_ref()) {
+                log.info(line);
+            }
+        }
         if let Some(line) = self.local_smooth.line_due(now)
             && let Some(log) = ctx_logger.or(self.logger.as_ref())
         {
@@ -885,6 +898,41 @@ fn mark_local_shooting(local: &mut vicelink_game::ped::LocalPedState, attack: bo
     }
 }
 
+/// The bones we send (0.21.0): the rig's print as the set's name, then once the game has shown
+/// which bones its animations move, those (roots 0..3 always). Before that, `fallback`.
+fn local_pose_bone_set(print: u32, bones: &crate::pose::frame::Bones, fallback: &[u16]) -> Part0BoneSet {
+    let bone_indices = if bones.known() {
+        // shortcut: over the packet cap the lowest indices win, not SixM's reach ranking; a
+        // person's ~80 animated bones are well under the 186 cap.
+        (0..bones.shared().min(usize::from(u16::MAX)))
+            .filter(|&i| i < 4 || bones.animated(i))
+            .take(vicelink_mp_proto::MAX_BONES_PER_PACKET)
+            .map(|i| i as u16)
+            .collect()
+    } else {
+        fallback.to_vec()
+    };
+    // 0 and 1 are reserved (no set, the cross-model palette).
+    Part0BoneSet { bone_set_id: print.max(2), bone_indices }
+}
+
+/// Metres between a ped's weapon object and its weapon hand point (`PH_R_Hand`), in the world.
+/// For the log only (0.21.0): ours is the baseline, a copy's shows whether the gun follows its
+/// posed hand. `None` without a weapon object or a readable hand.
+fn gun_hand_gap(gt: &GameThread, base: u64, rvas: &vicelink_game::rva::RvaTable, entity: u64, cache: &SkeletonCache) -> Option<f32> {
+    let ctx = PedContext::new(base, rvas, None, None);
+    let gun = vicelink_game::ped::read_ped_weapon_entity_pos(gt, &ctx, entity)?;
+    let hand = u16::try_from(*cache.bind.palette_bone_idx.get(29)?).ok()?;
+    let (mut obj, mut valid) = (Vec::new(), Vec::new());
+    if read_selected_object_transforms(&cache.header, &[hand], &mut obj, &mut valid) == 0 {
+        return None;
+    }
+    let p = obj.get(usize::from(hand))?.pos;
+    let tf = read_matrix_veh(entity as usize, rvas)?;
+    let world: [f32; 3] = std::array::from_fn(|k| tf.pos[k] + tf.right[k] * p[0] + tf.forward[k] * p[1] + tf.up[k] * p[2]);
+    Some(dist_3d(world, gun))
+}
+
 #[cfg(test)]
 mod shooting_wire_tests {
     use super::*;
@@ -905,30 +953,6 @@ mod shooting_wire_tests {
         for s in [knife, idle] {
             assert_eq!(s.to_wire_state(0).flags & vicelink_mp_proto::player::pflag::SHOOTING, 0);
         }
-    }
-}
-
-#[cfg(test)]
-mod arm_release_tests {
-    use super::*;
-
-    #[test]
-    fn arm_chains_are_released_and_the_rest_kept() {
-        // 0 root, 1 spine, 2 L clavicle, 3 L hand, 4 R clavicle, 5 R finger, 6 head
-        let parents = [-1i16, 0, 1, 2, 1, 4, 1];
-        let mut palette = [-1i16; 64];
-        palette[12] = 2;
-        palette[16] = 4;
-        let mut f = LocalPoseFrame::default();
-        f.total_bones = 7;
-        f.local_quats = vec![[0.0, 0.0, 0.0, 1.0]; 7];
-        for b in 0..7 {
-            f.set_valid(b);
-            f.set_pos_valid(b);
-        }
-        release_arm_bones(&mut f, &parents, &palette);
-        let kept: Vec<usize> = (0..7).filter(|&b| f.is_valid(b)).collect();
-        assert_eq!(kept, vec![0, 1, 6]);
     }
 }
 
@@ -986,6 +1010,8 @@ impl SyncModule for PlayerSyncModule {
         self.local_base_not_sent.clear();
         self.local_pose_cache = None;
         self.local_pose_bone_set = None;
+        self.local_pose_rig = None;
+        self.local_pose_places = LocalPlaces::default();
         self.pose_sender.reset();
         let old_ids: Vec<u16> = self.remotes.keys().copied().collect();
         for id in old_ids {
@@ -1083,6 +1109,8 @@ impl SyncModule for PlayerSyncModule {
         self.local_base_not_sent.clear();
         self.local_pose_cache = None;
         self.local_pose_bone_set = None;
+        self.local_pose_rig = None;
+        self.local_pose_places = LocalPlaces::default();
         self.pose_sender.reset();
         self.pose_engine = None;
         self.pose_engine_hook_attempted = false;
@@ -1184,6 +1212,18 @@ impl SyncModule for PlayerSyncModule {
                     }
                     EventPayload::PlayerHit { victim_id, damage, weapon_hash, bone } => {
                         let pvp = crate::sync::combat::pvp_with(ev.sender_id);
+                        // Rockets and grenades are not shown on our side yet (0.21.0 log, to size
+                        // the projectile and explosion sync): a hit from one says so.
+                        if victim_id == self.local_player_id
+                            && matches!(crate::weapons::class_of(weapon_hash), Some(crate::weapons::WeaponClass::Launcher | crate::weapons::WeaponClass::Thrown))
+                        {
+                            log_line(self.logger.as_ref(), format!(
+                                "[projectile] player #{} hit us for {damage} with {:#x} ({}); its rocket/grenade and explosion were not shown here (not synced yet)",
+                                ev.sender_id,
+                                weapon_hash,
+                                crate::weapons::class_of(weapon_hash).map_or("?", |c| c.label())
+                            ));
+                        }
                         self.combat.on_hit(ev.sender_id, victim_id, damage, weapon_hash, bone, now, pvp);
                         return;
                     }
@@ -1629,7 +1669,8 @@ impl SyncModule for PlayerSyncModule {
                 {
                     let local_dead = out_state.has_flag(pflag::DEAD)
                         || out_state.state_id == PlayerDiscreteState::Dead;
-                    if is_vehicle_pose_blocked(&out_state) || local_dead {
+                    // 0.21.0: seated too (the receiver writes it where the skeleton is built).
+                    if local_dead {
                         self.pose_sender.reset_stream_baseline();
                     } else if self.local_model_hash != 0 && self.pose_sender.capture_due(ctx.now) {
                         let t_pose_tx = Instant::now();
@@ -1665,21 +1706,54 @@ impl SyncModule for PlayerSyncModule {
                                     .as_ref()
                                     .map(|c| Part0BoneSet::from_bind(&c.bind));
                             }
-                            if let (Some(cache), Some(bone_set)) = (
+                            // 0.21.0 (SixM's way): the rig print names the bones, the game shows
+                            // which ones an animation moves, and only those go.
+                            if self.local_pose_rig.as_ref().is_none_or(|r| r.0 != chain.skel || self.frame % 120 == 0) {
+                                self.local_pose_rig = crate::pose::frame::rig_of(chain.skel).and_then(|(shared, print)| {
+                                    Some((chain.skel, shared, print, crate::pose::frame::parents_of(chain.skel, shared)?))
+                                });
+                            }
+                            if self.frame_hooks.is_none() {
+                                let r = crate::pose::frame::install(ctx.title_base);
+                                self.log_info(ctx.logger, match r {
+                                    Ok(()) => "[pose] skeleton-build hooks installed (poses are written where the game builds the skeleton)".to_owned(),
+                                    Err(why) => format!("[pose] skeleton-build hooks not installed: {why}; poses stay off"),
+                                });
+                                self.frame_hooks = Some(r);
+                            }
+                            let sending_set = match (&self.local_pose_rig, self.local_pose_bone_set.as_ref()) {
+                                (Some((skel, shared, print, _)), Some(fallback)) if self.frame_hooks == Some(Ok(())) => {
+                                    let bones = crate::pose::frame::rig_bones(*print, *shared);
+                                    crate::pose::frame::learn_own(*skel, bones.clone());
+                                    Some(local_pose_bone_set(*print, &bones, &fallback.bone_indices))
+                                }
+                                _ => None,
+                            };
+                            let all: Vec<u16> = (0..self.local_pose_rig.as_ref().map_or(0, |r| r.1) as u16).collect();
+                            if let (Some(cache), Some(bone_set), Some((_, _, _, parents))) = (
                                 self.local_pose_cache.as_ref(),
-                                self.local_pose_bone_set.as_ref(),
+                                sending_set.as_ref(),
+                                self.local_pose_rig.as_ref(),
                             ) && cache.bind.mapped_core_count >= 10
                                 && read_selected_object_transforms(
                                     &cache.header,
-                                    &bone_set.bone_indices,
+                                    &all,
                                     &mut self.local_pose_obj_scratch,
                                     &mut self.local_pose_valid_scratch,
                                 ) > 0
                             {
-                                let root_tilt = read_matrix_veh(local.entity as usize, ctx.rvas)
-                                    .map_or([0.0, 0.0, 0.0, 1.0], |tf| {
-                                        entity_tilt_quat(tf.right, tf.forward, tf.up)
-                                    });
+                                // Upright: the copy's own entity stands where ours does.
+                                let root_tilt = [0.0, 0.0, 0.0, 1.0];
+                                let positions = self.local_pose_places.observe(&self.local_pose_obj_scratch, &self.local_pose_valid_scratch, parents);
+                                // Our own gun to hand: the baseline the copies' numbers are read against.
+                                if out_state.weapon_hash != 0
+                                    && self.frame % 15 == 0
+                                    && let Some(m) = gun_hand_gap(gt, ctx.title_base, ctx.rvas, local.entity, cache)
+                                {
+                                    self.local_smooth.gun.add(m);
+                                }
+                                let learned = self.local_pose_rig.as_ref().is_some_and(|r| crate::pose::frame::rig_bones(r.2, r.1).known());
+                                let (sent_bones, sent_places) = (bone_set.bone_indices.len(), positions.len());
                                 let sender_ts_ms = (local_now_ms as u64) as u32;
                                 let is_moving = is_locomotion_active(&out_state);
                                 let is_ragdoll = out_state.has_flag(pflag::RAGDOLL)
@@ -1697,10 +1771,12 @@ impl SyncModule for PlayerSyncModule {
                                         &self.local_pose_obj_scratch,
                                         &self.local_pose_valid_scratch,
                                         root_tilt,
+                                        positions,
                                     )
                                     && ctx.outbound.send_player_pose(pose_msg)
                                 {
                                     self.diag.poses_out = self.diag.poses_out.saturating_add(1);
+                                    self.local_smooth.on_pose_sent(sent_bones, sent_places, learned);
                                 }
                             }
                         }
@@ -1764,12 +1840,6 @@ impl SyncModule for PlayerSyncModule {
 
         // 5. Sort friends closest-first (friends always served first, deterministic tie-break).
         let local_pos = self.local_pos;
-        // Fists or a melee weapon in hand (0 = unarmed once the body's own "no weapon" is cleared).
-        let local_melee = self.combat.last_local_weapon == 0
-            || matches!(
-                crate::weapons::class_of(self.combat.last_local_weapon),
-                Some(crate::weapons::WeaponClass::Unarmed | crate::weapons::WeaponClass::Melee)
-            );
         let mut order: Vec<(u16, f32)> = self
             .remotes
             .iter()
@@ -1817,7 +1887,6 @@ impl SyncModule for PlayerSyncModule {
                     }
                     let pose_sync_enabled =
                         live_pose_sync() && (self.negotiated_caps & caps::PED_POSE) != 0;
-                    let vehicle_blocked = is_vehicle_pose_blocked(&sampled.state);
                     let remote_is_dead = sampled.state.has_flag(pflag::DEAD)
                         || sampled.state.state_id == PlayerDiscreteState::Dead;
                     let has_valid_pose = !remote.pose.track.is_empty()
@@ -1825,13 +1894,10 @@ impl SyncModule for PlayerSyncModule {
                             .pose
                             .track
                             .sample_into(sampled.at_ms, &mut self.sampled_pose_scratch)
-                        && !self.sampled_pose_scratch.is_seated()
                         && !self.sampled_pose_scratch.bones.is_empty();
                     let _ = remote.pose.mode.step(PoseModeInput {
                         pose_sync_enabled,
-                        vehicle_blocked,
                         remote_is_dead,
-                        armed: sampled.state.weapon_hash != 0,
                         has_valid_pose,
                         pose_age_ms: remote.pose.track.age_ms(ctx.now),
                         dt_ms: ctx.dt_secs * 1000.0,
@@ -2482,6 +2548,32 @@ impl SyncModule for PlayerSyncModule {
                     seat_exit_grace,
                 });
 
+                // Seat agreement for the `[smooth]` line (0.21.0): the copy in the player's seat,
+                // looked at every 5th frame; a mismatch over a second gets its own line.
+                {
+                    let changed = remote.prev_target.is_some_and(|p| p.seat != target.seat || p.vehicle_net_id != target.vehicle_net_id);
+                    let matches = (remote_in_vehicle && self.frame % 5 == 0).then(|| match &seat_decision {
+                        SeatDecision::KeepInSeat { veh_entity, seat } => {
+                            seat::copy_seat_check(gt, &ped_ctx, copy.entity, *veh_entity, *seat) != Some(false)
+                        }
+                        SeatDecision::WarpIntoSeat { .. } => false,
+                        _ => true,
+                    });
+                    if remote.smooth.on_seat(ctx.now, matches, changed)
+                        && let Some(log) = ctx.logger.or(self.logger.as_ref())
+                    {
+                        let seats = copy.active_vehicle_ptr != 0;
+                        log.info(format!(
+                            "[seat] '{}' (#{player_id}): copy not in the player's seat for over {} s (player seat {} in {:#x}; copy seated={seats} seat {:?}, decision {seat_decision:?})",
+                            remote.name,
+                            smooth::SEAT_OFF_LOG.as_secs(),
+                            target.seat,
+                            target.vehicle_net_id,
+                            copy.active_seat,
+                        ));
+                    }
+                }
+
                 // Compare the kind only: hide variants carry a position that changes every frame.
                 if remote.last_seat_decision != Some(std::mem::discriminant(&seat_decision)) {
                     remote.last_seat_decision = Some(std::mem::discriminant(&seat_decision));
@@ -3001,29 +3093,24 @@ impl SyncModule for PlayerSyncModule {
                 let pose_sync_enabled =
                     live_pose_sync() && (self.negotiated_caps & caps::PED_POSE) != 0;
                 let looks_busy = self.looks_queue.has_pending_for(copy.entity);
-                let vehicle_blocked = !seat_decision.run_on_foot_movement()
-                    || remote.hidden_for_vehicle
-                    || copy.active_vehicle_ptr != 0
-                    || remote_in_vehicle
-                    || is_vehicle_pose_blocked(&sampled.state);
+                // 0.21.0: seated copies take the pose too (SixM); a copy parked hidden does not.
+                let vehicle_blocked = remote.hidden_for_vehicle;
+                let _ = remote_in_vehicle;
 
-                let mut decoded_exact = false;
-                let mut decoded_canon = None;
-                let mut sampled_pose_ragdoll = false;
+                let mut frame_pose = None;
                 let mut pose_path_label = "none";
 
                 if pose_sync_enabled
                     && !vehicle_blocked
                     && !remote_is_dead
                     && !looks_busy
+                    && crate::pose::frame::hooked()
                     && !remote.pose.track.is_empty()
                     && remote
                         .pose
                         .track
                         .sample_into(sampled.at_ms, &mut self.sampled_pose_scratch)
-                    && !self.sampled_pose_scratch.is_seated()
                 {
-                    sampled_pose_ragdoll = self.sampled_pose_scratch.is_ragdoll();
                     let chain = resolve_ped_skeleton_chain(
                         gt,
                         ctx.title_base,
@@ -3060,10 +3147,11 @@ impl SyncModule for PlayerSyncModule {
                                 chain.skel,
                                 copy.model_hash,
                             );
-                            if let Some(ref cache) = remote.pose.cache {
+                            if remote.pose.cache.is_some() {
                                 remote.pose.topo_gen = remote.pose.topo_gen.wrapping_add(1);
-                                remote.pose.bone_set_id =
-                                    Part0BoneSet::fingerprint_part0(&cache.bind);
+                                // The rig print, as the sender names its bone set (0.21.0).
+                                remote.pose.bone_set_id = crate::pose::frame::rig_of(chain.skel)
+                                    .map_or(0, |(_, print)| print.max(2));
                                 remote.pose.skel_set = resolve_ped_skeleton_set(
                                     gt,
                                     ctx.title_base,
@@ -3086,116 +3174,84 @@ impl SyncModule for PlayerSyncModule {
                             }
                         }
 
+                        // Same model and rig only (SixM): bone numbers mean the same bones.
+                        let pose = &self.sampled_pose_scratch;
                         if let Some(ref cache) = remote.pose.cache
-                            && cache.bind.mapped_core_count >= 10
-                            && cache.bind.part0_bones > 0
+                            && remote.pose.bone_set_id != 0
+                            && pose.model_hash == copy.model_hash
+                            && pose.bone_set_id == remote.pose.bone_set_id
+                            && !pose.is_cross_model_palette()
+                            && !pose.bones.is_empty()
+                            && let Some((shared, print)) = crate::pose::frame::rig_of(cache.header.skel)
                         {
-                            if self.sampled_pose_scratch.decode_same_model_into(
-                                &cache.bind,
-                                copy.model_hash,
-                                remote.pose.bone_set_id,
-                                &mut self.decoded_local_pose_scratch,
-                            ) {
-                                decoded_exact = true;
-                                pose_path_label = "exact_local";
-                                if let Some(f) = remote.flinch {
-                                    if f.done(local_now_ms) {
-                                        remote.flinch = None;
-                                    } else {
-                                        flinch::apply(&mut self.decoded_local_pose_scratch, &cache.bind, &f, sampled.state.heading_deg, local_now_ms);
-                                    }
+                            let mut rot = vec![None; shared];
+                            for &(i, q) in &pose.bones {
+                                if let Some(r) = rot.get_mut(usize::from(i)) {
+                                    *r = Some(q);
                                 }
-                            } else if let Some(canon) = self.sampled_pose_scratch.decode_cross_model()
-                                && (canon.bone_mask & ((1u64 << CORE_BONE_COUNT) - 1)).count_ones() >= 10
-                            {
-                                decoded_canon = Some(reconstruct_canonical_rotations(
-                                    &canon,
-                                    &cache.bind,
-                                ));
-                                pose_path_label = "rest_normalized";
                             }
+                            let pos = pose.positions.iter().map(|&(i, p)| (usize::from(i), p)).collect();
+                            frame_pose = Some((cache.header.skel, rot, pos, crate::pose::frame::rig_bones(print, shared)));
+                            pose_path_label = "skeleton_build";
                         }
                     }
                 }
 
-                let has_valid_pose = decoded_exact || decoded_canon.is_some();
-                let mut pose_step = remote.pose.mode.step(PoseModeInput {
-                    pose_sync_enabled: pose_sync_enabled && !looks_busy,
-                    vehicle_blocked,
+                if frame_pose.is_none() && pose_sync_enabled && !remote_is_dead {
+                    use smooth::PoseSkip;
+                    let p = &self.sampled_pose_scratch;
+                    remote.smooth.on_pose_skip(if !crate::pose::frame::hooked() {
+                        PoseSkip::NoHooks
+                    } else if vehicle_blocked || looks_busy {
+                        PoseSkip::Hidden
+                    } else if remote.pose.track.is_empty() || p.bones.is_empty() {
+                        PoseSkip::NoPose
+                    } else if p.model_hash != copy.model_hash {
+                        PoseSkip::OtherModel
+                    } else if remote.pose.bone_set_id != 0 && p.bone_set_id != remote.pose.bone_set_id {
+                        PoseSkip::OtherRig
+                    } else {
+                        PoseSkip::NoSkeleton
+                    });
+                }
+                let has_valid_pose = frame_pose.is_some();
+                let pose_step = remote.pose.mode.step(PoseModeInput {
+                    pose_sync_enabled: pose_sync_enabled && !looks_busy && !vehicle_blocked,
                     remote_is_dead,
-                    armed: sampled.state.weapon_hash != 0,
                     has_valid_pose,
                     pose_age_ms: remote.pose.track.age_ms(ctx.now),
                     dt_ms: ctx.dt_secs * 1000.0,
                 });
 
-                if pose_step.is_pose_active() {
-                    if self.pose_engine.is_none() && !self.pose_engine_hook_attempted {
-                        self.pose_engine_hook_attempted = true;
-                        self.pose_engine =
-                            crate::pose::ensure_pose_hook_engine("networked pose sync");
+                if pose_step.is_pose_active()
+                    && let Some((skel, rot, pos, bones)) = frame_pose
+                {
+                    // Our own hit shows the game's reaction (SixM): the pose lets go for 160 ms,
+                    // then comes back over 80 ms.
+                    let hit_weight = remote.flinch.map_or(1.0, |f| {
+                        let e = (local_now_ms - f.at_ms) as f32;
+                        ((e - 160.0) / 80.0).clamp(0.0, 1.0)
+                    });
+                    if hit_weight >= 1.0 {
+                        remote.flinch = None;
                     }
-                    if let (Some(eng), Some(cache)) =
-                        (self.pose_engine.as_deref(), remote.pose.cache.as_ref())
+                    remote.smooth.on_pose(self.sampled_pose_scratch.holding, bones.known(), hit_weight < 1.0);
+                    // Gun to the posed hand: near 0 once the game's own skeleton holds the pose.
+                    if sampled.state.weapon_hash != 0
+                        && self.frame % 10 == 0
+                        && let Some(cache) = remote.pose.cache.as_ref()
+                        && let Some(m) = gun_hand_gap(gt, ctx.title_base, ctx.rvas, copy.entity, cache)
                     {
-                        let slot_opt = match remote.pose.slot {
-                            Some(s) => Some(s),
-                            None => {
-                                let allocated = eng.alloc_network_slot();
-                                remote.pose.slot = allocated;
-                                allocated
-                            }
-                        };
-                        if let Some(slot) = slot_opt {
-                            if remote.pose.skel_set.count > 0 {
-                                eng.set_slot_skels(
-                                    slot,
-                                    remote.pose.skel_set.as_slice(),
-                                    cache.header.part0,
-                                );
-                            } else {
-                                eng.set_slot_skels(slot, &[cache.header.skel], cache.header.part0);
-                            }
-                            if decoded_exact {
-                                // Armed: the weapon is attached to the copy's own (animated)
-                                // hand, so let the arms follow that animation; body stays synced.
-                                if ARM_RELEASE_WHEN_ARMED && sampled.state.weapon_hash != 0 {
-                                    release_arm_bones(&mut self.decoded_local_pose_scratch, &cache.bind.parents, &cache.bind.palette_bone_idx);
-                                }
-                                eng.publish_exact_local_pose(
-                                    slot,
-                                    copy.entity,
-                                    cache.header.skel,
-                                    remote.pose.topo_gen,
-                                    &cache.bind,
-                                    &self.decoded_local_pose_scratch,
-                                    pose_step.blend_weight,
-                                );
-                            } else if let Some(recon) = decoded_canon {
-                                eng.publish_copy_pose(
-                                    slot,
-                                    copy.entity,
-                                    cache.header.skel,
-                                    remote.pose.topo_gen,
-                                    &cache.bind,
-                                    recon,
-                                    pose_step.blend_weight,
-                                );
-                            }
-                        } else {
-                            // All 31 network slots occupied: stay safely on TaskOnly.
-                            remote.pose.mode.reset();
-                            pose_step.mode = PoseMode::TaskOnly;
-                            pose_step.blend_weight = 0.0;
-                        }
-                    } else {
-                        // Hook engine unavailable: fall back cleanly to TaskOnly.
-                        remote.pose.release_slot_only(self.pose_engine.as_deref());
-                        remote.pose.mode.reset();
-                        pose_step.mode = PoseMode::TaskOnly;
-                        pose_step.blend_weight = 0.0;
+                        remote.smooth.on_gun_gap(m);
                     }
-                } else if remote.pose.slot.is_some() {
+                    crate::pose::frame::publish(skel, crate::pose::frame::FramePose {
+                        rot,
+                        pos,
+                        weight: pose_step.blend_weight * hit_weight,
+                        bones,
+                        at: Instant::now(),
+                    });
+                } else {
                     remote.pose.release_slot_only(self.pose_engine.as_deref());
                 }
 
@@ -3230,9 +3286,9 @@ impl SyncModule for PlayerSyncModule {
                         pose_sync_us_total.saturating_add(t_pose_rx.elapsed().as_micros() as u64);
                 }
 
-                let use_kinematic_root = pose_step.use_kinematic_root()
-                    && seat_decision.run_on_foot_movement()
-                    && !remote_is_dead;
+                // 0.21.0: never frozen or placed by hand (SixM): the copy walks with its tasks
+                // and the pose sits on top, so jumps, ragdolls and collisions stay the game's.
+                let use_kinematic_root = false;
 
                 // Discrete edges (jump/climb/vault/ragdoll/aim/stance/death); seat handled above.
                 // On first live observation after spawn, baseline takeoff/air flags from `target`
@@ -3307,95 +3363,46 @@ impl SyncModule for PlayerSyncModule {
                 // - `BlendingOut` / `TaskOnly`: unfreeze physics & hand straight back to
                 //   `apply_copy_movement` so the copy walks/runs smoothly as bones blend out.
                 if seat_decision.run_on_foot_movement() && !remote_is_dead && remote.exit_task.is_none() {
-                    if use_kinematic_root {
-                        if !remote.pose.ragdoll_disabled
-                            && set_ped_can_ragdoll(gt, &ped_ctx, copy.entity, false)
-                        {
-                            remote.pose.ragdoll_disabled = true;
-                        }
-                        if !remote.pose.phys_frozen
-                            && phys_freeze_entity(gt, &ped_ctx, copy.entity)
-                        {
-                            remote.pose.phys_frozen = true;
-                        }
-                        // 0.12.0 turned collision off under 1.2 m, so a punch went through the
-                        // body; in a PvP fist/melee fight the copy stays solid to be hit.
-                        let melee_fight = local_melee && !remote_is_dead && crate::sync::combat::pvp_with(player_id);
-                        let want_no_col = (dist_3d(local_pos, target.pos) < 1.2 && !melee_fight)
-                            || target.discrete_flags.contains(DiscreteFlags::CLIMBING)
-                            || target.discrete_flags.contains(DiscreteFlags::VAULTING)
-                            || target.discrete_flags.contains(DiscreteFlags::RAGDOLL)
-                            || sampled_pose_ragdoll;
-                        if want_no_col != remote.pose.collision_disabled
-                            && set_entity_collision(gt, &ped_ctx, copy.entity, !want_no_col)
-                        {
-                            remote.pose.collision_disabled = want_no_col;
-                        }
-                        let here_pose = read_copy_pose(ped_slab, copy.entity, ctx.rvas);
-                        let w = pose_step.blend_weight.clamp(0.0, 1.0);
-                        let (place_pos, place_hdg) = if w < 0.999 {
-                            match here_pose {
-                                Some((hp, hh)) => (
-                                    vec3_lerp(hp, target.pos, w),
-                                    lerp_heading_deg(hh, target.heading_deg, w),
-                                ),
-                                None => (target.pos, target.heading_deg),
-                            }
-                        } else {
-                            (target.pos, target.heading_deg)
-                        };
-                        let handle = copy.ensure_script_handle(gt, &ped_ctx);
-                        let _ = place_ped_kinematic_root(
-                            gt,
-                            &ped_ctx,
+                    let was_pose_phys = remote.pose.phys_frozen
+                        || remote.pose.ragdoll_disabled
+                        || remote.pose.collision_disabled;
+                    if was_pose_phys {
+                        remote.pose.restore_physics(
                             copy.entity,
-                            handle,
-                            here_pose.map(|(p, _)| p),
-                            place_pos,
-                            place_hdg,
-                        );
-                    } else {
-                        let was_pose_phys = remote.pose.phys_frozen
-                            || remote.pose.ragdoll_disabled
-                            || remote.pose.collision_disabled;
-                        if was_pose_phys {
-                            remote.pose.restore_physics(
-                                copy.entity,
-                                remote.hidden_for_vehicle,
-                                gt,
-                                &ped_ctx,
-                            );
-                            copy.walker.reset_handback();
-                        }
-                        let mv = apply_copy_movement(
+                            remote.hidden_for_vehicle,
                             gt,
                             &ped_ctx,
-                            copy,
-                            &target,
-                            &mut self.order_budget,
-                            ctx.dt_secs,
                         );
-                        remote.smooth.on_error(mv.err_m);
-                        if crate::coop::active()
-                            && remote.coop_at.is_none_or(|t| ctx.now.saturating_duration_since(t) >= COOP_SNAPSHOT_EVERY)
-                            && let Some(l) = ctx.logger.or(self.logger.as_ref())
-                        {
-                            remote.coop_at = Some(ctx.now);
-                            let st = &sampled.state;
-                            l.coop(format!(
-                                "[coop] '{}' (#{player_id}): {} at ({:.2}, {:.2}, {:.2}) heading {:.0} speed {:.1} model {:#018x}; copy {:#x} is {:.2} m off",
-                                remote.name, describe_player_state(st), st.pos[0], st.pos[1], st.pos[2], st.heading_deg,
-                                vicelink_mp_proto::vec3_len(st.vel), st.model_hash, copy.entity, mv.err_m
-                            ));
-                        }
-                        if let Some(reason) = mv.snapped {
-                            remote.smooth.on_teleport();
-                            self.diag.teleports = self.diag.teleports.saturating_add(1);
-                            teleport_log = Some(format!(
-                                "[players] teleported copy {:#x} for '{}' (#{player_id}) err={:.2}m thresh={:.2}m ({reason:?})",
-                                copy.entity, remote.name, mv.err_m, mv.snap_threshold_m
-                            ));
-                        }
+                        copy.walker.reset_handback();
+                    }
+                    let mv = apply_copy_movement(
+                        gt,
+                        &ped_ctx,
+                        copy,
+                        &target,
+                        &mut self.order_budget,
+                        ctx.dt_secs,
+                    );
+                    remote.smooth.on_error(mv.err_m);
+                    if crate::coop::active()
+                        && remote.coop_at.is_none_or(|t| ctx.now.saturating_duration_since(t) >= COOP_SNAPSHOT_EVERY)
+                        && let Some(l) = ctx.logger.or(self.logger.as_ref())
+                    {
+                        remote.coop_at = Some(ctx.now);
+                        let st = &sampled.state;
+                        l.coop(format!(
+                            "[coop] '{}' (#{player_id}): {} at ({:.2}, {:.2}, {:.2}) heading {:.0} speed {:.1} model {:#018x}; copy {:#x} is {:.2} m off",
+                            remote.name, describe_player_state(st), st.pos[0], st.pos[1], st.pos[2], st.heading_deg,
+                            vicelink_mp_proto::vec3_len(st.vel), st.model_hash, copy.entity, mv.err_m
+                        ));
+                    }
+                    if let Some(reason) = mv.snapped {
+                        remote.smooth.on_teleport();
+                        self.diag.teleports = self.diag.teleports.saturating_add(1);
+                        teleport_log = Some(format!(
+                            "[players] teleported copy {:#x} for '{}' (#{player_id}) err={:.2}m thresh={:.2}m ({reason:?})",
+                            copy.entity, remote.name, mv.err_m, mv.snap_threshold_m
+                        ));
                     }
                 } else if remote.pose.phys_frozen
                     || remote.pose.ragdoll_disabled
@@ -3641,18 +3648,6 @@ impl SyncModule for PlayerSyncModule {
     }
 }
 
-/// Shortest-arc heading interpolation in degrees (`0..360`).
-#[inline]
-fn lerp_heading_deg(from_deg: f32, to_deg: f32, t: f32) -> f32 {
-    let mut delta = (to_deg - from_deg) % 360.0;
-    if delta > 180.0 {
-        delta -= 360.0;
-    } else if delta < -180.0 {
-        delta += 360.0;
-    }
-    (from_deg + delta * t.clamp(0.0, 1.0)).rem_euclid(360.0)
-}
-
 #[inline]
 fn remote_pos_from_state(state: &PlayerState) -> RemotePlayerPos {
     RemotePlayerPos {
@@ -3759,11 +3754,17 @@ fn tick_local_combat(
         log_line(
             log,
             format!(
-                "[combat] local attack started (weapon={:#x}, shooting={firing}, attack_button={}, aiming={}, pvp={})",
+                "[combat] local attack started (weapon={:#x} {}, shooting={firing}, attack_button={}, aiming={}, pvp={}){}",
                 local.weapon_hash,
+                crate::weapons::class_of(local.weapon_hash).map_or("?", |c| c.label()),
                 combat.local_attack,
                 local.discrete_flags.contains(DiscreteFlags::AIMING),
-                crate::sync::combat::session_pvp()
+                crate::sync::combat::session_pvp(),
+                if matches!(crate::weapons::class_of(local.weapon_hash), Some(crate::weapons::WeaponClass::Launcher | crate::weapons::WeaponClass::Thrown)) {
+                    "; [projectile] rockets and grenades are not shown to others yet"
+                } else {
+                    ""
+                }
             ),
         );
     }
@@ -3987,39 +3988,6 @@ fn describe_player_state(st: &vicelink_mp_proto::PlayerState) -> String {
         s.push_str(&format!(" vehicle {:#x} seat {}", st.vehicle_net_id, st.seat));
     }
     s
-}
-
-/// Palette slots of `SKEL_L_Clavicle` / `SKEL_R_Clavicle` (`POSE_PALETTE_V1`).
-const PALETTE_CLAVICLES: [usize; 2] = [12, 16];
-
-/// Clears the synced rotation/position of both arm chains (clavicle and everything below it),
-/// so the pose hook keeps the copy's own arm animation for them.
-/// 0.3.0 let armed copies' arms follow their own animation so the weapon sat in the hand, but the
-/// sleeves/cloth bones stayed synced and drifted off the arms (test 2). Off until the weapon itself
-/// is moved to the synced hand instead.
-const ARM_RELEASE_WHEN_ARMED: bool = false;
-
-fn release_arm_bones(frame: &mut LocalPoseFrame, parents: &[i16], palette: &[i16]) {
-    let roots: Vec<i16> = PALETTE_CLAVICLES.iter().filter_map(|&k| palette.get(k).copied()).filter(|&b| b >= 0).collect();
-    if roots.is_empty() {
-        return;
-    }
-    let n = frame.total_bones.min(parents.len()).min(vicelink_game::ped::pose::MAX_SKELETON_BONES);
-    for b in 0..n {
-        let mut cur = b as i16;
-        for _ in 0..64 {
-            if cur < 0 {
-                break;
-            }
-            if roots.contains(&cur) {
-                let bit = !(1u64 << (b & 63));
-                frame.valid_bits[b >> 6] &= bit;
-                frame.pos_valid_bits[b >> 6] &= bit;
-                break;
-            }
-            cur = parents.get(cur as usize).copied().unwrap_or(-1);
-        }
-    }
 }
 
 /// A copy that died on our side is respawned at most this often (the 1.0.2 test looped ~10/s).
@@ -6762,7 +6730,7 @@ mod tests {
     }
 
     #[test]
-    fn player_sync_pose_rx_drives_mode_transitions_vehicle_fallback_and_stale_timeout() {
+    fn player_sync_pose_rx_drives_mode_transitions_in_vehicle_and_stale_timeout() {
         use vicelink_mp_proto::{BoneRotation, RootPoseData, pose_flag};
 
         crate::config::set_live_pose_sync(true);
@@ -6797,6 +6765,7 @@ mod tests {
                 BoneRotation::new(0, [0.0, 0.0, 0.0, 1.0]),
                 BoneRotation::new(1, [0.0, 0.0, 0.1, 0.9949874]),
             ],
+            positions: Vec::new(),
             clothing_parts: Vec::new(),
         };
 
@@ -6861,7 +6830,7 @@ mod tests {
         assert_eq!(module.remote_pose_mode(2), Some(PoseMode::PoseDriven));
         assert!((module.remote_pose_blend_weight(2).unwrap() - 1.0).abs() < 1e-4);
 
-        // 2. Entering a vehicle immediately falls back to TaskOnly (Phase 4 out of scope).
+        // 2. Entering a vehicle keeps the pose (0.21.0: written where the skeleton is built).
         let mut entering_veh = on_foot;
         entering_veh.state_id = PlayerDiscreteState::EnteringVehicle;
         module.on_message(&InboundMsg::PlayerState {
@@ -6885,8 +6854,7 @@ mod tests {
             dt_secs: 0.050,
         };
         module.on_tick(&mut ctx);
-        assert_eq!(module.remote_pose_mode(2), Some(PoseMode::TaskOnly));
-        assert_eq!(module.remote_pose_blend_weight(2), Some(0.0));
+        assert_eq!(module.remote_pose_mode(2), Some(PoseMode::PoseDriven));
 
         // 3. Back on foot with fresh poses -> ramps back to PoseDriven, then > 250 ms silence
         //    transitions to BlendingOut and finishes back at TaskOnly.
@@ -6988,6 +6956,7 @@ mod tests {
                 flags: pose_flag::KEYFRAME,
                 root: RootPoseData::default(),
                 bones: vec![BoneRotation::new(0, [0.0, 0.0, 0.0, 1.0])],
+                positions: Vec::new(),
                 clothing_parts: Vec::new(),
             },
         });

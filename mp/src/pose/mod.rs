@@ -6,6 +6,7 @@
 //! overhead.
 
 pub mod dump;
+pub mod frame;
 pub mod hooks;
 pub mod mirror;
 pub mod probe;
@@ -154,6 +155,7 @@ pub fn ensure_pose_hook_engine(reason: &str) -> Option<Arc<PoseHookEngine>> {
 
 /// Tears down all shared `skin_mtx_*` pose hooks and drains in-flight workers cleanly on unload.
 pub fn shutdown_shared_pose_hooks() {
+    frame::uninstall();
     POSE_HOOKS_INSTALLED.store(false, Ordering::Release);
     POSE_HOOKS_INSTALL_FAILED.store(false, Ordering::Release);
     if let Ok(mut g) = shared_pose_hooks().lock() {

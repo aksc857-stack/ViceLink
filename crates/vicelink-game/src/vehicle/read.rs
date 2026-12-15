@@ -1499,6 +1499,7 @@ pub fn read_vehicle(
         parked,
         health,
         damage_parts,
+        broken: if opts.read_damage { handle.map_or(0, |h| read_car_broken_cached(gt, base, rvas, h)) } else { 0 },
         controls,
         looks,
         seats,
@@ -1563,8 +1564,45 @@ impl VehicleSnapshot {
             controls,
             radio: None,
             doors_open: self.doors_open,
+            body_health: self.damage_parts.map_or(1000, |[_, body, _]| (body.clamp(0.0, 1.0) * 1000.0).round() as u16),
+            broken: self.broken,
         }
     }
+}
+
+/// Broken windows and doors torn off (`vicelink_mp_proto::vbroken` bits), read at most every
+/// 500 ms per car: 14 native calls a read (SixM's damage.rs, GPL-3.0-or-later).
+fn read_car_broken_cached(gt: &GameThread, base: u64, rvas: &RvaTable, h: ScriptHandle) -> u16 {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+    thread_local! {
+        static SEEN: RefCell<HashMap<[u64; 2], (Instant, u16)>> = RefCell::new(HashMap::new());
+    }
+    let now = Instant::now();
+    if let Some(p) = SEEN.with_borrow(|m| m.get(&h.0).filter(|(at, _)| now - *at < Duration::from_millis(500)).map(|(_, p)| *p)) {
+        return p;
+    }
+    let ask = |name: &str, rva: u64, i: u8| {
+        crate::natives::call(gt, base, rvas.get(name).unwrap_or(rva), &[crate::natives::Arg::Handle(h), crate::natives::Arg::I32(i32::from(i))])
+            .map(crate::natives::ret_bool)
+    };
+    let mut p = 0u16;
+    for w in 0..8u8 {
+        if ask("native.is_vehicle_window_intact", crate::natives::rva::IS_VEHICLE_WINDOW_INTACT, w) == Some(false) {
+            p |= 1 << w;
+        }
+    }
+    for d in 0..6u8 {
+        if ask("native.is_vehicle_door_broken", crate::natives::rva::IS_VEHICLE_DOOR_BROKEN, d) == Some(true) {
+            p |= 1 << (8 + d);
+        }
+    }
+    SEEN.with_borrow_mut(|m| {
+        m.retain(|_, (at, _)| now - *at < Duration::from_secs(5));
+        m.insert(h.0, (now, p));
+    });
+    p
 }
 
 impl RemoteVehicleTarget {
@@ -1584,6 +1622,10 @@ impl RemoteVehicleTarget {
             _ => VehicleControls::None,
         };
         let eng_health_norm = (f32::from(wire.health) / 1000.0).clamp(0.0, 1.0);
+        // The copy's body is set so its game reads back the owner's value: a set `v` reads back
+        // `0.2 + 0.8 v` (SixM, checked live), and a wreck's lethal value is kept off the copy.
+        let body = (f32::from(wire.body_health.min(1000)) / 1000.0).max(0.35);
+        let body_set = ((body - 0.2) / 0.8).clamp(0.0, 1.0);
         Self {
             pos: wire.pos,
             rot: normalize_quat(wire.rot),
@@ -1593,7 +1635,9 @@ impl RemoteVehicleTarget {
             flags: wire.flags & !vflag::WIRE_MASK,
             siren_state: wire.siren_state.min(MAX_SIREN_STATE),
             health: wire.health,
-            damage_parts: Some([eng_health_norm, eng_health_norm, eng_health_norm]),
+            damage_parts: Some([eng_health_norm, body_set, eng_health_norm]),
+            body_health: wire.body_health,
+            broken: wire.broken,
             controls,
             doors_open: wire.doors_open,
             send_timestamp_ms,

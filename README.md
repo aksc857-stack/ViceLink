@@ -3,7 +3,7 @@
 <h1 align="center">Vice Link</h1>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.20.0-ff78aa">
+  <img alt="version" src="https://img.shields.io/badge/version-0.21.0-ff78aa">
   <img alt="loaders" src="https://img.shields.io/badge/runs%20on-LarpCity%20%7C%20VODKA-8a5cff">
   <img alt="status" src="https://img.shields.io/badge/status-beta-ffd26e">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0--or--later-lightgrey">
@@ -13,7 +13,7 @@
 Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, and now the story in **Co-op** (experimental), on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** beta. **0.20.0** is the current release, and **0.20.3 (Experimental)** is out to test a crash fix, lighter crowds and better logs, after the smoother play, sync and Tools fixes of 0.20.1 and 0.20.2 ([what changed](CHANGELOG.md)); some features are still being tested and **Co-op is experimental** (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
+> **Status:** beta. **0.21.0 (Experimental)** is the current release: other players now move like in the real game, and car damage is shared ([what changed](CHANGELOG.md)); some features are still being tested and **Co-op is experimental** (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -26,7 +26,7 @@ Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, 
 
 | | |
 |---|---|
-| [New in 0.20.0](#new-in-0200) | The highlights of this release |
+| [New in 0.21.0](#new-in-0210) | The highlights of this release |
 | [Install](#install) | First install and updates |
 | [Controls](#controls) | Keys and controller |
 | [Features](#features) | What the mod does |
@@ -41,16 +41,15 @@ Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, 
 
 ---
 
-## New in 0.20.0
+## New in 0.21.0
 
-- **A new Server Browser:** live ping (older servers too), quick filters, search, Favourites, Quick Join, servers on your own network, and you can use it while you play.
-- **Encrypted connection and server keys:** nobody on the way can read or change passwords, chat or game traffic, and a fake server is refused, even on your first visit.
-- **Crash fixes** from testers' logs, and every wait or retry now has a limit instead of freezing the game.
-- **For server owners:** server rules, Scripting API 1, staff roles and console tabs, bans and reports, up to 200 players, easy setup on Linux and Windows, and a signed `update`.
-- **Co-op (Experimental):** pick Jason, Lucia or your own character from the menu; Story Saves and Sessions.
-- **New menus and console:** Online, Co-op Story and Me; every console tab drawn as one terminal; a smooth mouse; a new money display.
+- **Other players move like in the real game:** their pose now goes into the game before it builds their skeleton, so arms, legs, head, aim and punches look like single player, and the weapon stays in the hand.
+- **In cars too:** drivers and passengers turn, aim and lean like the real player.
+- **Shared car damage:** dents, broken windows and lost doors show for everyone, and a repair fixes the car for everyone.
+- **Better logs** to find what is still not smooth: pose, gun in hand, seats, car drift and car damage, every 30 seconds.
+- Built on SixM's open-source way of posing other players (GPL-3.0), credited in [NOTICE.md](NOTICE.md).
 
-> **Everyone on a server needs 0.20.0** (the connection is now encrypted; older versions are told to update). Coming from 0.17.1? 0.20.0 also has everything from 0.19.0 and 0.19.1. All changes: [CHANGELOG.md](CHANGELOG.md).
+> **Everyone on a server needs 0.21.0** (pose and car data changed; 0.20.x is told to update). Nothing in 0.21.0 has been played with two players yet: please test and send your logs with `/sendlogs`. Earlier highlights (0.20.x: Server Browser, encrypted connection, server tools): [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -60,10 +59,10 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 
 | File | For |
 |---|---|
-| `ViceLink-v0.20.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
-| `ViceLink-v0.20.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
+| `ViceLink-v0.21.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
+| `ViceLink-v0.21.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
 | `SHA256SUMS.txt` | Checksums to confirm your download is the original, unmodified file. |
-| `ViceLink-v0.20.0-source.zip` | The source code of this release. |
+| `ViceLink-v0.21.0-source.zip` | The source code of this release. |
 
 ### First install (game closed)
 
@@ -85,7 +84,7 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 ### Check your download
 
 ```powershell
-Get-FileHash .\ViceLink-v0.20.0-FULL.zip   # compare with SHA256SUMS.txt
+Get-FileHash .\ViceLink-v0.21.0-FULL.zip   # compare with SHA256SUMS.txt
 ```
 
 ---
@@ -223,6 +222,8 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | 0.20.1 smoother play and sync: hit body parts and instant flinch, no snapping after lag, seats and doors when getting in together, parked cars, pause in cars, no false weapon drops | ⚗️ **Experimental**, new in 0.20.1 and 0.20.2, covered by automated tests, not yet played with two players |
 | 0.20.3: copies wait while the game's Pool memory is nearly full (crash fix), crowd limit for body updates, new log lines | ⚗️ **Experimental**, new in 0.20.3, covered by automated tests, not yet played |
 | Races (server side only: `/race`, invitations, public races, checkpoints, tracks), zones, scripting API 2 | 🚧 Groundwork in 0.20.3, not playable yet: the mod side comes later |
+| 0.21.0: other players posed by the game itself (also in cars), weapon kept in the hand, shared car damage (body, windows, doors, repair), new log lines | ⚗️ **Experimental**, new in 0.21.0, covered by automated tests, not yet played with two players |
+| Rockets, grenades and explosions | 🚧 Not shared with other players yet |
 | Staff tools, private log reports, cutscene study | 🧪 New in 0.20.0, in testing |
 
 **Known limits**
@@ -235,7 +236,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 - A dropped weapon is a real object only for the one who dropped it; the others see its name on the ground. The weapon's own ammo is not carried over (the game keeps ammo per type, not per weapon).
 - Weapon attachments are not shared with other players and not put back on returned weapons: the only call that reads them makes the game drop the weapon.
 - After a server update that changes the Vice Link version, players must update the mod before they can rejoin.
-- 0.20.0 does not play with older versions (the connection is now encrypted): everyone on a server needs 0.20.0.
+- 0.21.0 does not play with older versions (pose and car data changed): everyone on a server needs 0.21.0.
 - Server icons are not drawn yet (each card shows the server's first letter); the spectate tool puts you next to the player, hidden, but the camera stays on you.
 - Shared people and cars: damage to a shared car is not sent back to the area owner, and objects and pickups are not shared. Each area shares up to 24 people and 16 cars.
 - **Co-op is experimental.** Each player's game runs its own copy of the story; Vice Link keeps them in step but can't share everything yet (phone calls, objects, every mission). Full list: [docs/COOP.md](docs/COOP.md).

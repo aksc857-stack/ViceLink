@@ -740,6 +740,9 @@ pub struct WireVehicleState {
     pub controls: VehicleControls,
     pub radio: Option<VehicleRadio>,
     pub doors_open: u8,
+    /// Body health `0..=1000` as the game reads it, and broken parts (`vicelink_mp_proto::vbroken`).
+    pub body_health: u16,
+    pub broken: u16,
 }
 
 impl Default for WireVehicleState {
@@ -759,6 +762,8 @@ impl Default for WireVehicleState {
             controls: VehicleControls::None,
             radio: None,
             doors_open: 0,
+            body_health: 1000,
+            broken: 0,
         }
     }
 }
@@ -1259,6 +1264,8 @@ pub struct VehicleSnapshot {
     pub parked: bool,
     pub health: i16,
     pub damage_parts: Option<[f32; 3]>,
+    /// Broken windows and doors torn off (`vicelink_mp_proto::vbroken` bits; 0.21.0).
+    pub broken: u16,
     pub controls: VehicleControls,
     pub looks: Option<VehicleLooks>,
     pub seats: SeatOccupancy,
@@ -1291,6 +1298,7 @@ impl Default for VehicleSnapshot {
             parked: false,
             health: 1000,
             damage_parts: None,
+            broken: 0,
             controls: VehicleControls::None,
             looks: None,
             seats: SeatOccupancy::default(),
@@ -1310,6 +1318,10 @@ pub struct RemoteVehicleTarget {
     pub siren_state: u8,
     pub health: i16,
     pub damage_parts: Option<[f32; 3]>,
+    /// The owner's body health `0..=1000` as their game reads it (0.21.0).
+    pub body_health: u16,
+    /// Broken windows and doors torn off (`vicelink_mp_proto::vbroken` bits; 0.21.0).
+    pub broken: u16,
     pub controls: VehicleControls,
     /// Bitmask of open doors (`vdoor`: bits `0..=5` = FL, FR, RL, RR, Hood, Trunk).
     pub doors_open: u8,
@@ -1333,6 +1345,8 @@ impl Default for RemoteVehicleTarget {
             siren_state: 0,
             health: 1000,
             damage_parts: None,
+            body_health: 1000,
+            broken: 0,
             controls: VehicleControls::None,
             doors_open: 0,
             send_timestamp_ms: 0.0,

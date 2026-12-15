@@ -491,6 +491,8 @@ pub fn snapshot_to_proto_state(
         controls,
         radio,
         doors_open: wire.doors_open,
+        body_health: wire.body_health,
+        broken: wire.broken,
     }
 }
 
@@ -525,6 +527,8 @@ pub fn proto_state_to_remote_target(
             sent_server_ms: r.sent_server_ms,
         }),
         doors_open: state.doors_open,
+        body_health: state.body_health,
+        broken: state.broken,
     };
     RemoteVehicleTarget::from_wire_state(&wire, send_timestamp_ms, now_ms, snapped)
 }
@@ -1718,6 +1722,9 @@ fn local_getting_in(gt: &GameThread, base: u64, rvas: &RvaTable, local_ped: u64)
     natives::call(gt, base, f, &[Arg::Handle(h)]).is_some_and(ret_bool)
 }
 
+/// A car copy this far off its owner's standing car is logged as drifting (0.21.0).
+const DRIFT_LOG_M: f32 = 0.5;
+
 struct RemoteVehicle {
     net_id: u32,
     owner_id: u16,
@@ -1743,6 +1750,10 @@ struct RemoteVehicle {
     wrecked_entity: u64,
     /// 0.21.0: when its owner's `VehicleParked` came; a parked copy never times out from silence.
     parked_at: Option<Instant>,
+    /// The copy drifted off its owner's standing car (logged once until it is back; 0.21.0).
+    drift_since: Option<Instant>,
+    /// The owner's damage last logged: body health and broken parts (0.21.0).
+    damage_logged: (u16, u16),
 }
 
 /// `ENTITY::SET_ENTITY_PROOFS(entity, mask, bool)` handler (`0x9076F4470511F663`): handle -> entity
@@ -1782,6 +1793,8 @@ impl RemoteVehicle {
             proofed_entity: 0,
             wrecked_entity: 0,
             parked_at: None,
+            drift_since: None,
+            damage_logged: (1000, 0),
         }
     }
 }
@@ -4089,6 +4102,7 @@ impl VehiclesModule {
         let veh_slab = self.pools.vehicles.as_ref().map(|p| &p.slab);
         // 0.21.0: parked copies pushed away on our screen while we are near (we pushed them).
         let mut disturbed: Vec<(u32, f32)> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
         for (net_id, _, _) in live_ids {
             if ctx.budget.overrun() {
                 ctx.budget.record_deferred();
@@ -4125,6 +4139,37 @@ impl VehiclesModule {
                 if matches!(report.motion, MotionCommand::Snap { .. }) {
                     self.counters.snaps += 1;
                 }
+                // 0.21.0 logs: a copy moving while its owner's car stands ("moves by itself"),
+                // and the owner's damage as it arrives (what the copy was brought to).
+                let err_m = match report.motion {
+                    MotionCommand::Hold { err_m } | MotionCommand::Blend { err_m, .. } | MotionCommand::Snap { err_m, .. } => err_m,
+                };
+                let v = latest.state.lin_vel;
+                let owner_still = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() < 0.2;
+                if owner_still && err_m > DRIFT_LOG_M && local_veh != ent {
+                    if rv.drift_since.is_none() {
+                        rv.drift_since = Some(now);
+                        notes.push(format!(
+                            "[veh_drift] copy net_id={net_id:#x} is {err_m:.2} m off its owner's standing car ({}, driver controls {}, we are {} it)",
+                            match report.motion { MotionCommand::Hold { .. } => "hold", MotionCommand::Blend { .. } => "blend", MotionCommand::Snap { .. } => "snap" },
+                            if matches!(target.controls, vicelink_game::vehicle::VehicleControls::None) { "none" } else { "present" },
+                            if local_veh == ent { "in" } else { "not in" },
+                        ));
+                    }
+                } else if let Some(since) = rv.drift_since.filter(|_| err_m < DRIFT_LOG_M / 2.0) {
+                    rv.drift_since = None;
+                    notes.push(format!("[veh_drift] copy net_id={net_id:#x} back on its owner's car after {:.1} s", now.saturating_duration_since(since).as_secs_f32()));
+                }
+                let damage = (latest.state.body_health, latest.state.broken);
+                if damage != rv.damage_logged {
+                    rv.damage_logged = damage;
+                    let (windows, doors) = ((damage.1 & 0xFF).count_ones(), (damage.1 >> 8).count_ones());
+                    notes.push(format!(
+                        "[veh_damage] copy net_id={net_id:#x}: owner's body health {} / 1000, windows broken {windows}, doors off {doors}{}",
+                        damage.0,
+                        if damage == (1000, 0) { " (repaired)" } else { "" }
+                    ));
+                }
                 if let Some(parked_at) = rv.parked_at
                     && local_veh != ent
                     && let CopyLifecycle::Live { spawned_at, .. } = rv.lifecycle
@@ -4157,6 +4202,9 @@ impl VehiclesModule {
             }
         }
 
+        for line in notes {
+            self.log_info(ctx.logger, line);
+        }
         if !disturbed.is_empty() {
             let slab = self.pools.vehicles.as_ref().map(|p| p.slab);
             for (net_id, err_m) in disturbed {
@@ -5526,6 +5574,8 @@ mod tests {
             }),
             radio: None,
             doors_open: 0,
+            body_health: 1000,
+            broken: 0,
         }
     }
 
