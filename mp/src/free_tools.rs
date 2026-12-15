@@ -17,7 +17,8 @@ pub const FILE_NAME: &str = "free_tools.ini";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WeaponReq {
-    Give(u32),
+    /// One weapon, and the menu action that asked for it (named in the log line).
+    Give(u32, &'static str),
     /// Every weapon of this class (index into `crate::weapons::MENU_CLASSES`).
     Class(usize),
     All,
@@ -153,25 +154,50 @@ pub fn request_waypoint() -> bool {
     }
 }
 
-/// Splits a group request into single weapons, given one per frame.
-pub fn queue_weapons_first(weapons: Vec<u32>) {
+/// Splits a group request into single weapons, given one per frame; `from` names the action.
+pub fn queue_weapons_first(weapons: Vec<u32>, from: &'static str) {
     let mut s = state();
     for w in weapons.into_iter().rev() {
-        s.weapons.push_front(WeaponReq::Give(w));
+        s.weapons.push_front(WeaponReq::Give(w, from));
     }
 }
 
-/// The weapons a group request gives (`None`: Give Every Weapon). The game carries one melee
-/// weapon: each extra one is put in the hand and dropped, one a second (0.20.0 log: 33 melee
-/// given, hammers, wrenches and spades changed in the hand by themselves for 70 s and fell to
-/// the ground). So a group never gives melee, and "every weapon" has no sports items or tools.
-pub fn group_weapons(class: Option<crate::weapons::WeaponClass>) -> Vec<u32> {
-    use crate::weapons::{MENU_CLASSES, WeaponClass as C, of_class};
+/// The Weapon Set button (0.21.0): one well-known gun of each kind and the four throwables, in
+/// this order. It replaced "Give Every Weapon" (61 weapons): the game keeps only a few guns, and
+/// each later one took the place of an earlier one (0.20.1 log: 61 given, 9 carried).
+/// Pistol, SMG, rifle and shotgun are the server's duel weapons.
+pub const WEAPON_SET: [u32; 11] = [
+    0x362c_337e, // Girardi ES9 (pistol)
+    0x241c_85a2, // Wortham W-10 (SMG)
+    0x298d_4e30, // Duke 556 (rifle)
+    0x2e40_179c, // Girardi AZ1200 (shotgun)
+    0xf6f0_83a9, // Fairview FF-50 (sniper)
+    0xf2fb_85f4, // Goodwin LMG 6 (machine gun)
+    0x1fef_3cbd, // Hauners H-AT (launcher)
+    0xc24e_18bf, // Frag Grenade
+    0x517a_b3f0, // Molotov
+    0x25ea_e03c, // Sticky Bomb
+    0x82ac_e2d4, // Flash Grenade
+];
+
+/// The weapons a "Give All <class>" request gives. The game carries one melee weapon: each
+/// extra one is put in the hand and dropped, one a second (0.20.0 log: 33 melee given, hammers,
+/// wrenches and spades changed in the hand by themselves for 70 s and fell to the ground). So a
+/// group never gives melee.
+pub fn group_weapons(class: crate::weapons::WeaponClass) -> Vec<u32> {
     match class {
-        Some(C::Melee) => Vec::new(),
-        Some(c) => of_class(c),
-        None => MENU_CLASSES.iter().filter(|(c, _)| !matches!(c, C::Melee | C::Sports | C::Tool)).flat_map(|&(c, _)| of_class(c)).collect(),
+        crate::weapons::WeaponClass::Melee => Vec::new(),
+        c => crate::weapons::of_class(c),
     }
+}
+
+/// What Load Saved Loadout gives: the saved list without tools and sports items, and with only
+/// its first melee weapon. A loadout saved before 0.20.0 held the story's binoculars, camera,
+/// fishing rod, metal detector and flashlight (0.20.1 log 02:47:02); saving has left them out
+/// since 0.20.0, loading now does too.
+pub fn loadout_to_give(list: Vec<u32>) -> Vec<u32> {
+    use crate::weapons::{WeaponClass as C, class_of};
+    one_melee(list).into_iter().filter(|&w| !matches!(class_of(w), Some(C::Tool | C::Sports))).collect()
 }
 
 /// `list` with only its first melee weapon (a saved loadout from before 0.21.0 may hold many).
@@ -544,14 +570,21 @@ mod tests {
 
     #[test]
     fn groups_never_give_melee_tools_or_sports() {
-        use crate::weapons::{WeaponClass as C, class_of};
-        let all = group_weapons(None);
-        assert!(all.len() > 40, "{}", all.len());
-        assert!(all.iter().all(|&w| !matches!(class_of(w), Some(C::Melee | C::Sports | C::Tool))));
-        assert!(all.contains(&0x362c_337e), "Girardi ES9");
-        assert!(!all.contains(&0x573f_e73a) && !all.contains(&0x5357_41a4), "no Claw Hammer, no Wrench");
-        assert!(group_weapons(Some(C::Melee)).is_empty());
-        assert_eq!(group_weapons(Some(C::Pistol)), crate::weapons::of_class(C::Pistol));
+        use crate::weapons::{WeaponClass as C, class_of, display_name};
+        // The Weapon Set: one named gun of each kind, then the four throwables, 12 at most.
+        let kinds: Vec<_> = WEAPON_SET.iter().map(|&w| class_of(w)).collect();
+        let guns = [C::Pistol, C::Smg, C::Rifle, C::Shotgun, C::Sniper, C::Heavy, C::Launcher].map(Some);
+        assert_eq!(kinds[..7], guns);
+        assert!(kinds[7..].iter().all(|&k| k == Some(C::Thrown)) && WEAPON_SET.len() <= 12);
+        let names: Vec<_> = WEAPON_SET.iter().map(|&w| display_name(w)).collect();
+        assert_eq!(&names[7..], ["Frag Grenade", "Molotov", "Sticky Bomb", "Flash Grenade"]);
+        assert!(WEAPON_SET.iter().all(|&w| crate::weapons::carriable_hashes().any(|h| h == w)), "{names:?}");
+        assert!(group_weapons(C::Melee).is_empty());
+        assert_eq!(group_weapons(C::Pistol), crate::weapons::of_class(C::Pistol));
+        // The 0.20.1 log's saved loadout: Sticky Bomb, Baton, DSG, Binoculars, Camera, Fishing Rod,
+        // Metal Detector, Flashlight, Claw Hammer -> no tools, no sports items, one melee.
+        let saved = vec![0x25ea_e03c, 0x3043_58ed, 0x3b20_9582, 0x9b1c_613c, 0xa602_3444, 0xccca_787d, 0xd17e_2826, 0xeba4_bbde, 0x573f_e73a];
+        assert_eq!(loadout_to_give(saved), vec![0x25ea_e03c, 0x3043_58ed, 0x3b20_9582]);
         // Baton, Girardi ES9, Claw Hammer, Wrench: the first melee stays.
         assert_eq!(one_melee(vec![0x3043_58ed, 0x362c_337e, 0x573f_e73a, 0x5357_41a4]), vec![0x3043_58ed, 0x362c_337e]);
     }

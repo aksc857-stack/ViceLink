@@ -13,7 +13,7 @@ pub(super) fn tools_pages() -> Vec<MenuPage> {
             vec![
                 MenuItem::action("tools_waypoint", "Teleport to Waypoint").with_detail("Through the sky, lands on the ground"),
                 MenuItem::submenu("weapons", "Weapon List", "weapons").with_detail("Pick any weapon"),
-                MenuItem::action("tools_weap_all", "Give Every Weapon").with_detail("Guns and throwables: no melee, sports items or tools"),
+                MenuItem::action("tools_weap_all", "Give Weapon Set").with_detail("One gun of each kind and four throwables"),
                 MenuItem::action("tools_loadout_save", "Save My Loadout").with_detail("The weapons you carry now, kept with your account"),
                 MenuItem::action("tools_loadout_load", "Load Saved Loadout"),
                 MenuItem::action("tools_weap_remove", "Remove All Weapons"),
@@ -167,7 +167,7 @@ impl MpMenuController {
                 let id = id.as_str();
                 let num = |p: &str| id.strip_prefix(p).and_then(|n| n.parse::<usize>().ok());
                 if let Some(h) = id.strip_prefix("weap_").and_then(|h| u32::from_str_radix(h, 16).ok()) {
-                    refused(ft::push_weapon(WeaponReq::Give(h)));
+                    refused(ft::push_weapon(WeaponReq::Give(h, "Weapon List")));
                 } else if let Some(i) = num("car_") {
                     if let Some(c) = crate::cars_table::CARS.get(i) {
                         refused(ft::push_car(CarReq::Spawn(c.0)));

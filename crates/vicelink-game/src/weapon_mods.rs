@@ -13,6 +13,9 @@
 //! - A weapon goes with `_REMOVE_WEAPON_FROM_PED_BY_GUID(ped, &guid, joaat("default"))`, the
 //!   guid from `_INVENTORY_FIND_GUID_FROM_ITEMID(inventory of the ped, weapon hash)`: the ped
 //!   handle in slots 0-1, a pointer to the GUID in slot 2 (see [`remove_weapon`]).
+//! - A ped's inventory id has the top bit set (0xC0xxxxxx or 0xD0xxxxxx: `0x2EC0BE0` gives
+//!   0xC0000001 by default and keeps only ids `0x4FD5F10` calls character inventories), so as an
+//!   i32 it is negative; only -1 (0xFFFFFFFF) means "no inventory" (handler `0x3EA8150`).
 
 use crate::entity::{GameThread, ScriptHandle};
 use crate::natives::{self, Arg};
@@ -22,6 +25,13 @@ pub const ADD_WEAPON_OBJECT_COMPONENTS: u64 = 0x04A7_E7C0;
 pub const REMOVE_WEAPON_FROM_PED_BY_GUID: u64 = 0x04A8_D3D0;
 pub const INVENTORY_GET_INVENTORY_ID_FROM_PED: u64 = 0x03E8_A2D0;
 pub const INVENTORY_FIND_GUID_FROM_ITEMID: u64 = 0x03E8_9E90;
+/// Handler `(ped)` -> `0x4AA54E0`: the ped's inventory (`[ped+0x9C]` -> `0x4DD470`), checked with
+/// `0x2EC9A60(inv, joaat("default"))`, then `0x2ED7180(inv, &tx, 0x26A8A803, joaat("default"))`:
+/// every item of the weapon category (rvas `weapon_category_hash`) goes. Writes no result.
+pub const REMOVE_ALL_WEAPONS_OF_PED: u64 = 0x04A8_CD80;
+/// The inventory's "no transaction" id (`.bss`, set at start): what the remove native returns
+/// when it made no transaction (`0x114A4C0`: no item with that GUID; `0x4AA4F90`: no ped).
+pub const INV_INVALID_TX_ID: u64 = 0x0AB3_CD80;
 /// `joaat("default")`, the reason scripts pass when they take a weapon.
 pub const REASON_DEFAULT: u32 = 0xE4DF_46D5;
 pub const GET_DEFAULT_AMMO_TYPE_FOR_WEAPON: u64 = 0x04A8_2C20;
@@ -71,18 +81,23 @@ pub fn add_mods(gt: &GameThread, base: u64, obj: ScriptHandle, keys: &[u32]) -> 
     natives::call(gt, base, ADD_WEAPON_OBJECT_COMPONENTS, &[Arg::Handle(obj), Arg::U64(&*arr as *const KeyArray as u64)]).is_some_and(natives::ret_bool)
 }
 
-/// Takes `weapon` from `ped`. `false` when the game had no such weapon item for it.
+/// Takes `weapon` from `ped`. `false` when the game had no such weapon item for it, or made no
+/// removal for it. `true` once the game took the removal (it may finish a frame later).
 pub fn remove_weapon(gt: &GameThread, base: u64, ped: ScriptHandle, weapon: u32) -> bool {
     let Some(inv) = natives::call(gt, base, INVENTORY_GET_INVENTORY_ID_FROM_PED, &[Arg::Handle(ped)]).map(natives::ret_i32) else {
         return false;
     };
-    if inv < 0 {
+    // Until 0.21.0 every negative id stopped here, and a ped's id is always negative (module
+    // doc), so no remove native was ever called (0.20.1 log: "remove all: 0 of 9 gone", twice).
+    if inv == -1 {
         return false;
     }
-    let find = || natives::call(gt, base, INVENTORY_FIND_GUID_FROM_ITEMID, &[Arg::I32(inv), Arg::U32(weapon)]).filter(|g| *g != [0, 0]);
+    let find = || natives::call(gt, base, INVENTORY_FIND_GUID_FROM_ITEMID, &[Arg::U32(inv as u32), Arg::U32(weapon)]).filter(|g| *g != [0, 0]);
     let Some(guid) = find() else {
         return false;
     };
+    // SAFETY: a u32 in the exe's own `.data`, mapped while the game runs.
+    let no_tx = unsafe { core::ptr::read_volatile((base + INV_INVALID_TX_ID) as *const u32) };
     // 1.0.2.1 handler (0x04A8D3D0 -> 0x04AA4F90): slots 0-1 go to 0x526E340 like the ped handle
     // of INVENTORY_GET_INVENTORY_ID_FROM_PED (the item's owner), slot 2 is a pointer to the GUID,
     // slot 3 the reason; the scripts call it `(ped, &guid, joaat("default"))`. Until 0.21.0 the
@@ -92,13 +107,20 @@ pub fn remove_weapon(gt: &GameThread, base: u64, ped: ScriptHandle, weapon: u32)
     // then the bytes as FIND gave them. A GUID that matches no item removes nothing.
     for keep in [true, false] {
         let words = guid_words(guid, keep);
-        natives::call(gt, base, REMOVE_WEAPON_FROM_PED_BY_GUID, &[Arg::Handle(ped), Arg::U64(words.as_ptr() as u64), Arg::U32(REASON_DEFAULT)]);
-        // Its status code is not proven, so the inventory is asked again.
-        if find().is_none() {
+        let tx = natives::call(gt, base, REMOVE_WEAPON_FROM_PED_BY_GUID, &[Arg::Handle(ped), Arg::U64(words.as_ptr() as u64), Arg::U32(REASON_DEFAULT)]).map(natives::ret_u32);
+        // The result is the removal's transaction id, or `no_tx` when the GUID matched no item.
+        // The transaction is queued (`0xDAAC10`), so the item may still be listed this frame.
+        if tx.is_some_and(|t| t != no_tx) || find().is_none() {
             return true;
         }
     }
     false
+}
+
+/// Takes every weapon-category item from `ped` in one call (see [`REMOVE_ALL_WEAPONS_OF_PED`]).
+/// The game may finish it a frame later: read the carried list again after.
+pub fn remove_all_weapons(gt: &GameThread, base: u64, ped: ScriptHandle) -> bool {
+    natives::call(gt, base, REMOVE_ALL_WEAPONS_OF_PED, &[Arg::Handle(ped)]).is_some()
 }
 
 /// The four u32 the remove handler reads at the GUID pointer. It rebuilds the GUID as

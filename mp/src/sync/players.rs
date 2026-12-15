@@ -4338,21 +4338,40 @@ fn tick_free_weapons(
 ) -> bool {
     use crate::free_tools::{self as ft, WeaponReq as R};
     use crate::toasts::{ToastKind, push};
+    let names = |l: &[u32]| l.iter().map(|&w| crate::weapons::display_name(w)).collect::<Vec<_>>().join(", ");
+    let check = REMOVE_CHECK.lock().ok().and_then(|mut c| c.take_if(|c| ctx.now >= c.at));
+    if let Some(c) = check {
+        let Some(h) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, local.entity) else { return false };
+        let kept = carried_weapons(gt, ped_ctx, h);
+        if kept.is_empty() || c.fallback_used {
+            let gone = c.total.saturating_sub(kept.len());
+            log_line(log, format!("[free_tools] remove all: {gone} of {} gone; still carried: [{}]", c.total, names(&kept)));
+            push(if kept.is_empty() { ToastKind::Info } else { ToastKind::Warn }, format!("Removed {gone} of {} weapons", c.total), ctx.now);
+        } else {
+            // One try of the game's own remove-all, then one last read: never more.
+            let called = vicelink_game::weapon_mods::remove_all_weapons(gt, ped_ctx.base, h);
+            log_line(log, format!("[free_tools] remove all: still carried after {REMOVE_CHECK_AFTER:?}: [{}]; the game's remove-all-weapons native, once: called={called}", names(&kept)));
+            if let Ok(mut slot) = REMOVE_CHECK.lock() {
+                *slot = Some(RemoveCheck { at: ctx.now + REMOVE_CHECK_AFTER, fallback_used: true, ..c });
+            }
+        }
+        return true;
+    }
     let Some(req) = ft::take_weapon() else { return false };
     if (local.flags & ped_flag::DEAD) != 0 || crate::sync::character::between_bodies(ctx.now) {
         return false;
     }
     match req {
-        R::Give(w) => {
+        R::Give(w, from) => {
             use std::sync::atomic::{AtomicU32, Ordering};
             static NO_ROOM: AtomicU32 = AtomicU32::new(0);
             let r = vicelink_game::ped::give_ped_weapon(gt, ped_ctx, local.entity, local.entity_id, w, false);
             if matches!(r, vicelink_game::ped::ArmResult::Failed) {
                 NO_ROOM.fetch_add(1, Ordering::Relaxed);
-                log_line(log, format!("[free_tools] no room for {}: the game's carry limit", crate::weapons::display_name(w)));
+                log_line(log, format!("[free_tools] no room for {} ({from}): the game's carry limit", crate::weapons::display_name(w)));
             } else {
                 let ammo = give_ammo(gt, ped_ctx, local.entity, w);
-                log_line(log, format!("[free_tools] gave {}: {r:?}, ammo {ammo}", crate::weapons::display_name(w)));
+                log_line(log, format!("[free_tools] gave {} ({from}): {r:?}, ammo {ammo}", crate::weapons::display_name(w)));
             }
             if ft::weapons_idle() {
                 let n = NO_ROOM.swap(0, Ordering::Relaxed);
@@ -4364,24 +4383,27 @@ fn tick_free_weapons(
         }
         R::Class(i) => {
             let Some(&(class, name)) = crate::weapons::MENU_CLASSES.get(i) else { return false };
-            let list = ft::group_weapons(Some(class));
+            let list = ft::group_weapons(class);
             let line = if list.is_empty() { "You carry one melee weapon: pick it from the list".to_owned() } else { format!("{name}: {} weapons", list.len()) };
             push(ToastKind::Info, line, ctx.now);
-            ft::queue_weapons_first(list);
+            log_line(log, format!("[free_tools] Give All {name} (menu): {} weapons", list.len()));
+            ft::queue_weapons_first(list, "Give All <class>");
             false
         }
         R::All => {
-            let list = ft::group_weapons(None);
-            push(ToastKind::Info, format!("Every weapon (no melee or tools): {}", list.len()), ctx.now);
-            log_line(log, format!("[free_tools] every weapon: {} (no melee, sports items or tools)", list.len()));
-            ft::queue_weapons_first(list);
+            let list = ft::WEAPON_SET.to_vec();
+            push(ToastKind::Info, format!("Weapon set: {} weapons", list.len()), ctx.now);
+            log_line(log, format!("[free_tools] Give Weapon Set (menu): {}", names(&list)));
+            ft::queue_weapons_first(list, "Give Weapon Set");
             false
         }
         R::LoadLoadout => {
-            let list = ft::one_melee(ft::loadout());
+            let saved = ft::loadout();
+            let list = ft::loadout_to_give(saved.clone());
             let line = if list.is_empty() { "No saved loadout yet".to_owned() } else { format!("Saved loadout: {} weapons", list.len()) };
             push(ToastKind::Info, line, ctx.now);
-            ft::queue_weapons_first(list);
+            log_line(log, format!("[free_tools] Load Saved Loadout (menu): giving [{}]; left out (tools, sports items, extra melee): {}", names(&list), saved.len() - list.len()));
+            ft::queue_weapons_first(list, "Load Saved Loadout");
             false
         }
         R::SaveLoadout => {
@@ -4394,14 +4416,28 @@ fn tick_free_weapons(
             let Some(h) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, local.entity) else { return false };
             // Every weapon carried, not only the 16 sent to the server (`carried`).
             let all = carried_weapons(gt, ped_ctx, h);
-            let (gone, kept): (Vec<u32>, Vec<u32>) = all.iter().partition(|&&w| vicelink_game::weapon_mods::remove_weapon(gt, ped_ctx.base, h, w));
-            let names = |l: &[u32]| l.iter().map(|&w| crate::weapons::display_name(w)).collect::<Vec<_>>().join(", ");
-            log_line(log, format!("[free_tools] remove all: {} of {} gone; still carried: [{}]", gone.len(), all.len(), names(&kept)));
-            push(if kept.is_empty() { ToastKind::Info } else { ToastKind::Warn }, format!("Removed {} of {} weapons", gone.len(), all.len()), ctx.now);
-            !gone.is_empty()
+            let (taken, refused): (Vec<u32>, Vec<u32>) = all.iter().partition(|&&w| vicelink_game::weapon_mods::remove_weapon(gt, ped_ctx.base, h, w));
+            // The game queues each removal, so what is gone is read again a little later.
+            log_line(log, format!("[free_tools] Remove All Weapons (menu): {} of {} removals taken; refused: [{}]; checking in {REMOVE_CHECK_AFTER:?}", taken.len(), all.len(), names(&refused)));
+            if let Ok(mut slot) = REMOVE_CHECK.lock() {
+                *slot = Some(RemoveCheck { at: ctx.now + REMOVE_CHECK_AFTER, total: all.len(), fallback_used: false });
+            }
+            true
         }
     }
 }
+
+/// How long after Remove All the carried list is read again (the removals are queued).
+const REMOVE_CHECK_AFTER: Duration = Duration::from_millis(500);
+
+/// The pending re-read after Remove All: at most two (a second one after the one fallback).
+struct RemoveCheck {
+    at: Instant,
+    total: usize,
+    fallback_used: bool,
+}
+
+static REMOVE_CHECK: std::sync::Mutex<Option<RemoveCheck>> = std::sync::Mutex::new(None);
 
 fn tick_local_economy(
     log: Option<&LogHandle>,
