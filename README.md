@@ -13,7 +13,7 @@
 Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, and now the story in **Co-op** (experimental), on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** beta. **0.20.0** is the current release, and **0.20.1 (Experimental)** is out to test smoother play and better sync ([what changed](CHANGELOG.md)); some features are still being tested and **Co-op is experimental** (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
+> **Status:** beta. **0.20.0** is the current release, and **0.20.2 (Experimental)** is out to test smoother play, better sync and Tools fixes ([what changed](CHANGELOG.md)); some features are still being tested and **Co-op is experimental** (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -124,7 +124,7 @@ Pick your own character from about 1,400 people in the game and keep your look. 
 ### 🧰 Tools: weapons, cars, waypoint
 When the host allows it (**Free Tools**, on by default), the menu has a **Tools** page:
 - **Teleport to your map waypoint** through the sky camera, so the place is loaded when you land. Your waypoint also shows on screen with its distance.
-- **Every weapon**, by group or all at once. **Save your loadout** and load it again on any server; signed in, it follows your account to any PC.
+- **Weapons by group**, or a **Weapon Set** (one gun of each kind and four throwables), and **Remove All**. **Save your loadout** and load it again on any server; signed in, it follows your account to any PC.
 - **Spawn any of 290 cars**, bikes, boats and aircraft; it stands on the ground under you and you sit in it at once. **Repair** it, **tune** it slot by slot (slot names, Stock, Factory Look), and **save it** with its paint and every part to bring it back later (with your account too).
 
 ### 💰 Your money and weapons, saved
@@ -211,7 +211,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Co-op: two players may share Jason (or Lucia), as chapter 1 needs; nobody is kicked; a save that can switch is pointed to the free one | ⚗️ **Experimental**, changed in 0.19.1 from a tester's logs |
 | Paused players (ESC) stay visible with "(paused)" | 🧪 New in 0.17.0, in testing |
 | Weapon drop fixes (refused drops, weapon left on the ground, removed weapons), car entry, wrecked car copies | 🧪 Fixed from the 0.16.0 test session in 0.17.0, not yet played |
-| Tools page: waypoint teleport, every weapon, saved loadout, car spawner with repair, tuning and saved cars; waypoint marker on screen | 🧪 New in 0.19.0, not yet played |
+| Tools page: waypoint teleport, every weapon, saved loadout, car spawner (up to 3 cars each, Delete This Car) with repair, tuning and saved cars; waypoint marker on screen | 🧪 New in 0.19.0, not yet played |
 | Sky camera on every join, leave and far teleport; zones (far players map only); bullets on car copies hurt the real car; smoother duels; Host Rules hidden when joined | 🧪 New in 0.19.0, not yet played |
 | Crash fixes (refused models, people and cars being removed), limits on every retry, real-crash-only crash log | 🧪 Fixed from testers' logs in 0.20.0 |
 | Encrypted connection, server keys in the list, in-game host key, protected sign-in | 🧪 New in 0.20.0, tested with real server and client on one PC, not yet played |
@@ -220,7 +220,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | New menus, console tabs as one terminal, smooth menu mouse, money display, Tools cars on the ground | ✅ New in 0.20.0, tested in game |
 | Co-op: Jason / Lucia / own character picker, Story Saves, Sessions | ⚗️ **Experimental**, new in 0.20.0, tested in game |
 | Tune: every slot (more than 64 parts), slot names, Stock, Factory Look, saved cars keep every part | 🧪 New in 0.20.0: the slot list was tested in game; the newest additions are covered by automated tests |
-| 0.20.1 smoother play and sync: hit body parts and instant flinch, no snapping after lag, seats and doors when getting in together, parked cars, pause in cars, no false weapon drops | ⚗️ **Experimental**, new in 0.20.1, covered by automated tests, not yet played with two players |
+| 0.20.1 smoother play and sync: hit body parts and instant flinch, no snapping after lag, seats and doors when getting in together, parked cars, pause in cars, no false weapon drops | ⚗️ **Experimental**, new in 0.20.1 and 0.20.2, covered by automated tests, not yet played with two players |
 | Staff tools, private log reports, cutscene study | 🧪 New in 0.20.0, in testing |
 
 **Known limits**

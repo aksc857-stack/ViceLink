@@ -98,7 +98,7 @@ pub const LEGACY_V2_MAGIC: [u8; 4] = *b"MYCP";
 /// 0.20.0: every packet is sealed by [`secure`], so older builds get a clear refusal).
 pub const PROTO_VERSION: u8 = 5;
 /// Human-readable MP release version string.
-pub const MP_VERSION: &str = "0.20.1";
+pub const MP_VERSION: &str = "0.20.2";
 /// Fixed header length in bytes (`magic[4] + ver[1] + type[1] + seq[2] + ack[2] + ack_bits[4] + ts[4]`).
 pub const HEADER_SIZE: usize = 18;
 /// Largest datagram on the wire (MTU-safe), sealed or not.

@@ -4,6 +4,25 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.20.2 (Vice Link) — Experimental: Tools and car fixes
+
+**Experimental.** Fixes from the first 0.20.1 test, played alone on the official server. **0.20.0, 0.20.1 and 0.20.2 can play together.** Nothing here has been tested in game yet. Every line is covered by automated tests.
+
+### Fixed
+- **"Remove All" weapons removes them now.** *Cause:* the game marks every weapon inventory with its top bit set, so Vice Link read it as a negative number. It took that as an error and stopped before removing anything. The same bug stopped a server from taking weapons back. Now Remove All checks again half a second later. If weapons are still there, it uses the game's own "remove every weapon" call.
+- **Spawned cars take damage again**, and they explode, whether empty or driven. *Cause:* since 0.19.0 the Tools spawner used the same code as other players' cars. That code makes a car immune to damage, and nothing switched it off for your own car. A car you take over from another player also kept part of that protection. That is fixed too.
+- **Spawning while sitting in your spawned car now replaces it.** *Cause:* the game still had you in the old car at that moment, so the old car was never removed, and two cars ended up in the same spot.
+- **"Load Saved Loadout" no longer hands out tools** (binoculars, camera, fishing rod, flashlight) or sports items. It keeps one melee weapon. *Cause:* a loadout saved before 0.20.0 still had them in it.
+
+### Changed
+- **"Give Every Weapon" is now "Give Weapon Set":** 11 weapons instead of 61, because you can't carry 61. You get one gun of each kind (pistol, SMG, rifle, shotgun, sniper, machine gun, launcher) and four throwables.
+- **Up to 3 spawned cars each.** A 4th spawn removes your oldest empty one. If all 3 have someone in them, the spawn is refused with a message.
+- **New: "Delete This Car"** in Tools → Cars. It deletes the spawned car you sit in, or your last one within 50 m. It never deletes a car with someone else inside, a story car, or another player's car, and the car is removed for everyone.
+- **Logs:** each weapon give names the button that caused it, and car replace, cap and delete each log a line.
+
+### Known issues
+- **Crashing your car repeatedly can leave you on very low health without dying.** We found nothing in Vice Link that keeps you alive: the log shows the game's own crash damage stopping at 4 to 6 health. With car damage working again this may change. Please send your logs if it still happens.
+
 ## 0.20.1 (Vice Link) — Experimental: smoother play and better sync
 
 **Experimental.** This update is about how other players look and feel in your game: smoother movement, hits, cars, doors and weapons. It is built from the logs of our last two-player sessions. **Nothing in it has been tested in game with two players yet**: every line is covered by automated tests only. Please play, then send your logs with `/sendlogs`.
