@@ -48,7 +48,7 @@ pub use apply::{
     VehicleCopyState, VehicleLooksApplyOutcome, VehicleLooksApplyReport, VehicleLooksFitPlan,
     apply_vehicle, apply_vehicle_door_latch, apply_vehicle_doors_mask, apply_vehicle_doors_mask_ex,
     apply_vehicle_light_channels, apply_vehicle_looks, apply_vehicle_looks_detailed,
-    apply_vehicle_status, is_vehicle_model_loaded, plan_vehicle_looks_fit,
+    apply_vehicle_status, is_vehicle_model_loaded, plan_vehicle_looks_fit, snap_own_vehicle,
     should_apply_aircraft_controls, should_apply_driver_inputs, should_run_ci_readback_enable,
     write_aircraft_controls, write_driver_inputs, write_neutral_car_inputs,
 };

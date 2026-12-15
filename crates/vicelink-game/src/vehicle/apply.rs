@@ -75,6 +75,10 @@ pub const STATUS_HOLD_CHECK_MS: f64 = 250.0;
 pub const STATUS_DOOR_CHECK_MS: f64 = 500.0;
 /// Maximum consecutive re-assert retries for capped `ReassertEdge::step` (engine).
 pub const STATUS_REASSERT_MAX_TRIES: u8 = 5;
+/// Re-asserts per door before the copy accepts the game's own door state until the sender's mask
+/// changes. 0.21.0: host log 2026-12-15 had 50 reconcile lines, open/shut fighting every second in
+/// bursts (the game shut the door again each time, readback 0x00), the last on a flying plane.
+pub const DOOR_REASSERT_MAX: u8 = 3;
 
 /// Options governing [`apply_vehicle`] behavior.
 #[derive(Clone, Copy, Debug)]
@@ -293,6 +297,9 @@ pub struct DoorApply {
     applied_mask: u8,
     last_check_ms: f64,
     reassert_tries: [u8; 6],
+    /// Set by the caller each frame: no door call at all (the local player is getting into this
+    /// copy, or just did). The sender's mask is applied once the hold ends.
+    pub held: bool,
 }
 
 impl DoorApply {
@@ -301,7 +308,7 @@ impl DoorApply {
     #[inline]
     pub fn needs_readback(&self, want_mask: u8, now_ms: f64) -> bool {
         let want = want_mask & vdoor::STANDARD_MASK;
-        want == self.applied_mask && (now_ms - self.last_check_ms) >= STATUS_DOOR_CHECK_MS
+        !self.held && want == self.applied_mask && (now_ms - self.last_check_ms) >= STATUS_DOOR_CHECK_MS
     }
 
     /// Computes which doors to open/shut this frame.
@@ -309,6 +316,9 @@ impl DoorApply {
     /// A fresh copy starts with `applied_mask = 0` (all closed), so a target with `want_mask = 0`
     /// emits zero door calls on spawn. Re-applies ONLY doors whose live readback disagrees.
     pub fn step(&mut self, want_mask: u8, live_mask: Option<u8>, now_ms: f64) -> DoorChanges {
+        if self.held {
+            return DoorChanges::default();
+        }
         let want = want_mask & vdoor::STANDARD_MASK;
         let diff = want ^ self.applied_mask;
         let mut open_mask = diff & want;
@@ -336,8 +346,8 @@ impl DoorApply {
                 let bit = 1u8 << i;
                 if (live & bit) == (want & bit) {
                     *tries = 0;
-                } else {
-                    *tries = tries.saturating_add(1);
+                } else if *tries < DOOR_REASSERT_MAX {
+                    *tries += 1;
                     if (want & bit) != 0 {
                         open_mask |= bit;
                     } else {
@@ -817,6 +827,41 @@ fn enable_road_ci_keys(
     for &hash in keys {
         f(&h, u64::from(hash), 1);
     }
+}
+
+/// 0.21.0: puts our own vehicle at `pos` / `rot` with its velocities: the owner taking back a car a
+/// passenger kept flying while the owner's game was paused. The same calls as a copy's
+/// `MotionCommand::Snap` in [`apply_vehicle`]. Game thread only.
+#[allow(clippy::too_many_arguments)]
+pub fn snap_own_vehicle(
+    gt: &GameThread,
+    base: u64,
+    rvas: &RvaTable,
+    veh_slab: Option<&PoolSlab>,
+    veh: u64,
+    pos: [f32; 3],
+    rot: [f32; 4],
+    vel: [f32; 3],
+    ang_vel: [f32; 3],
+) -> bool {
+    if !pos.iter().chain(rot.iter()).chain(vel.iter()).chain(ang_vel.iter()).all(|v| v.is_finite()) {
+        return false;
+    }
+    let (r, f, u) = basis_from_quat(rot);
+    let mat = Mat34V {
+        right: [r[0], r[1], r[2], 0.0],
+        forward: [f[0], f[1], f[2], 0.0],
+        up: [u[0], u[1], u[2], 0.0],
+        pos_packed: pack_sector_pos(pos),
+    };
+    let ok = set_matrix(gt, veh_slab, veh, &mat, true);
+    if let Some(h) = get_script_handle(gt, base, rvas, veh) {
+        let _ = set_velocity_with_handle(gt, base, rvas, h, vel);
+        let _ = set_angular_velocity_with_handle(gt, base, rvas, h, ang_vel);
+    } else {
+        let _ = set_velocity(gt, veh_slab, base, rvas, veh, None, vel);
+    }
+    ok
 }
 
 fn set_angular_velocity_with_handle(
@@ -2350,6 +2395,37 @@ mod tests {
     }
 
     #[test]
+    fn door_hold_makes_no_call_then_applies_the_senders_mask_and_give_up_rearms() {
+        let mut d = DoorApply::default();
+        d.held = true;
+        // Echo of our own entry: open then shut while held -> nothing, no readback either.
+        assert_eq!(d.step(vdoor::REAR_LEFT, None, 100.0), DoorChanges::default());
+        assert!(!d.needs_readback(0, 5000.0));
+        assert_eq!(d.step(0, Some(vdoor::REAR_LEFT), 5000.0), DoorChanges::default());
+        d.held = false;
+        // Hold over, sender says shut, copy was never told to open -> still nothing.
+        assert_eq!(d.step(0, None, 5100.0), DoorChanges::default());
+        // A real open held through the window is applied once the hold ends.
+        d.held = true;
+        assert_eq!(d.step(vdoor::TRUNK, None, 5200.0), DoorChanges::default());
+        d.held = false;
+        assert_eq!(d.step(vdoor::TRUNK, None, 5300.0), DoorChanges { open_mask: vdoor::TRUNK, shut_mask: 0 });
+        // Game keeps it shut: bounded re-asserts, then quiet.
+        let mut t = 5300.0;
+        let mut calls = 0;
+        for _ in 0..20 {
+            t += STATUS_DOOR_CHECK_MS;
+            if d.step(vdoor::TRUNK, Some(0), t) != DoorChanges::default() {
+                calls += 1;
+            }
+        }
+        assert_eq!(calls, DOOR_REASSERT_MAX);
+        // A new sender edge re-arms the door.
+        assert_eq!(d.step(0, None, t + 10.0), DoorChanges { open_mask: 0, shut_mask: vdoor::TRUNK });
+        assert_eq!(d.step(vdoor::TRUNK, None, t + 20.0), DoorChanges { open_mask: vdoor::TRUNK, shut_mask: 0 });
+    }
+
+    #[test]
     fn door_apply_edges_open_and_shut_once_not_every_frame() {
         let mut doors = DoorApply::default();
 
@@ -2413,8 +2489,8 @@ mod tests {
         );
         assert_eq!(doors.step(0, None, 4116.0), DoorChanges::default());
 
-        // Indefinite hold: even after 10 repeated game resets, DoorApply keeps re-asserting
-        // ONLY when readback differs, never giving up and never applying when readback matches!
+        // Bounded: the game shuts it again each time -> DOOR_REASSERT_MAX re-asserts, then the
+        // copy accepts the game's state (no open/shut fight every second).
         assert_eq!(
             doors.step(vdoor::FRONT_LEFT, None, 5000.0),
             DoorChanges {
@@ -2423,15 +2499,14 @@ mod tests {
             }
         );
         let mut t = 6000.0;
-        for _ in 0..10 {
+        for i in 0..10 {
             assert!(doors.needs_readback(vdoor::FRONT_LEFT, t));
-            assert_eq!(
-                doors.step(vdoor::FRONT_LEFT, Some(0), t),
-                DoorChanges {
-                    open_mask: vdoor::FRONT_LEFT,
-                    shut_mask: 0,
-                }
-            );
+            let want = if i < DOOR_REASSERT_MAX {
+                DoorChanges { open_mask: vdoor::FRONT_LEFT, shut_mask: 0 }
+            } else {
+                DoorChanges::default()
+            };
+            assert_eq!(doors.step(vdoor::FRONT_LEFT, Some(0), t), want, "check {i}");
             t += STATUS_DOOR_CHECK_MS;
         }
         // Matching readback emits zero calls and resets instant-shut escalation
