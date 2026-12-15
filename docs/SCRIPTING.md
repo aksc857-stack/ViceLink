@@ -118,7 +118,7 @@ These hold for every Vice Link version and every future API:
 | API | Server version | Added |
 |:--|:--|:--|
 | 1 | 0.20.0 | Everything on this page except `on_race`. |
-| 2 | 0.21.0 | `on_race`: races opening, starting, checkpoints, finishes and ends. |
+| 2 | 0.20.3 | `on_race`: races opening, starting, checkpoints, finishes and ends. |
 
 ## The ABI
 

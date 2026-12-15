@@ -4,6 +4,31 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.20.3 (Vice Link) — Experimental: crash guard, crowds, better logs
+
+**Experimental.** A fix for a crash seen in a two-player session, lighter traffic in crowds, and many new log lines so the next problem can be found from your logs. **0.20.0 to 0.20.3 can play together.** Nothing here has been tested in game yet. Every line is covered by automated tests.
+
+### Fixed
+- **A crash when many other players' cars came and went.** *Cause:* in the 3 minutes before the crash about 190 copies of other players' cars were made and removed, using 65 different car models. That filled the game's "Pool" memory (98.8 % in the crash report), and the game closed when it could not get more. Now new copies of cars and people **wait** while that memory is 96 % full or more, and appear when there is room again.
+
+### Changed
+- **Crowds are lighter.** When many players stand near you, the nearest 4 move at full detail, the next 6 at half the body-update rate, the next 10 at a third, and the rest move normally without body detail. With 4 players or fewer near you nothing changes. This is decided by the server.
+
+### Logs (send them with `/sendlogs`)
+- `[smooth]` now tells our own planned pauses (pause menu, far away) apart from real stutters. New `[smooth] us` and `[net]` lines every 30 seconds show ping and hitches.
+- `[mem]` shows how full the game's Pool memory is. A line says when copies start waiting for it, with how full it is, and when they resume, with how long they waited.
+- `[health]`: one line when your health stays at 10 or less without dying for 5 seconds, and one when it ends. This is for the known issue below.
+- The server logs refused hits once a minute, with who hit whom and why (PvP off, duel rule, racing). This is for reports of damage working one way only.
+- The server logs how much the crowd limit slowed body updates, once a minute.
+
+### For server owners and script makers
+- **Groundwork for races, on the server only.** You can't race yet: the mod side comes in a later version. The server already has the `/race` commands, invitations, public races, the lobby, checkpoints checked by the server, standings, and tracks with best times in `races.txt`. New `server.ini` settings: `races = true` and `race_makers = all` (or `signed_in`, `staff`).
+- **Parts of the world (zones):** the server can now put players in a part of the world of their own. They don't see the others and the others don't see them, but chat still reaches everyone. Races will use this.
+- **Scripting API 2:** a new `on_race` event (a race opened, started, a checkpoint, a finish, the end). Scripts for API 1 keep working. See [docs/SCRIPTING.md](docs/SCRIPTING.md).
+
+### Known issues
+- **Crashing your car repeatedly can leave you on very low health without dying.** Still not found. The new `[health]` line will show it in your log: please send your logs if it happens.
+
 ## 0.20.2 (Vice Link) — Experimental: Tools and car fixes
 
 **Experimental.** Fixes from the first 0.20.1 test, played alone on the official server. **0.20.0, 0.20.1 and 0.20.2 can play together.** Nothing here has been tested in game yet. Every line is covered by automated tests.

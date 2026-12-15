@@ -13,7 +13,7 @@
 Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, and now the story in **Co-op** (experimental), on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** beta. **0.20.0** is the current release, and **0.20.2 (Experimental)** is out to test smoother play, better sync and Tools fixes ([what changed](CHANGELOG.md)); some features are still being tested and **Co-op is experimental** (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
+> **Status:** beta. **0.20.0** is the current release, and **0.20.3 (Experimental)** is out to test a crash fix, lighter crowds and better logs, after the smoother play, sync and Tools fixes of 0.20.1 and 0.20.2 ([what changed](CHANGELOG.md)); some features are still being tested and **Co-op is experimental** (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -221,6 +221,8 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Co-op: Jason / Lucia / own character picker, Story Saves, Sessions | ⚗️ **Experimental**, new in 0.20.0, tested in game |
 | Tune: every slot (more than 64 parts), slot names, Stock, Factory Look, saved cars keep every part | 🧪 New in 0.20.0: the slot list was tested in game; the newest additions are covered by automated tests |
 | 0.20.1 smoother play and sync: hit body parts and instant flinch, no snapping after lag, seats and doors when getting in together, parked cars, pause in cars, no false weapon drops | ⚗️ **Experimental**, new in 0.20.1 and 0.20.2, covered by automated tests, not yet played with two players |
+| 0.20.3: copies wait while the game's Pool memory is nearly full (crash fix), crowd limit for body updates, new log lines | ⚗️ **Experimental**, new in 0.20.3, covered by automated tests, not yet played |
+| Races (server side only: `/race`, invitations, public races, checkpoints, tracks), zones, scripting API 2 | 🚧 Groundwork in 0.20.3, not playable yet: the mod side comes later |
 | Staff tools, private log reports, cutscene study | 🧪 New in 0.20.0, in testing |
 
 **Known limits**
