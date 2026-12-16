@@ -2,7 +2,8 @@
 //! Builds the Vice Link icon atlas (`icons.rgba`) from the player's own GTA VI files:
 //! weapon pictures from `data/ttdb/ui/ttdb_ui.ttpf`, menu and cause icons from the UI texture
 //! dictionaries in `textures.rpf` (its table is decrypted with keys read from the game exe).
-//! Nothing from the game is shipped with the mod.
+//! Nothing from the game is shipped with the mod. [`menu_art`] builds the menu header pictures
+//! the same way.
 //!
 //! Readers are ports of SparkIV (GPL-3) by its authors.
 //!
@@ -11,6 +12,8 @@
 
 pub mod bc;
 pub mod inflate;
+pub mod logo;
+pub mod menu_art;
 mod rpf9;
 mod tiling;
 mod ttpf;

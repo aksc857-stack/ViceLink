@@ -1791,7 +1791,7 @@ impl MpMenuController {
                 .map(|p| {
                     let is_self = p.id == self.session.local_player_id;
                     let is_host = is_host_player(&self.session, p);
-                    let mut base_label = format_player_name_tags(p, is_self, is_host);
+                    let mut base_label = p.name.clone();
                     if crate::friends::is_friend_player(p.id) {
                         base_label.insert_str(0, "* ");
                     }
@@ -1801,21 +1801,14 @@ impl MpMenuController {
                         // Our money on this server (0.14.0); /money in chat says the same.
                         base_label.push_str(&format!(" \u{00B7} ${cash} \u{00B7} bank ${bank}"));
                     }
-                    let ping = format_player_ping(&self.session, p);
+                    let ping = format_player_ping(&self.session, p).unwrap_or_default();
                     let id = player_item_id(p.id);
-                    if !is_self || can_kick {
-                        // Everyone can open another player (friends); only the host sees Kick there.
-                        let label = match ping {
-                            Some(ms) => format!("{base_label} \u{00B7} {ms}"),
-                            None => base_label,
-                        };
-                        if !is_self {
-                            MenuItem::submenu(id, label, "player_action")
-                        } else {
-                            MenuItem::label(id, label, "")
-                        }
-                    } else {
-                        MenuItem::label(id, base_label, ping.unwrap_or_default())
+                    // Everyone can open another player (friends); only the host sees Kick there.
+                    let item = if is_self { MenuItem::label(id, base_label, ping) } else { MenuItem::submenu(id, base_label, "player_action").with_value(ping) };
+                    // Tags beside the name (0.23.0), apart from the name a player chose.
+                    match player_tag(is_self, is_host) {
+                        Some((tag, level)) => item.with_chip(tag, level),
+                        None => item,
                     }
                 })
                 .collect()
@@ -2330,15 +2323,14 @@ fn format_player_ping(session: &SessionSnapshot, player: &RosterPlayer) -> Optio
     (player.ping_ms > 0).then(|| format!("{} ms", player.ping_ms))
 }
 
-fn format_player_name_tags(player: &RosterPlayer, is_self: bool, is_host: bool) -> String {
-    let mut s = player.name.clone();
-    if is_self {
-        s.push_str(" (you)");
+/// The tag beside a player's name: "you" (rose), "host" (blue), both when it is us hosting.
+fn player_tag(is_self: bool, is_host: bool) -> Option<(&'static str, u8)> {
+    match (is_self, is_host) {
+        (true, true) => Some(("you, host", 3)),
+        (true, false) => Some(("you", 3)),
+        (false, true) => Some(("host", 4)),
+        (false, false) => None,
     }
-    if is_host {
-        s.push_str(" (host)");
-    }
-    s
 }
 
 /// 1v1 rules offered in "1v1 Duel Settings" (host).
@@ -3738,12 +3730,12 @@ mod tests {
         assert_eq!(players_page.items.len(), 3 + 3, "chat, scoreboard and console, then 3 players");
         assert_eq!((players_page.items[0].id.as_str(), players_page.items[1].id.as_str(), players_page.items[2].id.as_str()), ("chat", "scoreboard", "console"));
         let rows = &players_page.items[3..];
-        assert_eq!(rows[0].label, "Tide (you) (host) · 1 ms");
+        assert_eq!((rows[0].label.as_str(), rows[0].chip.clone(), rows[0].right_text().as_deref()), ("Tide", Some(("you, host".to_owned(), 3)), Some("1 ms")));
         assert!(
             !rows[0].is_selectable(),
             "host must not be able to select/kick themselves"
         );
-        assert_eq!(rows[1].label, "Alex · 46 ms");
+        assert_eq!((rows[1].label.as_str(), rows[1].right_text().as_deref()), ("Alex", Some("46 ms >")));
         assert!(rows[1].is_selectable());
         assert_eq!(rows[2].label, "Bob");
         assert!(rows[2].is_selectable());
@@ -3756,10 +3748,7 @@ mod tests {
         host_session.roster[2].ping_ms = 64;
         host_ctrl.sync_session(&host_session, &host_snap, None);
         assert_eq!(host_ctrl.ui.menu.page("players").unwrap().selected, 3 + 2);
-        assert_eq!(
-            host_ctrl.ui.menu.page("players").unwrap().items[3 + 2].label,
-            "Bob · 64 ms"
-        );
+        assert_eq!(host_ctrl.ui.menu.page("players").unwrap().items[3 + 2].right_text().as_deref(), Some("64 ms >"));
 
         // Identical snapshot does not rebuild UI or bump generation.
         let gen_before = host_ctrl.ui.generation();
@@ -3834,8 +3823,8 @@ mod tests {
         assert_eq!(gpage.items.len(), 3 + 3, "chat, scoreboard and console, then 3 players");
         // Others open a Player page (friend actions) for guests too; the guest's own row stays a label.
         let rows = &gpage.items[3..];
-        assert_eq!(rows[0].label, "Tide (host) \u{00B7} 12 ms");
-        assert_eq!(rows[1].label, "Alex (you)");
+        assert_eq!((rows[0].label.as_str(), rows[0].chip.clone(), rows[0].right_text().as_deref()), ("Tide", Some(("host".to_owned(), 4)), Some("12 ms >")));
+        assert_eq!((rows[1].label.as_str(), rows[1].chip.clone()), ("Alex", Some(("you".to_owned(), 3))));
         assert_eq!(rows[1].right_text().as_deref(), Some("42 ms"));
         assert!(!rows[1].is_selectable());
         assert_eq!(rows[2].label, "Bob");

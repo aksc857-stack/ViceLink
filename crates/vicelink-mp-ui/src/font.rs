@@ -167,7 +167,7 @@ impl FontAtlas {
     pub fn default_for_platform() -> Self {
         #[cfg(windows)]
         {
-            if let Some(atlas) = Self::bake_segoe_ui() {
+            if let Some(atlas) = Self::bake_brand().or_else(Self::bake_segoe_ui) {
                 return atlas;
             }
         }
@@ -456,6 +456,13 @@ impl FontAtlas {
     #[cfg(windows)]
     pub fn bake_segoe_ui() -> Option<Self> {
         gdi_bake::bake_font_family("Segoe UI")
+    }
+
+    /// Bakes the design's faces (Cairo Bold, Exo 2 Black Italic, Cairo ExtraBold; shipped in
+    /// the DLL, SIL OFL 1.1). `None` if GDI cannot use them.
+    #[cfg(windows)]
+    pub fn bake_brand() -> Option<Self> {
+        gdi_bake::bake_brand()
     }
 }
 
@@ -1020,8 +1027,9 @@ mod gdi_bake {
     use std::collections::{HashMap, HashSet};
 
     use windows::Win32::Graphics::Gdi::{
-        ANTIALIASED_QUALITY, CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, FIXED,
-        FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, FW_NORMAL, FW_SEMIBOLD,
+        ANTIALIASED_QUALITY, AddFontMemResourceEx, CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, FIXED,
+        FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, FW_BOLD, FW_NORMAL, FW_SEMIBOLD,
+        RemoveFontMemResourceEx,
         GGO_GRAY8_BITMAP, GGO_METRICS, GLYPHMETRICS, GetGlyphOutlineW, GetKerningPairsW,
         GetTextFaceW, GetTextMetricsW, HFONT, HGDIOBJ, KERNINGPAIR, MAT2, SelectObject, TEXTMETRICW,
     };
@@ -1044,9 +1052,124 @@ mod gdi_bake {
         }
     }
 
-    pub fn bake_font_family(face_name: &str) -> Option<FontAtlas> {
-        let wide: Vec<u16> = face_name.encode_utf16().chain(std::iter::once(0)).collect();
-        let money_wide: Vec<u16> = MONEY_FACE.encode_utf16().chain(std::iter::once(0)).collect();
+    /// A GDI face: name, weight and italic.
+    #[derive(Clone, Copy)]
+    struct Face {
+        name: &'static str,
+        weight: u32,
+        italic: bool,
+    }
+
+    /// Which faces each tier bakes.
+    struct Faces {
+        /// Small and Large tiers.
+        body: Face,
+        /// Display tier (titles, big numbers).
+        display: Face,
+        /// Display-tier Arabic when `display` has no Arabic.
+        display_arabic: Option<Face>,
+        /// Fonts registered from memory: each face must be the one GDI picks (it quietly
+        /// substitutes Arial otherwise), and the line metrics follow Segoe UI's proportions so
+        /// every layout keeps its spacing (Cairo's own are much taller, for Arabic marks).
+        brand: bool,
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Creates `face` at `px_h` px and selects it; `None` when GDI picked another face (brand only).
+    unsafe fn select_face(
+        hdc: windows::Win32::Graphics::Gdi::HDC,
+        face: Face,
+        px_h: i32,
+        must_match: bool,
+    ) -> Option<(HFONT, HGDIOBJ)> {
+        let name = wide(face.name);
+        // SAFETY: plain GDI calls on a live DC; the font is deleted by the caller.
+        unsafe {
+            let hfont: HFONT = CreateFontW(
+                -px_h,
+                0,
+                0,
+                0,
+                face.weight as i32,
+                u32::from(face.italic),
+                0,
+                0,
+                FONT_CHARSET(0),
+                FONT_OUTPUT_PRECISION(0),
+                FONT_CLIP_PRECISION(0),
+                FONT_QUALITY(ANTIALIASED_QUALITY.0),
+                0,
+                PCWSTR(name.as_ptr()),
+            );
+            if hfont.is_invalid() {
+                return None;
+            }
+            let prev = SelectObject(hdc, HGDIOBJ(hfont.0));
+            if must_match {
+                let mut got = [0u16; 64];
+                GetTextFaceW(hdc, Some(&mut got));
+                let n = got.iter().position(|&c| c == 0).unwrap_or(got.len());
+                if !String::from_utf16_lossy(&got[..n]).eq_ignore_ascii_case(face.name) {
+                    SelectObject(hdc, prev);
+                    let _ = DeleteObject(HGDIOBJ(hfont.0));
+                    return None;
+                }
+            }
+            Some((hfont, prev))
+        }
+    }
+
+    /// The fonts the mod ships (SIL OFL 1.1; see `assets/fonts/`).
+    static BRAND_FONTS: [&[u8]; 3] = [
+        include_bytes!("../assets/fonts/VLCairoBold.ttf"),
+        include_bytes!("../assets/fonts/VLCairoExtraBold.ttf"),
+        include_bytes!("../assets/fonts/Exo2-BlackItalic.ttf"),
+    ];
+
+    /// Bakes the design's faces (0.23.0): Cairo Bold for text in both languages, Exo 2 Black
+    /// Italic for Latin titles and big numbers, Cairo ExtraBold for Arabic titles. `None` when
+    /// a font cannot be registered or is not the one GDI picks (then Segoe UI is baked).
+    pub fn bake_brand() -> Option<FontAtlas> {
+        let mut handles = Vec::new();
+        for bytes in BRAND_FONTS {
+            let mut count = 0u32;
+            // SAFETY: GDI copies the font data; the handle is released below.
+            let h = unsafe { AddFontMemResourceEx(bytes.as_ptr().cast(), bytes.len() as u32, None, &mut count) };
+            if h.is_invalid() || count == 0 {
+                for h in handles {
+                    // SAFETY: handles from AddFontMemResourceEx above.
+                    let _ = unsafe { RemoveFontMemResourceEx(h) };
+                }
+                return None;
+            }
+            handles.push(h);
+        }
+        let atlas = bake_faces(&Faces {
+            body: Face { name: "VL Cairo", weight: FW_BOLD.0, italic: false },
+            display: Face { name: "Exo 2 Black", weight: FW_NORMAL.0, italic: true },
+            display_arabic: Some(Face { name: "VL Cairo ExtraBold", weight: FW_NORMAL.0, italic: false }),
+            brand: true,
+        });
+        for h in handles {
+            // SAFETY: handles from AddFontMemResourceEx above; the glyphs are copied out already.
+            let _ = unsafe { RemoveFontMemResourceEx(h) };
+        }
+        atlas
+    }
+
+    pub fn bake_font_family(face_name: &'static str) -> Option<FontAtlas> {
+        bake_faces(&Faces {
+            body: Face { name: face_name, weight: FW_NORMAL.0, italic: false },
+            display: Face { name: face_name, weight: FW_SEMIBOLD.0, italic: false },
+            display_arabic: None,
+            brand: false,
+        })
+    }
+
+    fn bake_faces(faces: &Faces) -> Option<FontAtlas> {
         let money_chars: Vec<char> = MONEY_CHARS.chars().collect();
         let chars = canonical_charset();
         let char_set: HashSet<char> = chars.iter().copied().collect();
@@ -1085,48 +1208,46 @@ mod gdi_bake {
 
             for tier in [FontTier::Small, FontTier::Large, FontTier::Display, FontTier::Money] {
                 let money = tier == FontTier::Money;
-                let (face, tier_chars) = if money { (&money_wide, &money_chars) } else { (&wide, &chars) };
-                // Titles and big numbers are semibold; body text stays regular (the money face is SemiBold by name).
-                let weight = if tier == FontTier::Display { FW_SEMIBOLD.0 } else { FW_NORMAL.0 };
+                let tier_chars = if money { &money_chars } else { &chars };
+                // The money face is SemiBold by name.
+                let face = match tier {
+                    FontTier::Money => Face { name: MONEY_FACE, weight: FW_NORMAL.0, italic: false },
+                    FontTier::Display => faces.display,
+                    _ => faces.body,
+                };
                 let px_h = tier.nominal_px().round() as i32;
-                let hfont: HFONT = CreateFontW(
-                    -px_h,
-                    0,
-                    0,
-                    0,
-                    weight as i32,
-                    0,
-                    0,
-                    0,
-                    FONT_CHARSET(0),
-                    FONT_OUTPUT_PRECISION(0),
-                    FONT_CLIP_PRECISION(0),
-                    FONT_QUALITY(ANTIALIASED_QUALITY.0),
-                    0,
-                    PCWSTR(face.as_ptr()),
-                );
-                if hfont.is_invalid() {
+                // GDI quietly substitutes a missing face (Arial): a missing money face is skipped
+                // (the display tier draws the money); a missing brand face fails the whole bake.
+                let Some((hfont, prev)) = select_face(hdc, face, px_h, money || faces.brand) else {
                     if money {
                         continue;
                     }
                     let _ = DeleteDC(hdc);
                     return None;
-                }
-                let prev = SelectObject(hdc, HGDIOBJ(hfont.0));
-                if money {
-                    // GDI quietly substitutes a missing face (Arial): then skip it, Segoe UI draws the money.
-                    let mut got = [0u16; 64];
-                    GetTextFaceW(hdc, Some(&mut got));
-                    let n = got.iter().position(|&c| c == 0).unwrap_or(got.len());
-                    if !String::from_utf16_lossy(&got[..n]).eq_ignore_ascii_case(MONEY_FACE) {
-                        SelectObject(hdc, prev);
-                        let _ = DeleteObject(HGDIOBJ(hfont.0));
-                        continue;
-                    }
-                }
+                };
+                let arabic_font = match (tier, faces.display_arabic) {
+                    (FontTier::Display, Some(f)) => match select_face(hdc, f, px_h, faces.brand) {
+                        Some((h, _)) => {
+                            SelectObject(hdc, HGDIOBJ(hfont.0));
+                            Some(h)
+                        }
+                        None => {
+                            SelectObject(hdc, prev);
+                            let _ = DeleteObject(HGDIOBJ(hfont.0));
+                            let _ = DeleteDC(hdc);
+                            return None;
+                        }
+                    },
+                    _ => None,
+                };
 
                 let mut tm = TEXTMETRICW::default();
-                if GetTextMetricsW(hdc, &mut tm).as_bool() {
+                if faces.brand && !money {
+                    // Segoe UI's proportions (ascent 2210, descent 514 per 2048 em).
+                    let em = tier.nominal_px();
+                    let (ascent, descent) = ((em * 2210.0 / 2048.0).round(), (em * 514.0 / 2048.0).round());
+                    tier_metrics[tier.index()] = TierMetrics { nominal_px: em, ascent, descent, line_height: ascent + descent };
+                } else if GetTextMetricsW(hdc, &mut tm).as_bool() {
                     tier_metrics[tier.index()] = TierMetrics {
                         nominal_px: tier.nominal_px(),
                         ascent: tm.tmAscent as f32,
@@ -1176,19 +1297,61 @@ mod gdi_bake {
                         }
                     };
 
+                    // Display-tier Arabic comes from its own face when the display face has none.
+                    let alt = arabic_font.filter(|_| crate::arabic::is_rtl(ch) || ('\u{0660}'..='\u{0669}').contains(&ch));
+                    if let Some(h) = alt {
+                        SelectObject(hdc, HGDIOBJ(h.0));
+                    }
+                    let glyph = bake_glyph(hdc, tier, ch, prio, ascent, &mat);
+                    if alt.is_some() {
+                        SelectObject(hdc, HGDIOBJ(hfont.0));
+                    }
+                    raw_glyphs.extend(glyph);
+                }
+
+                SelectObject(hdc, prev);
+                let _ = DeleteObject(HGDIOBJ(hfont.0));
+                if let Some(h) = arabic_font {
+                    let _ = DeleteObject(HGDIOBJ(h.0));
+                }
+            }
+
+            let _ = DeleteDC(hdc);
+
+            Some(pack_atlas(
+                ATLAS_WIDTH,
+                ATLAS_HEIGHT,
+                tier_metrics,
+                raw_glyphs,
+                kerning,
+            ))
+        }
+    }
+
+    /// Rasterizes `ch` in the font selected into `hdc` (`None` if GDI fails).
+    unsafe fn bake_glyph(
+        hdc: windows::Win32::Graphics::Gdi::HDC,
+        tier: FontTier,
+        ch: char,
+        prio: u8,
+        ascent: f32,
+        mat: &MAT2,
+    ) -> Option<RawGlyph> {
+        // SAFETY: GDI glyph queries on a live DC with a selected font.
+        unsafe {
                     let mut gm = GLYPHMETRICS::default();
                     let bytes_needed =
-                        GetGlyphOutlineW(hdc, ch as u32, GGO_GRAY8_BITMAP, &mut gm, 0, None, &mat);
+                        GetGlyphOutlineW(hdc, ch as u32, GGO_GRAY8_BITMAP, &mut gm, 0, None, mat);
                     if bytes_needed == GDI_ERROR {
                         // Fallback metrics query (e.g., space or non-outline glyph).
                         let m_res =
-                            GetGlyphOutlineW(hdc, ch as u32, GGO_METRICS, &mut gm, 0, None, &mat);
+                            GetGlyphOutlineW(hdc, ch as u32, GGO_METRICS, &mut gm, 0, None, mat);
                         let adv = if m_res != GDI_ERROR {
                             f32::from(gm.gmCellIncX)
                         } else {
                             (tier.nominal_px() * 0.35).round()
                         };
-                        raw_glyphs.push(RawGlyph {
+                        return Some(RawGlyph {
                             tier,
                             ch,
                             priority: prio,
@@ -1199,11 +1362,10 @@ mod gdi_bake {
                             advance: adv,
                             bitmap: Vec::new(),
                         });
-                        continue;
                     }
 
                     if bytes_needed == 0 || gm.gmBlackBoxX == 0 || gm.gmBlackBoxY == 0 {
-                        raw_glyphs.push(RawGlyph {
+                        return Some(RawGlyph {
                             tier,
                             ch,
                             priority: prio,
@@ -1214,7 +1376,6 @@ mod gdi_bake {
                             advance: f32::from(gm.gmCellIncX),
                             bitmap: Vec::new(),
                         });
-                        continue;
                     }
 
                     let mut buf = vec![0u8; bytes_needed as usize];
@@ -1225,10 +1386,10 @@ mod gdi_bake {
                         &mut gm,
                         bytes_needed,
                         Some(buf.as_mut_ptr().cast()),
-                        &mat,
+                        mat,
                     );
                     if res == GDI_ERROR {
-                        continue;
+                        return None;
                     }
 
                     let bw = gm.gmBlackBoxX as usize;
@@ -1242,7 +1403,7 @@ mod gdi_bake {
                         }
                     }
 
-                    raw_glyphs.push(RawGlyph {
+                    Some(RawGlyph {
                         tier,
                         ch,
                         priority: prio,
@@ -1252,22 +1413,7 @@ mod gdi_bake {
                         offset_y: ascent - gm.gmptGlyphOrigin.y as f32,
                         advance: f32::from(gm.gmCellIncX),
                         bitmap: packed,
-                    });
-                }
-
-                SelectObject(hdc, prev);
-                let _ = DeleteObject(HGDIOBJ(hfont.0));
-            }
-
-            let _ = DeleteDC(hdc);
-
-            Some(pack_atlas(
-                ATLAS_WIDTH,
-                ATLAS_HEIGHT,
-                tier_metrics,
-                raw_glyphs,
-                kerning,
-            ))
+                    })
         }
     }
 }

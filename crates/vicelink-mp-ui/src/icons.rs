@@ -57,17 +57,69 @@ pub mod ui {
     pub const HEART: u8 = 55;
 }
 
-/// Key of the Vice Link banner (outside the `u8` icon-character range).
+/// Key of the Vice Link logo drawn on the menu headers (outside the `u8` icon-character range).
+/// The owner's wordmark, unaltered but for the dark patch inside the blue arc, which the owner
+/// asked to have removed (0.23.0).
 pub const BANNER_KEY: u32 = 0x1_0000;
-const BANNER_W: u32 = 512;
-const BANNER_H: u32 = 128;
-static BANNER_RGBA: &[u8] = include_bytes!("../assets/banner.rgba");
+const BANNER_W: u32 = 569;
+const BANNER_H: u32 = 256;
+static BANNER_RGBA: &[u8] = include_bytes!("../assets/logo.rgba");
+
+/// Menu header pictures (0.23.0): scenes from the player's own game files (`menuart.rgba`,
+/// built by `vicelink-icons`), one per kind of menu, under the logo.
+pub mod art {
+    pub const MAIN: u32 = 0x1_0100;
+    pub const ONLINE: u32 = 0x1_0101;
+    pub const COOP: u32 = 0x1_0102;
+    pub const ME: u32 = 0x1_0103;
+    pub const PLAYERS: u32 = 0x1_0104;
+    pub const RACES: u32 = 0x1_0105;
+    pub const CARS: u32 = 0x1_0106;
+    pub const DUELS: u32 = 0x1_0107;
+    pub const EVENTS: u32 = 0x1_0108;
+    pub const SETTINGS: u32 = 0x1_0109;
+    pub const CONSOLE: u32 = 0x1_010A;
+
+    /// The picture for menu page `id`: cars on the car pages, the races' showroom on races, and
+    /// so on; the main picture for pages it does not know (server packages' pages too).
+    pub fn for_page(id: &str) -> u32 {
+        match id {
+            "online" | "browser" | "browser_server" | "browser_filters" | "join" | "host" | "host_settings" | "gate" | "sessions" => ONLINE,
+            "coop" | "story_char" | "saves" => COOP,
+            "me" | "account" | "profile" | "character" => ME,
+            "players" | "player_action" | "chat" => PLAYERS,
+            "races" | "race_tracks" | "race_maker" | "race_invite" => RACES,
+            "tune" => CARS,
+            "duels" | "duel_pick" | "duel_settings" => DUELS,
+            "events" => EVENTS,
+            "settings" | "about" => SETTINGS,
+            "console" => CONSOLE,
+            _ => MAIN,
+        }
+    }
+}
 /// Key of the news picture in the browser's "What's new" panel (0.20.0).
 pub const NEWS_IMAGE_KEY: u32 = 0x1_0001;
 /// The news picture is raw RGBA of exactly this size (16:9, as wide as the banner): never a
 /// decoded file, so nothing from the network goes through an image decoder.
 pub const NEWS_IMAGE_W: u32 = 512;
 pub const NEWS_IMAGE_H: u32 = 288;
+
+/// Server logos (0.23.0): one sheet of [`LOGO_CELLS`] squares of [`LOGO_CELL`] px, filled while
+/// the game runs (decoded logos, GIF frames each in their own square); square `i` is drawn with
+/// key `LOGO_KEY + i`.
+pub const LOGO_SHEET_KEY: u32 = 0x1_0002;
+pub const LOGO_KEY: u32 = 0x1_0200;
+pub const LOGO_CELL: u32 = 64;
+const LOGO_COLS: u32 = 8;
+pub const LOGO_CELLS: u32 = 32;
+pub const LOGO_SHEET_W: u32 = LOGO_CELL * LOGO_COLS;
+pub const LOGO_SHEET_H: u32 = LOGO_CELL * (LOGO_CELLS / LOGO_COLS);
+
+/// Where square `i` sits in the logo sheet (`[x, y]` in texels of the sheet).
+pub fn logo_cell_origin(i: u32) -> [u32; 2] {
+    [(i % LOGO_COLS) * LOGO_CELL, (i / LOGO_COLS) * LOGO_CELL]
+}
 
 const MAGIC: &[u8; 4] = b"G2AI";
 /// Width of one atlas cell.
@@ -126,10 +178,48 @@ impl IconAtlas {
         a.append(BANNER_KEY, BANNER_W, BANNER_H, BANNER_RGBA)
     }
 
+    /// The atlas with the menu pictures of a `menuart.rgba` file added below (unchanged when
+    /// the file is malformed: the headers then show the logo on night).
+    pub fn with_menu_art(self, bytes: &[u8]) -> Self {
+        let u32_at = |o: usize| bytes.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let parsed = (|| {
+            if bytes.get(..4)? != b"G2AM" {
+                return None;
+            }
+            let (w, h, n) = (u32_at(4)?, u32_at(8)?, u32_at(12)? as usize);
+            let size = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+            if w == 0 || h == 0 || w > MAX_SIDE || h > 512 || n == 0 || n > 64 || bytes.len() != 16 + n * 4 + n * size {
+                return None;
+            }
+            let keys: Vec<u32> = (0..n).map(|i| u32_at(16 + i * 4)).collect::<Option<_>>()?;
+            keys.iter().all(|k| (art::MAIN..art::MAIN + 0x100).contains(k)).then_some((w, h, size, keys))
+        })();
+        let Some((w, h, size, keys)) = parsed else { return self };
+        let start = 16 + keys.len() * 4;
+        keys.iter().enumerate().fold(self, |a, (i, &k)| a.append(k, w, h, &bytes[start + i * size..][..size]))
+    }
+
     /// The atlas with a news picture added below (`None` unless `rgba` is exactly
     /// [`NEWS_IMAGE_W`] x [`NEWS_IMAGE_H`] x 4 bytes).
     pub fn with_news_image(self, rgba: &[u8]) -> Option<Self> {
         (rgba.len() == (NEWS_IMAGE_W * NEWS_IMAGE_H * 4) as usize).then(|| self.append(NEWS_IMAGE_KEY, NEWS_IMAGE_W, NEWS_IMAGE_H, rgba))
+    }
+
+    /// The atlas with the server logo sheet added below (`None` unless `rgba` is exactly
+    /// [`LOGO_SHEET_W`] x [`LOGO_SHEET_H`] x 4 bytes); the game starts it blank and fills its
+    /// squares through the renderer.
+    pub fn with_logo_sheet(self, rgba: &[u8]) -> Option<Self> {
+        if rgba.len() != (LOGO_SHEET_W * LOGO_SHEET_H * 4) as usize {
+            return None;
+        }
+        let mut a = self.append(LOGO_SHEET_KEY, LOGO_SHEET_W, LOGO_SHEET_H, rgba);
+        let top = a.height - LOGO_SHEET_H;
+        for i in 0..LOGO_CELLS {
+            let [x, y] = logo_cell_origin(i);
+            a.keys.push(LOGO_KEY + i);
+            a.rects.push([x, top + y, LOGO_CELL, LOGO_CELL]);
+        }
+        Some(a)
     }
 
     /// Adds the `iw` x `ih` RGBA image `src` under `key` below everything else.
@@ -256,10 +346,10 @@ mod tests {
         assert_eq!((a.width, a.height), (BANNER_W, 4 + BANNER_H));
         assert_eq!(a.rgba[0], 0x7F, "icon pixel kept");
         assert_eq!(a.rgba[8 * 4], 0, "padding right of the icon is clear");
-        assert_eq!(a.uv(1), Some([0.0, 0.0, 8.0 / 512.0, 2.0 / 132.0]));
+        assert_eq!(a.uv(1), Some([0.0, 0.0, 8.0 / BANNER_W as f32, 2.0 / (4 + BANNER_H) as f32]));
         assert_eq!(a.aspect(1), 4.0);
-        assert_eq!(a.aspect(BANNER_KEY), 4.0);
-        assert_eq!(a.uv(BANNER_KEY).unwrap()[1], 4.0 / 132.0);
+        assert_eq!(a.aspect(BANNER_KEY), BANNER_W as f32 / BANNER_H as f32);
+        assert_eq!(a.uv(BANNER_KEY).unwrap()[1], 4.0 / (4 + BANNER_H) as f32);
         let only = IconAtlas::with_banner(None);
         assert_eq!((only.width, only.height, only.keys.len()), (BANNER_W, BANNER_H, 1));
     }
@@ -274,6 +364,49 @@ mod tests {
         assert!((a.aspect(NEWS_IMAGE_KEY) - 16.0 / 9.0).abs() < 1e-6);
         assert_eq!(a.rgba[(BANNER_W * BANNER_H * 4) as usize], 9, "picture pixels below the banner");
         assert_eq!(a.rect(NEWS_IMAGE_KEY), Some([0, BANNER_H, NEWS_IMAGE_W, NEWS_IMAGE_H]));
+    }
+
+    fn art_file(w: u32, h: u32, keys: &[u32]) -> Vec<u8> {
+        let mut b = b"G2AM".to_vec();
+        for v in [w, h, keys.len() as u32].iter().chain(keys) {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        for (i, _) in keys.iter().enumerate() {
+            b.extend(std::iter::repeat_n([i as u8 + 1, 0, 0, 255], (w * h) as usize).flatten());
+        }
+        b
+    }
+
+    #[test]
+    fn menu_pictures_go_below_and_bad_files_change_nothing() {
+        let base = || IconAtlas::with_banner(None);
+        let a = base().with_menu_art(&art_file(768, 160, &[art::MAIN, art::CARS]));
+        assert_eq!((a.width, a.height), (768, BANNER_H + 320));
+        assert_eq!(a.rect(art::CARS), Some([0, BANNER_H + 160, 768, 160]));
+        assert_eq!(a.rgba[((BANNER_H + 160) * 768 * 4) as usize], 2, "second picture's pixels");
+        assert_eq!(a.aspect(art::MAIN), 4.8);
+        let plain = base();
+        for bad in [art_file(768, 160, &[art::MAIN])[..100].to_vec(), art_file(768, 160, &[0x55]), b"G2AI".to_vec(), Vec::new()] {
+            let a = base().with_menu_art(&bad);
+            assert_eq!((a.width, a.height, a.keys.len()), (plain.width, plain.height, plain.keys.len()));
+        }
+        assert_eq!(art::for_page("tune"), art::CARS, "cars on the car page");
+        assert_eq!(art::for_page("race_tracks"), art::RACES);
+        assert_eq!(art::for_page("pkg_menu_from_a_server"), art::MAIN);
+    }
+
+    #[test]
+    fn logo_squares_sit_inside_their_sheet() {
+        assert!(IconAtlas::with_banner(None).with_logo_sheet(&[0; 8]).is_none(), "wrong size");
+        let a = IconAtlas::with_banner(None).with_logo_sheet(&vec![0; (LOGO_SHEET_W * LOGO_SHEET_H * 4) as usize]).expect("exact size");
+        let sheet = a.rect(LOGO_SHEET_KEY).unwrap();
+        assert_eq!(sheet, [0, BANNER_H, LOGO_SHEET_W, LOGO_SHEET_H]);
+        assert_eq!(a.rect(LOGO_KEY), Some([0, BANNER_H, LOGO_CELL, LOGO_CELL]));
+        assert_eq!(a.rect(LOGO_KEY + 9), Some([LOGO_CELL, BANNER_H + LOGO_CELL, LOGO_CELL, LOGO_CELL]));
+        let last = a.rect(LOGO_KEY + LOGO_CELLS - 1).unwrap();
+        assert_eq!((last[0] + last[2], last[1] + last[3]), (sheet[2], sheet[1] + sheet[3]));
+        assert_eq!(a.rect(LOGO_KEY + LOGO_CELLS), None);
+        assert_eq!(a.aspect(LOGO_KEY + 3), 1.0);
     }
 
     #[test]

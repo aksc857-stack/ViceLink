@@ -340,13 +340,14 @@ mod d3d12_impl {
         icon_tex: ID3D12Resource,
         icon_staging: Option<ID3D12Resource>,
         icon_size: (u32, u32),
-        /// Where the news picture sits in the icon texture (reserved at startup), if it does.
-        news_rect: Option<[u32; 4]>,
+        /// Where each changing picture ([`SLOT_NEWS`], [`SLOT_LOGOS`]) sits in the icon texture
+        /// (reserved at startup), if it does.
+        dyn_rect: [Option<[u32; 4]>; SLOTS],
         /// Picture generation copied into this texture (0: none; a new device starts blank).
-        news_gen: u32,
+        dyn_gen: [u32; SLOTS],
         /// Upload buffer of the last picture copy, kept until the GPU is surely done with it.
-        news_staging: Option<ID3D12Resource>,
-        news_retire: u8,
+        dyn_staging: [Option<ID3D12Resource>; SLOTS],
+        dyn_retire: [u8; SLOTS],
         srv_heap: ID3D12DescriptorHeap,
         rtv_heap: ID3D12DescriptorHeap,
         rtv_step: u32,
@@ -371,11 +372,20 @@ mod d3d12_impl {
         wake: Arc<RendererWake>,
         cpu: Mutex<CpuOverlayState>,
         gpu: Mutex<Option<GpuState>>,
-        /// The news picture to show (generation, raw RGBA of exactly the reserved size).
-        news_want: Mutex<Option<(u32, Arc<[u8]>)>>,
+        /// The picture to show in each slot (generation, raw RGBA of exactly the reserved size).
+        dyn_want: [Mutex<Option<(u32, Arc<[u8]>)>>; SLOTS],
         /// Generation last copied into the texture (recorded before the draw that shows it).
-        news_uploaded: AtomicU32,
+        dyn_uploaded: [AtomicU32; SLOTS],
     }
+
+    /// Pictures that change while the game runs, each in a place of the icon texture reserved
+    /// at startup: the news picture and the server logo sheet (0.23.0).
+    const SLOTS: usize = 2;
+    const SLOT_NEWS: usize = 0;
+    const SLOT_LOGOS: usize = 1;
+    const SLOT_KEYS: [u32; SLOTS] = [crate::icons::NEWS_IMAGE_KEY, crate::icons::LOGO_SHEET_KEY];
+    const SLOT_SIZES: [(u32, u32); SLOTS] =
+        [(crate::icons::NEWS_IMAGE_W, crate::icons::NEWS_IMAGE_H), (crate::icons::LOGO_SHEET_W, crate::icons::LOGO_SHEET_H)];
 
     impl Default for OverlayRenderer {
         fn default() -> Self {
@@ -415,8 +425,8 @@ mod d3d12_impl {
                     shadow_alpha: DEFAULT_SHADOW_ALPHA,
                 }),
                 gpu: Mutex::new(None),
-                news_want: Mutex::new(None),
-                news_uploaded: AtomicU32::new(0),
+                dyn_want: [Mutex::new(None), Mutex::new(None)],
+                dyn_uploaded: [AtomicU32::new(0), AtomicU32::new(0)],
             }
         }
 
@@ -425,18 +435,34 @@ mod d3d12_impl {
         /// copies it into the slot reserved with `IconAtlas::with_news_image`. `false` (nothing
         /// changes) for any other size or generation 0.
         pub fn set_news_image(&self, generation: u32, rgba: Vec<u8>) -> bool {
-            use crate::icons::{NEWS_IMAGE_H, NEWS_IMAGE_W};
-            if generation == 0 || rgba.len() != (NEWS_IMAGE_W * NEWS_IMAGE_H * 4) as usize {
-                return false;
-            }
-            *self.news_want.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, rgba.into()));
-            true
+            self.set_slot(SLOT_NEWS, generation, rgba)
         }
 
         /// Generation of the news picture last copied to the GPU (0: none yet). Draw it only once
         /// this matches what was handed over, else the slot is still blank.
         pub fn news_image_uploaded(&self) -> u32 {
-            self.news_uploaded.load(Ordering::Acquire)
+            self.dyn_uploaded[SLOT_NEWS].load(Ordering::Acquire)
+        }
+
+        /// Hands over the whole server logo sheet (raw RGBA, exactly
+        /// [`crate::icons::LOGO_SHEET_W`] x [`crate::icons::LOGO_SHEET_H`]), as
+        /// [`Self::set_news_image`] does for the news picture.
+        pub fn set_server_logos(&self, generation: u32, rgba: Vec<u8>) -> bool {
+            self.set_slot(SLOT_LOGOS, generation, rgba)
+        }
+
+        /// Generation of the logo sheet last copied to the GPU (0: none yet).
+        pub fn server_logos_uploaded(&self) -> u32 {
+            self.dyn_uploaded[SLOT_LOGOS].load(Ordering::Acquire)
+        }
+
+        fn set_slot(&self, slot: usize, generation: u32, rgba: Vec<u8>) -> bool {
+            let (w, h) = SLOT_SIZES[slot];
+            if generation == 0 || rgba.len() != (w * h * 4) as usize {
+                return false;
+            }
+            *self.dyn_want[slot].lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, rgba.into()));
+            true
         }
 
         /// Returns the baked 32 KiB glyph atlas.
@@ -672,30 +698,33 @@ mod d3d12_impl {
                 }
             }
 
-            // News picture: after the icon texture's first copy above (same list, in order), and
-            // only when no earlier picture's upload buffer may still be read by the GPU.
-            if gpu.news_retire > 0 {
-                gpu.news_retire -= 1;
-                if gpu.news_retire == 0 {
-                    gpu.news_staging = None;
-                }
-            } else if let (Some(rect), Some((want_gen, px))) =
-                (gpu.news_rect, self.news_want.lock().unwrap_or_else(|e| e.into_inner()).clone())
-                && want_gen != gpu.news_gen
-            {
-                // SAFETY: staging is a fresh UPLOAD buffer sized for `rect`; the copy is recorded
-                // on this command list before the draw, and the buffer lives 8 more frames.
-                match unsafe { create_upload_buffer(&device, &px, rect[2], rect[3], 4) } {
-                    Ok(staging) => {
-                        record_region_upload(cmd_list, &gpu.icon_tex, &staging, DXGI_FORMAT_R8G8B8A8_UNORM, rect, 4);
-                        gpu.news_staging = Some(staging);
-                        gpu.news_retire = 8;
-                        gpu.news_gen = want_gen;
-                        self.news_uploaded.store(want_gen, Ordering::Release);
+            // Changing pictures (news, server logos): after the icon texture's first copy above
+            // (same list, in order), and only when no earlier copy's upload buffer may still be
+            // read by the GPU.
+            for slot in 0..SLOTS {
+                if gpu.dyn_retire[slot] > 0 {
+                    gpu.dyn_retire[slot] -= 1;
+                    if gpu.dyn_retire[slot] == 0 {
+                        gpu.dyn_staging[slot] = None;
                     }
-                    // Not fatal: the panel keeps its text (no picture); not retried for this
-                    // picture, so a failing device is not asked every frame.
-                    Err(_) => gpu.news_gen = want_gen,
+                } else if let (Some(rect), Some((want_gen, px))) =
+                    (gpu.dyn_rect[slot], self.dyn_want[slot].lock().unwrap_or_else(|e| e.into_inner()).clone())
+                    && want_gen != gpu.dyn_gen[slot]
+                {
+                    // SAFETY: staging is a fresh UPLOAD buffer sized for `rect`; the copy is recorded
+                    // on this command list before the draw, and the buffer lives 8 more frames.
+                    match unsafe { create_upload_buffer(&device, &px, rect[2], rect[3], 4) } {
+                        Ok(staging) => {
+                            record_region_upload(cmd_list, &gpu.icon_tex, &staging, DXGI_FORMAT_R8G8B8A8_UNORM, rect, 4);
+                            gpu.dyn_staging[slot] = Some(staging);
+                            gpu.dyn_retire[slot] = 8;
+                            gpu.dyn_gen[slot] = want_gen;
+                            self.dyn_uploaded[slot].store(want_gen, Ordering::Release);
+                        }
+                        // Not fatal: the screen keeps its text (no picture); not retried for this
+                        // picture, so a failing device is not asked every frame.
+                        Err(_) => gpu.dyn_gen[slot] = want_gen,
+                    }
                 }
             }
 
@@ -1123,7 +1152,7 @@ mod d3d12_impl {
             // Icon atlas (t2): `icons.rgba` when loaded, else one transparent texel, so the
             // shader always has a valid texture bound.
             let icons = crate::icons::icon_atlas();
-            let news_rect = icons.as_deref().and_then(|a| a.rect(crate::icons::NEWS_IMAGE_KEY));
+            let dyn_rect = SLOT_KEYS.map(|k| icons.as_deref().and_then(|a| a.rect(k)));
             let (icon_w, icon_h, icon_px): (u32, u32, &[u8]) = match icons.as_deref() {
                 Some(a) => (a.width, a.height, &a.rgba),
                 None => (1, 1, &[0, 0, 0, 0]),
@@ -1171,10 +1200,10 @@ mod d3d12_impl {
                 icon_tex,
                 icon_staging: Some(icon_staging),
                 icon_size: (icon_w, icon_h),
-                news_rect,
-                news_gen: 0,
-                news_staging: None,
-                news_retire: 0,
+                dyn_rect,
+                dyn_gen: [0; SLOTS],
+                dyn_staging: [None, None],
+                dyn_retire: [0; SLOTS],
                 srv_heap,
                 rtv_heap,
                 rtv_step,
@@ -1442,14 +1471,15 @@ mod d3d12_impl {
                 .expect("gpu state with icons");
             assert_eq!(gpu.icon_size, (8, 4));
             assert!(gpu.icon_staging.is_some());
-            assert_eq!(gpu.news_rect, None, "no slot reserved: no picture ever");
+            assert_eq!(gpu.dyn_rect, [None, None], "no slot reserved: no picture ever");
 
             // With the slot reserved at startup, the state knows where the picture goes.
             let blank = vec![0u8; (crate::icons::NEWS_IMAGE_W * crate::icons::NEWS_IMAGE_H * 4) as usize];
             crate::icons::set_icon_atlas(crate::icons::IconAtlas::with_banner(None).with_news_image(&blank).expect("slot"));
             let gpu = create_gpu_state(&dev, &FontAtlas::default_for_platform(), DXGI_FORMAT_R8G8B8A8_UNORM).expect("gpu state with news slot");
-            assert_eq!(gpu.news_rect, Some([0, 128, crate::icons::NEWS_IMAGE_W, crate::icons::NEWS_IMAGE_H]));
-            assert_eq!(gpu.news_gen, 0);
+            let logo_h = crate::icons::icon_atlas().and_then(|a| a.rect(crate::icons::BANNER_KEY)).expect("logo")[3];
+            assert_eq!(gpu.dyn_rect[SLOT_NEWS], Some([0, logo_h, crate::icons::NEWS_IMAGE_W, crate::icons::NEWS_IMAGE_H]));
+            assert_eq!(gpu.dyn_gen, [0; SLOTS]);
             let up = unsafe { create_upload_buffer(&dev, &blank, crate::icons::NEWS_IMAGE_W, crate::icons::NEWS_IMAGE_H, 4) };
             assert!(up.is_ok());
             assert!(unsafe { create_upload_buffer(&dev, &blank[1..], crate::icons::NEWS_IMAGE_W, crate::icons::NEWS_IMAGE_H, 4) }.is_err());
@@ -1546,6 +1576,10 @@ mod d3d12_impl {
             assert!(!r.set_news_image(0, vec![0; n]), "generation 0 means none");
             assert!(r.set_news_image(1, vec![0; n]));
             assert_eq!(r.news_image_uploaded(), 0, "nothing drawn yet");
+            let n = (crate::icons::LOGO_SHEET_W * crate::icons::LOGO_SHEET_H * 4) as usize;
+            assert!(!r.set_server_logos(1, vec![0; n + 1]));
+            assert!(r.set_server_logos(1, vec![0; n]));
+            assert_eq!(r.server_logos_uploaded(), 0);
         }
     }
 }

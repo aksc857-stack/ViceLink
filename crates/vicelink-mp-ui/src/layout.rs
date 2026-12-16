@@ -392,8 +392,8 @@ fn visible_tail_for_input(atlas: &FontAtlas, px: f32, value: &str, max_w: f32) -
 fn banner_height(panel_w: f32, scale: f32) -> f32 {
     if crate::icons::icon_atlas().is_some_and(|a| a.uv(crate::icons::BANNER_KEY).is_some()) {
         let w = panel_w - 16.0 * scale;
-        // Wide panels (0.20.0) get a taller banner so the cropped middle still shows the logo.
-        if panel_w > 900.0 * scale { (w / 6.0).min(150.0 * scale).round() } else { (w / 4.0).min(112.0 * scale).round() }
+        // The logo is drawn whole over the picture (0.23.0), so the header only needs room for it.
+        if panel_w > 900.0 * scale { (w / 7.5).min(176.0 * scale).round() } else { (w / 4.4).min(150.0 * scale).round() }
     } else {
         0.0
     }
@@ -411,9 +411,31 @@ fn menu_frame(b: &mut QuadBuilder<'_>, menu: &Menu, w: f32, content_h: f32, vw: 
     let (x, y) = resolve_panel_origin(menu.placement, w, h, vw, vh, scale);
     t::panel(b, x, y, w, h, t::R_PANEL, t::SURFACE, scale, 255);
     if bh > 0.0 {
-        b.push_image_cover(x + inset, y + inset, w - inset * 2.0, bh, (t::R_CARD * scale).round(), crate::icons::BANNER_KEY);
+        let page = menu.page_stack.last().map_or("root", String::as_str);
+        draw_menu_header(b, x + inset, y + inset, w - inset * 2.0, bh, page, scale);
     }
     (Rect::new(x, y, w, h), Rect::new(x, y + top, w, h - top))
+}
+
+/// The menu header (0.23.0): a scene from the game for this kind of menu (night when the
+/// player's game files gave none), the whole logo centred over it, and the orbit line under it.
+fn draw_menu_header(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, page: &str, scale: f32) {
+    let r = (t::R_CARD * scale).round();
+    let art = crate::icons::art::for_page(page);
+    let has = |k: u32| crate::icons::icon_atlas().is_some_and(|a| a.uv(k).is_some());
+    let pic = if has(art) { Some(art) } else { Some(crate::icons::art::MAIN).filter(|&k| has(k)) };
+    match pic {
+        Some(k) => b.push_image_cover(x, y, w, h, r, k),
+        None => b.push_round_rect(x, y, w, h, r, t::BG),
+    }
+    let lh = (h * 0.84).round();
+    let lw = (lh * crate::icons::icon_atlas().map_or(1.0, |a| a.aspect(crate::icons::BANNER_KEY))).round();
+    b.push_icon_alpha((x + (w - lw) * 0.5).round(), (y + (h - lh) * 0.5).round(), lh, crate::icons::BANNER_KEY, 255);
+    // grad-orbit: magenta, pink, coral, faded at both ends.
+    let (lw2, line) = ((w * 0.5).round(), (2.0 * scale).round().max(1.0));
+    let ly = y + h - line;
+    b.push_hgradient(x, ly, lw2, line, 0.0, t::alpha(t::VL_MAGENTA, 0), t::VL_PINK, false);
+    b.push_hgradient(x + lw2, ly, w - lw2, line, 0.0, t::VL_PINK, t::alpha(t::VL_CORAL, 0), false);
 }
 
 /// Page header: a small rose eyebrow, the title in the display face, a readout on the right and
@@ -953,7 +975,18 @@ fn draw_small_tile(b: &mut QuadBuilder<'_>, x: f32, y: f32, tile_w: f32, tile_h:
 fn draw_hero_card(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, item: &MenuItem, sel: bool, scale: f32) {
     let r = (14.0 * scale).round();
     let pad = (20.0 * scale).round();
-    if sel {
+    // A scene from the game for what the card opens (0.23.0), darker toward the text.
+    let art = crate::icons::art::for_page(&item.id);
+    if crate::icons::icon_atlas().is_some_and(|a| a.uv(art).is_some()) {
+        if sel {
+            b.push_shadow(x, y, w, h, r, (18.0 * scale).round(), 0.0, t::alpha(t::SELECT, 60));
+        }
+        b.push_image_cover(x, y, w, h, r, art);
+        let top = if sel { t::alpha(t::SELECT, 40) } else { t::alpha(t::BG, 70) };
+        b.push_gradient(x, y, w, h, r, top, t::alpha(t::SURFACE_TOKEN, 236));
+        let (line_w, col) = if sel { ((1.5 * scale).max(1.0), t::SELECT_LINE) } else { (scale.max(1.0), t::HAIRLINE) };
+        b.push_outline(x, y, w, h, r, line_w, col);
+    } else if sel {
         b.push_shadow(x, y, w, h, r, (18.0 * scale).round(), 0.0, t::alpha(t::SELECT, 60));
         b.push_gradient(x, y, w, h, r, t::alpha(t::SELECT, 70), t::alpha(t::SELECT, 16));
         b.push_outline(x, y, w, h, r, (1.5 * scale).max(1.0), t::SELECT_LINE);
@@ -979,6 +1012,8 @@ fn draw_hero_card(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, item:
         let ch = (24.0 * scale).round();
         let cw = t::chip_width(b, px, chip, scale);
         let cx = (x + w - pad - cw).max(bx + badge + (8.0 * scale).round());
+        // On a picture the tinted chip gets a night backing, so it stays readable.
+        b.push_round_rect(m(cx, cw), by, cw, ch, (t::R_CHIP * scale).round(), t::alpha(t::BG, 210));
         t::chip(b, m(cx, cw), by, ch, px, chip, if off { t::MUTED } else { chip_color(*level) }, scale);
     }
     let text_w = (w - pad * 2.0).max(40.0);
@@ -1058,7 +1093,10 @@ fn layout_standard_row_revamp(b: &mut QuadBuilder<'_>, x: f32, right_edge: f32, 
     // What sits at the right edge: text (and for a toggle, a switch after it).
     let right_display: Option<(String, Rgba)> = match &item.kind {
         MenuItemKind::Action | MenuItemKind::TextInput(_) => None,
-        MenuItemKind::Submenu { .. } => Some(("\u{203A}".to_owned(), if is_selected { t::ACCENT } else { t::MUTED })),
+        MenuItemKind::Submenu { value, .. } => {
+            let text = if value.is_empty() { "\u{203A}".to_owned() } else { format!("{value}  \u{203A}") };
+            Some((text, if is_selected { t::ACCENT } else if value.is_empty() { t::MUTED } else { t::TEXT2 }))
+        }
         MenuItemKind::Label { value } => (!value.is_empty()).then(|| (value.clone(), t::TEXT)),
         MenuItemKind::Toggle { value, on_text, off_text } => {
             // The switch says on / off; custom words ("Public") are still shown next to it.
@@ -1093,6 +1131,15 @@ fn layout_standard_row_revamp(b: &mut QuadBuilder<'_>, x: f32, right_edge: f32, 
         b.push_icon_tinted(m(x, icon_h), y + ((row_h - icon_h) * 0.5).floor(), icon_h, key, icon_col);
     }
     b.push_text(m(x + icon_w, label_ext.width), ty, item_px, &label, label_col, false);
+    // A small tag after the name ("you", "host"), when the row has room for it.
+    if let Some((chip, level)) = &item.chip {
+        let (cpx, ch) = ((item_px * 0.78).round(), (item_px * 1.35).round());
+        let cw = t::chip_width(b, cpx, chip, scale);
+        let cx = x + icon_w + label_ext.width + (8.0 * scale).round();
+        if cx + cw <= x + inner_w - right_w {
+            t::chip(b, m(cx, cw), y + ((row_h - ch) * 0.5).floor(), ch, cpx, chip, chip_color(*level), scale);
+        }
+    }
 
     let mut rx_end = right_edge;
     if let MenuItemKind::Toggle { value, .. } = item.kind {
@@ -1640,21 +1687,19 @@ fn draw_server_detail(b: &mut QuadBuilder<'_>, card: Rect, e: &ServerEntry, scal
     let w = card.w - pad * 2.0;
     let mut y = card.y + pad;
 
-    // Head: the initial in a rose badge, the name, the host and the version.
-    let badge = (56.0 * scale).round();
-    b.push_round_rect(x, y, badge, badge, (14.0 * scale).round(), t::alpha(t::SELECT, 44));
-    let initial = e.name.chars().find(char::is_ascii_alphanumeric).map_or('#', |c| c.to_ascii_uppercase()).to_string();
-    let ipx = (30.0 * scale).round();
-    let iext = b.atlas.measure_text(ipx, &initial);
-    b.push_text((x + (badge - iext.width) * 0.5).round(), (y + (badge - iext.height) * 0.5).round(), ipx, &initial, t::ACCENT, false);
+    // Head: the server's logo (or its initial), bigger than in the list, the name, the host
+    // and the version.
+    let badge = (72.0 * scale).round();
+    draw_server_logo(b, x, y, badge, e, scale);
     let tx = x + badge + (16.0 * scale).round();
     let tw = (x + w - tx).max(60.0);
     let name_px = (26.0 * scale).round();
     let name = b.atlas.truncate_to_width(name_px, &e.name, tw);
-    b.push_text(tx, y - (1.0 * scale).round(), name_px, &name, t::TEXT, false);
+    let head_y = y + ((badge - (56.0 * scale).round()) * 0.5).round();
+    b.push_text(tx, head_y - (1.0 * scale).round(), name_px, &name, t::TEXT, false);
     let spx = (13.0 * scale).round();
     let chip_h = (20.0 * scale).round();
-    let line2 = y + (36.0 * scale).round();
+    let line2 = head_y + (36.0 * scale).round();
     let mut cx = tx;
     if !e.host_name.is_empty() {
         let host = format!("{} Hosted by {}", crate::icons::icon_char(crate::icons::ui::PERSON), e.host_name);
@@ -1944,10 +1989,37 @@ fn draw_star(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, color: Rgba, scale
     }
 }
 
+/// A server's logo in a `size` square (its picture once fetched and on the GPU, else the
+/// name's first letter or digit on a tinted tile).
+fn draw_server_logo(b: &mut QuadBuilder<'_>, x: f32, y: f32, size: f32, e: &ServerEntry, scale: f32) {
+    if size <= 0.0 {
+        return;
+    }
+    let r = (size * 0.22).round();
+    match e.logo.filter(|&k| crate::icons::icon_atlas().is_some_and(|a| a.uv(k).is_some())) {
+        Some(key) => {
+            b.push_round_rect(x, y, size, size, r, t::SURFACE_2);
+            b.push_image_cover(x, y, size, size, r, key);
+        }
+        None => {
+            b.push_round_rect(x, y, size, size, r, t::alpha(t::SELECT, 44));
+            let initial = e.name.chars().find(|c| c.is_alphanumeric()).map_or('#', |c| c.to_uppercase().next().unwrap_or(c)).to_string();
+            let px = (size * 0.45).round();
+            let ext = b.atlas.measure_text(px, &initial);
+            b.push_text((x + (size - ext.width) * 0.5).round(), (y + (size - ext.height) * 0.5).round(), px, &initial, t::ACCENT, false);
+        }
+    }
+    b.push_outline(x, y, size, size, r, scale.max(1.0), t::HAIRLINE);
+}
+
 /// One server card's contents: name and version chip, a line of facts as chips, the players
 /// with a fill bar, and the ping with signal bars.
 #[allow(clippy::too_many_arguments)]
 fn draw_revamp_server_row(b: &mut QuadBuilder<'_>, name_col_x: f32, players_col_right: f32, ping_col_right: f32, y: f32, row_h: f32, entry: &ServerEntry, enabled: bool, scale: f32) {
+    // The server's logo (or its initial) before both lines (0.23.0).
+    let logo = (40.0 * scale).round().min(row_h - (12.0 * scale).round()).max(0.0);
+    draw_server_logo(b, name_col_x, y + ((row_h - logo) * 0.5).round(), logo, entry, scale);
+    let name_col_x = name_col_x + logo + (12.0 * scale).round();
     let primary_col = if enabled { t::TEXT } else { t::MUTED };
     let name_px = (15.0 * scale).round();
     let sub_px = (11.5 * scale).round();
@@ -1962,9 +2034,7 @@ fn draw_revamp_server_row(b: &mut QuadBuilder<'_>, name_col_x: f32, players_col_
     let chip_h = (18.0 * scale).round();
     let ver_w = ver_tag.as_deref().map_or(0.0, |tag| t::chip_width(b, sub_px, tag, scale) + (10.0 * scale).round());
     let line1_y = y + (9.0 * scale).round();
-    // Server icons are not drawn (the mod has no image decoder): a chip with the name's initial instead.
-    let initial = entry.name.chars().find(char::is_ascii_alphanumeric).map_or('#', |c| c.to_ascii_uppercase()).to_string();
-    let name_x = name_col_x + t::chip(b, name_col_x, line1_y + (1.0 * scale).round(), chip_h, sub_px, &initial, t::TEXT2, scale) + (8.0 * scale).round();
+    let name_x = name_col_x;
     let title = b.atlas.truncate_to_width(name_px, &entry.name, (name_max_w - ver_w - (name_x - name_col_x)).max(60.0));
     b.push_text(name_x, line1_y, name_px, &title, primary_col, false);
     if let Some(tag) = ver_tag.as_deref() {

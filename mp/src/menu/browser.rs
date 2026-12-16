@@ -533,6 +533,11 @@ pub(super) struct BrowserState {
     quick: Option<String>,
     /// In a session: the server picked to switch to (its key), waiting for the confirm.
     switch: Option<String>,
+    /// Server logos fetched this game run (0.23.0), the logo sheet the renderer has drawn, and
+    /// the clock moving logos play by.
+    logos: crate::server_logos::ServerLogos,
+    logos_uploaded: u32,
+    logo_epoch: Option<Instant>,
 }
 
 /// The news is asked for at most this often (opening the list or Refresh).
@@ -831,6 +836,66 @@ impl MpMenuController {
         self.select_browser_key(keep.as_deref());
     }
 
+    /// Logos to fetch for the list on screen, `(server_id, icon_hash)` (marked asked).
+    pub fn take_logo_fetches(&mut self) -> Vec<(String, String)> {
+        if !self.ui.menu.is_open() || self.ui.menu.current_page_id() != "browser" {
+            return Vec::new();
+        }
+        let listed = self.browser.rows.iter().filter_map(|r| Some((r.src.entry.server_id.as_str(), r.src.listing.icon_hash.as_deref()?)));
+        self.browser.logos.to_fetch(listed)
+    }
+
+    /// A fetched logo, or why not (returned for the log).
+    pub fn apply_logo(&mut self, hash: &str, result: Result<Vec<vicelink_icons::logo::Frame>, String>) -> Option<String> {
+        self.browser.logos.apply(hash, result)
+    }
+
+    /// The logo sheet to hand to the renderer, when a logo was added.
+    pub fn take_logo_sheet(&mut self) -> Option<(u32, Vec<u8>)> {
+        self.browser.logos.take_sheet()
+    }
+
+    /// The logo sheet generation the renderer has drawn (logos show from then on).
+    pub fn set_logos_uploaded(&mut self, generation: u32) {
+        self.browser.logos_uploaded = generation;
+    }
+
+    /// The key to draw for `row`'s logo now.
+    fn logo_key(&self, row: &BrowserRow, now: Instant) -> Option<u32> {
+        let hash = row.src.listing.icon_hash.as_deref()?;
+        let ms = self.browser.logo_epoch.map_or(0, |e| now.saturating_duration_since(e).as_millis() as u64);
+        self.browser.logos.key_at(hash, ms, self.browser.logos_uploaded)
+    }
+
+    /// Moves the logos on the list to what they show now (a new frame, or newly drawn).
+    fn refresh_logo_keys(&mut self, now: Instant) {
+        self.browser.logo_epoch.get_or_insert(now);
+        let Some(page) = self.ui.menu.page("browser") else { return };
+        let changes: Vec<(usize, Option<u32>)> = page
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| {
+                let vicelink_mp_ui::MenuItemKind::ServerRow(e) = &item.kind else { return None };
+                let row = self.browser.rows.get(parse_browser_server_item_id(&item.id)?)?;
+                let key = self.logo_key(row, now);
+                (key != e.logo).then_some((i, key))
+            })
+            .collect();
+        if changes.is_empty() {
+            return;
+        }
+        self.ui.with_menu_mut(|m| {
+            if let Some(page) = m.page_mut("browser") {
+                for (i, key) in changes {
+                    if let Some(vicelink_mp_ui::MenuItemKind::ServerRow(e)) = page.items.get_mut(i).map(|it| &mut it.kind) {
+                        e.logo = key;
+                    }
+                }
+            }
+        });
+    }
+
     /// Current formatted rows (all of them, in fetch order).
     pub fn browser_rows(&self) -> &[BrowserRow] {
         &self.browser.rows
@@ -893,6 +958,7 @@ impl MpMenuController {
             return;
         }
         // A note (Copied, why a join didn't start) stays until the next redraw for another reason.
+        self.refresh_logo_keys(now);
         let shown = visible(&self.browser.rows, &self.browser.filters).len();
         let text = self.browser_status_text(shown, now);
         if text != self.browser.status_drawn && !self.browser.noted {
@@ -1015,7 +1081,8 @@ impl MpMenuController {
                 .with_is_full(row.is_full)
                 .with_version_mismatch(row.version_mismatch)
                 .with_badge(if is_here { "You are here" } else { &row.compat.badge }, if is_here { Level::Green as u8 } else { row.compat.level as u8 })
-                .with_details(details);
+                .with_details(details)
+                .with_logo(self.logo_key(row, Instant::now()));
             items.push(MenuItem::server_row_with_label(browser_server_item_id(idx), &row.label, ui_entry));
         }
         self.browser.status_drawn = status;

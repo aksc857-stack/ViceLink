@@ -344,7 +344,7 @@ fn activate_selected_item(menu: &mut Menu) -> Option<UiAction> {
             return None;
         }
         match &item.kind {
-            MenuItemKind::Submenu { target_page } => Some(target_page.clone()),
+            MenuItemKind::Submenu { target_page, .. } => Some(target_page.clone()),
             _ => None,
         }
     };

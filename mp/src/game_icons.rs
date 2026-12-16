@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The icon atlas (`ViceLink\icons.rgba`): built at first run from the player's own game files
 //! (crate `vicelink-icons`), rebuilt when the icon list changes, and the icon key of every weapon
-//! and death cause.
+//! and death cause. The menu header pictures (`ViceLink\menuart.rgba`) are built the same way.
 
 use std::path::{Path, PathBuf};
 
+use vicelink_icons::menu_art::MenuArt;
 use vicelink_icons::{Art, Dict, Icon};
-use vicelink_mp_ui::icons::ui;
+use vicelink_mp_ui::icons::{art, ui};
 
 use crate::weapons::WeaponClass;
 
@@ -128,31 +129,68 @@ fn arg_dirs(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Menu header pictures: scenes from `ttdb_ui.ttpf` by asset key, matched to each kind of menu
+/// (cars on the car pages, the showroom on races...), and where to cut each one.
+pub const MENU_ART: &[MenuArt] = &[
+    MenuArt { key: art::MAIN, pool: 0x06a4_91a1_c9ca_73bb, focus_y: 0.25 },     // helicopter over the harbour
+    MenuArt { key: art::ONLINE, pool: 0x564f_63d7_982e_0992, focus_y: 0.30 },   // downtown towers
+    MenuArt { key: art::COOP, pool: 0x2ab4_e461_c0b0_bca7, focus_y: 0.35 },     // the neon motel
+    MenuArt { key: art::ME, pool: 0x0498_ca57_4883_376c, focus_y: 0.30 },       // the tower pool
+    MenuArt { key: art::PLAYERS, pool: 0x50cd_b368_c2d7_1ab5, focus_y: 0.30 },  // a pool party
+    MenuArt { key: art::RACES, pool: 0x113e_db67_3d75_9192, focus_y: 0.45 },    // a car showroom
+    MenuArt { key: art::CARS, pool: 0x1fcb_d2ba_24e4_43bb, focus_y: 0.55 },     // a red muscle car
+    MenuArt { key: art::DUELS, pool: 0x661e_3582_8840_a22a, focus_y: 0.50 },    // police lights at night
+    MenuArt { key: art::EVENTS, pool: 0x0b7d_cbfc_1c3d_4bd4, focus_y: 0.40 },   // a seaplane
+    MenuArt { key: art::SETTINGS, pool: 0x4e38_76d5_05fb_2cd2, focus_y: 0.45 }, // a roadside diner
+    MenuArt { key: art::CONSOLE, pool: 0x703d_5ca2_af9a_f967, focus_y: 0.40 },  // a market street
+];
+
 /// Reads `icons.rgba` from `data_dir`, building it first when it is missing or out of date.
 /// `log(warn, line)` receives one line per step.
 pub fn load_or_build(data_dir: &Path, larp_root: Option<&Path>, log: &mut dyn FnMut(bool, String)) -> Option<Vec<u8>> {
-    let (path, stamp_path) = (data_dir.join("icons.rgba"), data_dir.join("icons.stamp"));
     let icons = icon_list();
-    let stamp = vicelink_icons::stamp(&icons);
+    let what = format!("{} icons", icons.len());
+    cached_build(data_dir, "icons", &vicelink_icons::stamp(&icons), &what, larp_root, log, &mut |files, l| vicelink_icons::build(files, &icons, l))
+}
+
+/// Reads `menuart.rgba` from `data_dir`, building it first when it is missing or out of date.
+pub fn load_or_build_menu_art(data_dir: &Path, larp_root: Option<&Path>, log: &mut dyn FnMut(bool, String)) -> Option<Vec<u8>> {
+    let what = format!("{} menu pictures", MENU_ART.len());
+    cached_build(data_dir, "menuart", &vicelink_icons::menu_art::stamp(MENU_ART), &what, larp_root, log, &mut |files, l| vicelink_icons::menu_art::build(files, MENU_ART, l))
+}
+
+/// `<name>.rgba` from `data_dir` while `<name>.stamp` matches `stamp`; else built from the game
+/// files and saved. A failed build keeps the old file, if there is one.
+#[allow(clippy::too_many_arguments)]
+fn cached_build(
+    data_dir: &Path,
+    name: &str,
+    stamp: &str,
+    what: &str,
+    larp_root: Option<&Path>,
+    log: &mut dyn FnMut(bool, String),
+    build: &mut dyn FnMut(&vicelink_icons::GameFiles, &mut dyn FnMut(String)) -> Result<Vec<u8>, String>,
+) -> Option<Vec<u8>> {
+    let (path, stamp_path) = (data_dir.join(format!("{name}.rgba")), data_dir.join(format!("{name}.stamp")));
     let current = std::fs::read_to_string(&stamp_path).is_ok_and(|s| s.trim() == stamp);
     if current && let Ok(bytes) = std::fs::read(&path) {
         return Some(bytes);
     }
     let old = std::fs::read(&path).ok();
     let Some(files) = game_dir_candidates(larp_root).iter().find_map(|d| vicelink_icons::GameFiles::in_dir(d)) else {
-        log(true, "[ui] icons: game files not found (game-dir.txt / exe folder); keeping the old icons if any".into());
+        log(true, format!("[ui] {name}: game files not found (game-dir.txt / exe folder); keeping the old file if any"));
         return old;
     };
-    log(false, format!("[ui] icons: building {} icons from {}", icons.len(), files.exe.parent().map_or(String::new(), |p| p.display().to_string())));
+    log(false, format!("[ui] {name}: building {what} from {}", files.exe.parent().map_or(String::new(), |p| p.display().to_string())));
     let t = std::time::Instant::now();
-    match vicelink_icons::build(&files, &icons, &mut |line| log(true, format!("[ui] icons: {line}"))) {
+    match build(&files, &mut |line| log(true, format!("[ui] {name}: {line}"))) {
         Ok(bytes) => {
-            let saved = std::fs::write(&path, &bytes).and_then(|_| std::fs::write(&stamp_path, &stamp));
-            log(saved.is_err(), format!("[ui] icons: built in {} ms{}", t.elapsed().as_millis(), saved.err().map_or(String::new(), |e| format!(", not saved: {e}"))));
+            let saved = std::fs::write(&path, &bytes).and_then(|_| std::fs::write(&stamp_path, stamp));
+            log(saved.is_err(), format!("[ui] {name}: built in {} ms{}", t.elapsed().as_millis(), saved.err().map_or(String::new(), |e| format!(", not saved: {e}"))));
             Some(bytes)
         }
         Err(e) => {
-            log(true, format!("[ui] icons: build failed: {e}; keeping the old icons if any"));
+            log(true, format!("[ui] {name}: build failed: {e}; keeping the old file if any"));
             old
         }
     }
@@ -175,6 +213,31 @@ mod tests {
         assert!(bytes.is_some(), "{lines:?}");
         let warns: Vec<_> = lines.iter().filter(|(w, l)| *w && !l.contains("built in")).collect();
         assert!(warns.is_empty(), "icons not found: {warns:?}");
+    }
+
+    /// Every menu picture builds from real game files.
+    /// `VICELINK_LARP_ROOT=<Larp folder> VICELINK_ICONS_OUT=<folder> cargo test -p vicelink-mp --lib every_menu_picture -- --ignored`
+    #[test]
+    #[ignore = "needs the game files"]
+    fn every_menu_picture_builds_from_the_game_files() {
+        let root = std::path::PathBuf::from(std::env::var("VICELINK_LARP_ROOT").expect("VICELINK_LARP_ROOT"));
+        let out = std::path::PathBuf::from(std::env::var("VICELINK_ICONS_OUT").expect("VICELINK_ICONS_OUT"));
+        let _ = std::fs::remove_file(out.join("menuart.stamp"));
+        let mut lines = Vec::new();
+        let bytes = load_or_build_menu_art(&out, Some(&root), &mut |warn, l| lines.push((warn, l))).expect("built");
+        let warns: Vec<_> = lines.iter().filter(|(w, l)| *w && !l.contains("built in")).collect();
+        assert!(warns.is_empty(), "pictures not found: {warns:?}");
+        let atlas = vicelink_mp_ui::icons::IconAtlas::with_banner(None).with_menu_art(&bytes);
+        assert!(MENU_ART.iter().all(|a| atlas.uv(a.key).is_some()), "every picture is in the atlas");
+    }
+
+    #[test]
+    fn menu_art_keys_are_unique_and_cover_every_kind() {
+        let mut keys: Vec<u32> = MENU_ART.iter().map(|a| a.key).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), MENU_ART.len());
+        assert_eq!(keys, (art::MAIN..=art::CONSOLE).collect::<Vec<_>>(), "one picture per kind of menu");
     }
 
     #[test]

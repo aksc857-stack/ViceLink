@@ -34,12 +34,14 @@ fn servers() -> Vec<ListedServer> {
     let tags = |t: &[&str]| t.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
     vec![
         server(1, "Night Market Roleplay", "Lumi", 16, 16, MP_VERSION, "198.51.100.2:27460", |s| {
+            s.listing.icon_hash = Some("1".repeat(64));
             s.listing.description = text("Serious roleplay downtown. Apply for an account first.");
             s.listing.tags = tags(&["roleplay"]);
             s.listing.uptime_s = Some(6 * 86_400 + 3600);
             s.listing.requires_account = true;
         }),
         server(2, "Sunset Drive Free Roam", "Nova", 12, 32, MP_VERSION, "https://sunset-drive.trycloudflare.com", |s| {
+            s.listing.icon_hash = Some("2".repeat(64));
             s.entry.region = Some("EU-West".into());
             s.listing.description = text("Relaxed free roam on the coast. Races at the pier every evening, no griefing, friendly staff.");
             s.listing.tags = tags(&["freeroam", "chill", "racing"]);
@@ -48,6 +50,7 @@ fn servers() -> Vec<ListedServer> {
             s.listing.peak_today = Some(21);
         }),
         server(3, "Ocean Beach Racing", "Remy", 6, 8, MP_VERSION, "203.0.113.5:27460", |s| {
+            s.listing.icon_hash = Some("3".repeat(64));
             s.entry.region = Some("US-East".into());
             s.listing.description = text("Street races and drift nights. Ask for the password on our page.");
             s.listing.tags = tags(&["racing", "drift"]);
@@ -91,6 +94,41 @@ fn picture() -> Vec<u8> {
         }
     }
     px
+}
+
+/// A made-up server logo: a ring in two colours around a dot (frame `f` turns it).
+fn logo(c1: [u8; 3], c2: [u8; 3], f: usize) -> vicelink_icons::logo::Frame {
+    use vicelink_icons::logo::LOGO_PX;
+    let mut rgba = vec![0u8; LOGO_PX * LOGO_PX * 4];
+    let c = LOGO_PX as f32 / 2.0;
+    for y in 0..LOGO_PX {
+        for x in 0..LOGO_PX {
+            let (dx, dy) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
+            let d = (dx * dx + dy * dy).sqrt();
+            let t = ((dy.atan2(dx) / std::f32::consts::TAU + 0.5 + f as f32 * 0.25) % 1.0).clamp(0.0, 1.0);
+            let col: [u8; 3] = std::array::from_fn(|k| (f32::from(c1[k]) * (1.0 - t) + f32::from(c2[k]) * t) as u8);
+            if (18.0..28.0).contains(&d) || d < 9.0 {
+                rgba[(y * LOGO_PX + x) * 4..][..4].copy_from_slice(&[col[0], col[1], col[2], 255]);
+            }
+        }
+    }
+    vicelink_icons::logo::Frame { rgba, delay_ms: if f > 0 || c1 == [56, 214, 245] { 160 } else { 0 } }
+}
+
+/// The made-up servers' logos (one moving), as if fetched; returns the logo sheet.
+fn add_logos(c: &mut MpMenuController) -> Vec<u8> {
+    for (_, hash) in c.take_logo_fetches() {
+        let frames = match hash.as_bytes()[0] {
+            b'1' => vec![logo([255, 79, 163], [255, 138, 92], 0)],
+            b'2' => vec![logo([255, 195, 77], [255, 79, 163], 0)],
+            _ => (0..4).map(|f| logo([56, 214, 245], [123, 92, 255], f)).collect(),
+        };
+        c.apply_logo(&hash, Ok(frames));
+    }
+    let (generation, sheet) = c.take_logo_sheet().expect("logos");
+    c.set_logos_uploaded(generation);
+    c.browser_tick(std::time::Instant::now(), &mut MenuSideEffects::default());
+    sheet
 }
 
 /// Kai is a friend in the drawn screens (the friend list is global: never in the parallel tests).
@@ -155,6 +193,7 @@ fn with_list(c: &mut MpMenuController) {
     .expect("feed");
     let (seq, _) = c.apply_news(Ok(feed)).expect("picture");
     c.news_image_ready(seq);
+    add_logos(c);
 }
 
 fn select(c: &mut MpMenuController, id: &str) {
@@ -454,7 +493,16 @@ fn render_real_menus() {
     let dir = std::path::PathBuf::from(std::env::var("VICELINK_PREVIEW_DIR").unwrap_or_else(|_| "target/ui-previews".into()));
     std::fs::create_dir_all(&dir).expect("preview dir");
     let icons = std::env::var("VICELINK_PREVIEW_ICONS").ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| IconAtlas::parse(&b));
-    set_icon_atlas(IconAtlas::with_banner(icons).with_news_image(&picture()).expect("picture size"));
+    // VICELINK_PREVIEW_MENU_ART=<menuart.rgba> adds the menu header pictures (0.23.0).
+    let art = std::env::var("VICELINK_PREVIEW_MENU_ART").ok().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+    let logos = {
+        let mut c = controller();
+        c.handle_event(InputEvent::ToggleOpen);
+        c.ui.with_menu_mut(|m| m.page_stack = vec!["root".into(), "online".into(), "browser".into()]);
+        c.apply_browser_result(Ok(servers()));
+        add_logos(&mut c)
+    };
+    set_icon_atlas(IconAtlas::with_banner(icons).with_menu_art(&art).with_logo_sheet(&logos).expect("logo sheet size").with_news_image(&picture()).expect("picture size"));
     WITH_FRIEND.store(true, std::sync::atomic::Ordering::Relaxed);
     // VICELINK_PREVIEW_LANG=ar draws them in Arabic (0.23.0).
     let arabic = std::env::var("VICELINK_PREVIEW_LANG").is_ok_and(|l| l == "ar");

@@ -67,3 +67,33 @@ fn stamp_changes_with_the_icon_list() {
     assert_ne!(stamp(&a), stamp(&b));
     assert_eq!(stamp(&a), stamp(&a));
 }
+
+#[test]
+fn menu_art_is_cut_to_size_and_fades_into_the_panel() {
+    use crate::menu_art::{ART_H, ART_W, tone};
+    // A 1024x512 scene: white top half, black bottom half.
+    let (w, h) = (1024usize, 512usize);
+    let px: Vec<u8> = (0..w * h).flat_map(|i| if i / w < h / 2 { [255u8, 255, 255, 255] } else { [0, 0, 0, 255] }).collect();
+    let out = tone(&px, w, h, 0.0);
+    assert_eq!(out.len(), ART_W * ART_H * 4);
+    assert!(out.chunks(4).all(|p| p[3] == 255), "opaque");
+    let at = |x: usize, y: usize| &out[(y * ART_W + x) * 4..][..3];
+    assert!(at(ART_W / 2, 0)[0] > 150, "the top of the scene stays light: {:?}", at(ART_W / 2, 0));
+    assert_eq!(at(ART_W / 2, ART_H - 1), &[21, 19, 28], "the last row is the panel colour");
+    let stamp = crate::menu_art::stamp(&[crate::menu_art::MenuArt { key: 1, pool: 2, focus_y: 0.5 }]);
+    assert_ne!(stamp, crate::menu_art::stamp(&[crate::menu_art::MenuArt { key: 1, pool: 2, focus_y: 0.4 }]));
+}
+
+/// Catalog index (SparkIV's `texture_<i>`) to asset key, for picking new menu pictures:
+/// `VICELINK_GAME_DIR=<game> VICELINK_TEXTURE_INDEX=274,3310 cargo test -p vicelink-icons asset_keys -- --ignored --nocapture`
+#[test]
+#[ignore = "needs the game files"]
+fn asset_keys_of_catalog_entries() {
+    let game = env_dir("VICELINK_GAME_DIR").expect("VICELINK_GAME_DIR");
+    let mut pool = Pool::open(&GameFiles::in_dir(&game).unwrap().ttpf).unwrap();
+    for i in std::env::var("VICELINK_TEXTURE_INDEX").unwrap_or_default().split(',').filter_map(|s| s.trim().parse::<usize>().ok()) {
+        let key = pool.key_at(i).expect("index in catalog");
+        let readable = pool.mip0(key).map(|(fmt, w, h, b)| bc::decode(fmt, &b, w, h).is_some());
+        eprintln!("texture_{i}: key {key:016x} readable {readable:?}");
+    }
+}

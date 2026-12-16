@@ -30,6 +30,9 @@ pub struct Pool {
     f: File,
     chunks: Vec<Chunk>,
     by_key: HashMap<u64, Tex>,
+    /// Asset keys in catalog order (tests map SparkIV export names to keys).
+    #[cfg_attr(not(test), allow(dead_code))]
+    order: Vec<u64>,
 }
 
 fn u32_at(b: &[u8], o: usize) -> u32 {
@@ -76,6 +79,7 @@ impl Pool {
         }
         let t1 = read_at(&mut f, etpf + 16, t1len)?;
         let mut by_key = HashMap::with_capacity(count);
+        let mut order = Vec::with_capacity(count);
         for i in 0..count {
             let (w0, w1, w2) = (u32_at(&t1, i * 16), u32_at(&t1, i * 16 + 4), u32_at(&t1, i * 16 + 8));
             let tex = Tex {
@@ -87,9 +91,17 @@ impl Pool {
                 mode: w1 >> 23,
                 voff: u64::from(w2 & 0x1F_FFFF) * 4096,
             };
-            by_key.insert(u64_at(&t1, count * 16 + i * 8), tex);
+            let key = u64_at(&t1, count * 16 + i * 8);
+            order.push(key);
+            by_key.insert(key, tex);
         }
-        Ok(Self { f, chunks, by_key })
+        Ok(Self { f, chunks, by_key, order })
+    }
+
+    /// Asset key of catalog entry `i` (SparkIV's `texture_<i>` export order).
+    #[cfg(test)]
+    pub fn key_at(&self, i: usize) -> Option<u64> {
+        self.order.get(i).copied()
     }
 
     /// `(dxgi format, width, height, linear mip-0 blocks)` of the picture with asset `key`.

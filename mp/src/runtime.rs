@@ -294,7 +294,27 @@ fn init_main() {
     // The Vice Link menu banner is built in; it shares the icon texture.
     // The news picture's place is kept blank from the start (filled when one is fetched).
     let atlas = vicelink_mp_ui::icons::IconAtlas::with_banner(icons);
+    // Menu header pictures (0.23.0), from the player's own game files like the icons.
+    let atlas = match crate::game_icons::load_or_build_menu_art(&paths.data_dir, paths.larp_root.as_deref(), &mut |warn, line| {
+        if warn { logger.warn(line) } else { logger.info(line) }
+    }) {
+        Some(bytes) => {
+            let before = atlas.keys.len();
+            let atlas = atlas.with_menu_art(&bytes);
+            match atlas.keys.len() - before {
+                0 => logger.warn("[ui] menuart.rgba is not valid: menu headers show the logo on night".to_string()),
+                n => logger.info(format!("[ui] menu pictures loaded: {n}")),
+            }
+            atlas
+        }
+        None => {
+            logger.info("[ui] no menu pictures: menu headers show the logo on night".to_string());
+            atlas
+        }
+    };
     let blank = vec![0u8; crate::news::IMAGE_BYTES];
+    let blank_logos = vec![0u8; (vicelink_mp_ui::icons::LOGO_SHEET_W * vicelink_mp_ui::icons::LOGO_SHEET_H * 4) as usize];
+    let atlas = atlas.with_logo_sheet(&blank_logos).expect("blank logo sheet has its exact size");
     vicelink_mp_ui::icons::set_icon_atlas(atlas.with_news_image(&blank).expect("blank news picture has its exact size"));
 
     // 3. Load or create `mp.ini`.
@@ -580,6 +600,11 @@ fn run_ui_input_loop(
     let mut news_in_flight = false;
     // Picture handed to the renderer: (feed number, generation); shown once the GPU has it.
     let mut news_upload: Option<(u32, u32)> = None;
+    // Server logos (0.23.0): one thread at a time fetches a round (at most
+    // `server_logos::MAX_FETCH`, one after another); `None` ends the round.
+    type LogoMsg = Option<(String, Result<Vec<vicelink_icons::logo::Frame>, String>)>;
+    let (logo_tx, logo_rx) = std::sync::mpsc::channel::<LogoMsg>();
+    let mut logo_in_flight = false;
     let mut news_gen: u32 = 0;
     // Server Browser pings (0.20.0): answers by round, and the switch that stops an older round.
     let (ping_tx, ping_rx) = std::sync::mpsc::channel::<(u32, usize, crate::net::probe::Answer)>();
@@ -1169,6 +1194,41 @@ fn run_ui_input_loop(
             ctrl.news_image_ready(seq);
             news_upload = None;
         }
+
+        // Server logos for the list on screen.
+        if !logo_in_flight {
+            let want = ctrl.take_logo_fetches();
+            if !want.is_empty() {
+                let master_url = ctrl.config.master_url.clone();
+                let tx = logo_tx.clone();
+                logo_in_flight = std::thread::Builder::new()
+                    .name("mp-server-logos".into())
+                    .spawn(move || {
+                        for (id, hash) in want {
+                            let res = crate::server_logos::fetch(&master_url, &id, &hash);
+                            if tx.send(Some((hash, res))).is_err() {
+                                return;
+                            }
+                        }
+                        let _ = tx.send(None);
+                    })
+                    .is_ok();
+            }
+        }
+        while let Ok(msg) = logo_rx.try_recv() {
+            match msg {
+                Some((hash, res)) => {
+                    if let Some(why) = ctrl.apply_logo(&hash, res) {
+                        logger.warn(format!("[browser] server logo {}: not shown ({why})", &hash[..12.min(hash.len())]));
+                    }
+                }
+                None => logo_in_flight = false,
+            }
+        }
+        if let Some((generation, sheet)) = ctrl.take_logo_sheet() {
+            renderer().set_server_logos(generation, sheet);
+        }
+        ctrl.set_logos_uploaded(renderer().server_logos_uploaded());
 
         // Ping the list just shown (bounded in `net::probe`); a newer list stops the older round.
         if let Some((round, targets)) = ctrl.take_ping_targets() {

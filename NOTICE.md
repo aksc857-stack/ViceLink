@@ -63,6 +63,11 @@ SixM-style resources (docs/MODDING.md) use SixM's resource script code:
 The icon builder (`crates/vicelink-icons`: inflate, BC1/BC3/BC7 decoding, RPF9, ttpf and ztd readers) is a port of SparkIV's readers to Rust. It reads only the player's own game files at run time; nothing from the game is shipped, and the archive keys are read from the player's own game executable.
 - Copyright the SparkIV authors (reditec and contributors), GNU General Public License v3.0 or later, the same licence as Vice Link: see [LICENSE](LICENSE).
 
+### Cairo and Exo 2 (menu fonts)
+The menus use bold instances of **Cairo** (Arabic and Latin body text) and **Exo 2 Black Italic** (titles), built into `ViceLink.dll`. Both are under the SIL Open Font License 1.1.
+- Cairo: Copyright 2009 The Cairo Project Authors (https://github.com/Gue3bara/Cairo). Our files `VLCairoBold.ttf` and `VLCairoExtraBold.ttf` are modified (static instances, presentation forms added to the character map, a wider space; `tools/fonts/make_vl_cairo.py`) and renamed "VL Cairo". Licence: [crates/vicelink-mp-ui/assets/fonts/OFL-Cairo.txt](crates/vicelink-mp-ui/assets/fonts/OFL-Cairo.txt)
+- Exo 2: Copyright 2013 The Exo 2 Project Authors (https://github.com/googlefonts/Exo-2.0), unmodified. Licence: [crates/vicelink-mp-ui/assets/fonts/OFL-Exo2.txt](crates/vicelink-mp-ui/assets/fonts/OFL-Exo2.txt)
+
 ### cloudflared (Cloudflare Tunnel client)
 Release packages bundle the unmodified official `cloudflared` executable by **Cloudflare, Inc.** under the Apache License 2.0 so co-op hosts can share a `trycloudflare.com` link without revealing their public IP address.
 - Copyright Cloudflare, Inc.

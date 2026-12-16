@@ -677,6 +677,9 @@ pub struct ServerEntry {
     pub badge_level: u8,
     /// Everything else the two-pane browser's detail panel shows (0.20.0).
     pub details: Box<ServerDetails>,
+    /// The server's logo to draw now: an icon-atlas key (`icons::LOGO_KEY + square`; a moving
+    /// logo's key changes with its frames). `None` shows the name's initial (0.23.0).
+    pub logo: Option<u32>,
 }
 
 /// What the two-pane Server Browser shows about the selected server (0.20.0). Text is already
@@ -774,7 +777,13 @@ impl ServerEntry {
             badge: String::new(),
             badge_level: 0,
             details: Box::default(),
+            logo: None,
         }
+    }
+
+    pub fn with_logo(mut self, logo: Option<u32>) -> Self {
+        self.logo = logo;
+        self
     }
 
     pub fn with_details(mut self, details: ServerDetails) -> Self {
@@ -1060,7 +1069,8 @@ pub enum MenuItemKind {
     /// Triggers a [`UiAction::Triggered`] event on `Select`.
     Action,
     /// Pushes another page onto the navigation stack on `Select`.
-    Submenu { target_page: String },
+    /// `value` sits before the arrow (a player's ping); empty: the arrow alone.
+    Submenu { target_page: String, value: String },
     /// Read-only non-selectable informational row.
     Label { value: String },
     /// Boolean toggle displaying `on_text` / `off_text` (e.g. `"On"` / `"Off"`).
@@ -1118,6 +1128,7 @@ impl MenuItem {
             chip: None,
             kind: MenuItemKind::Submenu {
                 target_page: target_page.into(),
+                value: String::new(),
             },
         }
     }
@@ -1251,6 +1262,15 @@ impl MenuItem {
     }
 
     /// A status chip on the card (`"Free"`, `"Taken by Kai"`; see [`Self::chip`] for colours).
+    /// The text at the right of a submenu or label row (a submenu keeps its arrow after it).
+    pub fn with_value(mut self, text: impl Into<String>) -> Self {
+        match &mut self.kind {
+            MenuItemKind::Submenu { value, .. } | MenuItemKind::Label { value } => *value = text.into(),
+            _ => {}
+        }
+        self
+    }
+
     pub fn with_chip(mut self, text: impl Into<String>, level: u8) -> Self {
         self.chip = Some((text.into(), level));
         self
@@ -1266,7 +1286,7 @@ impl MenuItem {
     pub fn right_text(&self) -> Option<String> {
         match &self.kind {
             MenuItemKind::Action => None,
-            MenuItemKind::Submenu { .. } => Some(">".into()),
+            MenuItemKind::Submenu { value, .. } => Some(if value.is_empty() { ">".into() } else { format!("{value} >") }),
             MenuItemKind::Label { value } => {
                 if value.is_empty() {
                     None
