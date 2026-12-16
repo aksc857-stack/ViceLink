@@ -191,6 +191,7 @@ pub fn start_header(paths: &MpPaths, config: &MpConfig) -> String {
     ));
     s.push_str(&format!("  launcher: {}\n", launcher_line(paths.larp_root.is_some())));
     s.push_str(&format!("  mods folder: {}\n", mods_folder_line(&paths.dll_dir)));
+    s.push_str(&format!("  modsdk: {}\n", modsdk_line(&loader_modules())));
     s.push_str(&format!("  OS: {}\n", vicelink_diag::sysinfo::os_line()));
     s.push_str(&format!("  CPU: {}\n", vicelink_diag::sysinfo::cpu_line()));
     s.push_str(&format!("  RAM: {}\n", vicelink_diag::sysinfo::ram_line()));
@@ -283,7 +284,25 @@ fn mods_folder_line(dir: &Path) -> String {
     files.iter().map(|(n, len)| format!("{n} ({})", size_text(*len))).collect::<Vec<_>>().join(", ")
 }
 
-/// Loaded module names that look like a launcher's (`larp`, `vodka`), the process exe excluded.
+/// GTAHub modsdk next to us (0.23.0, the plan's D2): loaded or not, and how many mods its folder
+/// (`%LOCALAPPDATA%\\larp\\mods\\modsdk\\mods`) holds. Both run together: our hooks chain behind
+/// any it put first (see `pose/frame.rs`), and we claim nothing for ourselves alone.
+fn modsdk_line(modules: &[String]) -> String {
+    let loaded: Vec<&String> = modules.iter().filter(|m| m.to_ascii_lowercase().contains("modsdk")).collect();
+    let folder = std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("larp").join("mods").join("modsdk").join("mods"));
+    let mods = folder.as_deref().and_then(|f| std::fs::read_dir(f).ok()).map(|d| d.filter_map(Result::ok).filter(|e| e.path().is_dir()).count());
+    match (loaded.is_empty(), mods) {
+        (true, None) => "not found".into(),
+        (true, Some(n)) => format!("not loaded (its folder has {n} mods)"),
+        (false, n) => format!(
+            "loaded ({}){}: running side by side",
+            loaded.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", "),
+            n.map_or(String::new(), |n| format!(", {n} mods in its folder"))
+        ),
+    }
+}
+
+/// Loaded module names that look like a launcher's (`larp`, `vodka`) or modsdk's, the process exe excluded.
 #[cfg(windows)]
 fn loader_modules() -> Vec<String> {
     use windows_sys::Win32::Foundation::HMODULE;
@@ -306,7 +325,7 @@ fn loader_modules() -> Vec<String> {
         let len = unsafe { K32GetModuleBaseNameW(GetCurrentProcess(), m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
         let name = String::from_utf16_lossy(&buf[..len.min(buf.len())]);
         let low = name.to_ascii_lowercase();
-        if low.contains("larp") || low.contains("vodka") {
+        if low.contains("larp") || low.contains("vodka") || low.contains("modsdk") {
             out.push(name);
         }
     }

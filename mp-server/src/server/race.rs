@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use vicelink_mp_proto::caps;
 
-use super::zone::WORLD;
+use super::dimension::WORLD;
 use super::{Datagram, Server};
 use crate::scripts::race_what;
 use crate::session_events::{
@@ -89,7 +89,7 @@ const NO_ANSWER: &str = "no answer";
 const WATCH_EVERY: Duration = Duration::from_millis(250);
 const STANDINGS_EVERY: Duration = Duration::from_secs(1);
 /// Race zones are this plus the race number.
-const ZONE_BASE: u32 = 0x5243_0000;
+const DIMENSION_BASE: u32 = 0x5243_0000;
 /// Grid: first row this far behind the start line, rows this far apart, columns either side.
 const GRID_BACK_M: f32 = 6.0;
 const GRID_ROW_M: f32 = 8.0;
@@ -256,7 +256,7 @@ impl Racer {
 #[derive(Clone, Debug)]
 pub struct Race {
     pub id: u32,
-    pub zone: u32,
+    pub dimension: u32,
     pub track: Track,
     pub laps: u8,
     pub kind: u8,
@@ -496,13 +496,13 @@ impl Server {
         }
         let id = self.races.next_id;
         self.races.next_id = self.races.next_id.wrapping_add(1).max(1);
-        let zone = if kind == race_kind::QUICK { WORLD } else { ZONE_BASE + id };
+        let dimension = if kind == race_kind::QUICK { WORLD } else { DIMENSION_BASE + id };
         let arrive_by = now + ARRIVE_TTL;
         let mut me = Racer::new(sender, 0, arrive_by);
         me.ready = kind == race_kind::QUICK;
         self.races.running.push(Race {
             id,
-            zone,
+            dimension,
             track,
             laps,
             kind,
@@ -545,9 +545,9 @@ impl Server {
         let Some(ri) = self.race_new(sender, track, laps, kind, public, now) else {
             return self.tell(sender, &format!("{MAX_RACES} races are on already; wait for one to end"), now);
         };
-        let (rid, zone, tname) = (self.races.running[ri].id, self.races.running[ri].zone, self.races.running[ri].track.name.clone());
+        let (rid, zone, tname) = (self.races.running[ri].id, self.races.running[ri].dimension, self.races.running[ri].track.name.clone());
         self.cfg.logger.info(format!("[race] {} opened race {rid} on '{tname}' ({}{})", self.name_of(sender), if laps == 0 { "sprint".into() } else { format!("{laps} laps") }, if public { ", public" } else { "" }));
-        let mut out = self.set_zone(sender, zone, now);
+        let mut out = self.set_dimension(sender, zone, now);
         out.extend(self.scripts_on_race(race_what::OPEN, rid, sender, i32::from(public), 0, &tname, "", now));
         out.extend(self.send_track(ri, sender, now));
         if public {
@@ -563,7 +563,7 @@ impl Server {
         let r = &self.races.running[ri];
         let secs = r.created.checked_add(PUBLIC_WINDOW).map_or(0, |e| e.saturating_duration_since(now).as_secs()) as u16;
         let ev = encode_race_public(r.id, r.organizer, r.racers.len() as u8, MAX_RACERS as u8, secs, r.track.points[0], &r.track.name);
-        let to: Vec<u16> = self.clients.iter().filter(|c| c.zone == WORLD).map(|c| c.id).collect();
+        let to: Vec<u16> = self.clients.iter().filter(|c| c.dimension == WORLD).map(|c| c.id).collect();
         let mut out = Vec::new();
         for id in to {
             if self.race_busy(id).is_none() {
@@ -760,7 +760,7 @@ impl Server {
             return self.tell(sender, &format!("Be within {QUICK_NEAR_M:.0} m of the organizer to join a quick race"), now);
         }
         let quick = r.kind == race_kind::QUICK;
-        let (slot, zone, rid, org) = (r.free_slot(), r.zone, r.id, r.organizer);
+        let (slot, zone, rid, org) = (r.free_slot(), r.dimension, r.id, r.organizer);
         let mut racer = Racer::new(sender, slot, now + ARRIVE_TTL);
         racer.ready = quick;
         let race = &mut self.races.running[ri];
@@ -768,7 +768,7 @@ impl Server {
         race.invites.remove(&sender);
         let me = self.name_of(sender);
         self.cfg.logger.info(format!("[race] {me} joined race {rid}"));
-        let mut out = self.set_zone(sender, zone, now);
+        let mut out = self.set_dimension(sender, zone, now);
         out.extend(self.send_track(ri, sender, now));
         out.extend(self.tell(org, &format!("{me} joined the race"), now));
         out.extend(self.send_lobby(ri, now));
@@ -901,7 +901,7 @@ impl Server {
         let name = self.name_of(id);
         self.cfg.logger.info(format!("[race] race {rid}: {name} out ({why})"));
         let mut out = self.send_race(id, encode_race_end(rid, why), now);
-        out.extend(self.set_zone(id, WORLD, now));
+        out.extend(self.set_dimension(id, WORLD, now));
         // The organizer leaving before the start: the longest-waiting racer takes over.
         if org == id
             && let Some(next) = self.races.running[ri].racers.first().map(|x| x.id)
@@ -947,7 +947,7 @@ impl Server {
                 None => format!("{reason}. You did not finish"),
             };
             out.extend(self.send_race(x.id, encode_race_end(r.id, &line), now));
-            out.extend(self.set_zone(x.id, WORLD, now));
+            out.extend(self.set_dimension(x.id, WORLD, now));
         }
         for (&id, (until, why)) in &r.invites {
             if why.is_none() && now < *until {
@@ -1168,10 +1168,10 @@ impl Server {
         racer.out_since = None;
         racer.quiet_until = Some(now + BACK_QUIET);
         let next = racer.next as u16;
-        let (rid, zone) = (self.races.running[ri].id, self.races.running[ri].zone);
+        let (rid, zone) = (self.races.running[ri].id, self.races.running[ri].dimension);
         self.races.running[ri].racers.push(racer);
         self.cfg.logger.info(format!("[race] race {rid}: {} is back", self.name_of(id)));
-        let mut out = self.set_zone(id, zone, now);
+        let mut out = self.set_dimension(id, zone, now);
         out.extend(self.send_track(ri, id, now));
         out.extend(self.send_race(id, encode_race_back(rid, next), now));
         out
@@ -1508,8 +1508,8 @@ mod tests {
             assert!(session(&out, 2).iter().any(|e| matches!(e, SessionEvent::RaceGrid { race, .. } if *race == rid)));
             assert!(session(&out, 1).iter().any(|e| matches!(e, SessionEvent::RaceLobby { players, .. } if players.contains(&(b, race_status::ON_WAY)) && players.contains(&(c, race_status::PENDING)))));
             let _ = s.say(3, "/race yes");
-            assert_eq!(s.srv.zone_of(b), s.srv.zone_of(a));
-            assert_eq!(s.srv.zone_of(d), WORLD);
+            assert_eq!(s.srv.dimension_of(b), s.srv.dimension_of(a));
+            assert_eq!(s.srv.dimension_of(d), WORLD);
             // Not at the grid: not ready.
             let out = s.say(3, "/race ready");
             assert!(has_line(&out, 3, "grid first"));
@@ -1558,7 +1558,7 @@ mod tests {
                 }
             }
             assert!(s.srv.races.running.is_empty());
-            assert!([a, b, c].iter().all(|id| s.srv.zone_of(*id) == WORLD));
+            assert!([a, b, c].iter().all(|id| s.srv.dimension_of(*id) == WORLD));
             assert_eq!(s.srv.races.book.best.get("test").map(|(_, who)| who.as_str()), Some("Bo"));
         }
 
@@ -1610,7 +1610,7 @@ mod tests {
             let _ = s.say(2, "/race no");
             let out = s.tick();
             assert!(session(&out, 1).iter().any(|e| matches!(e, SessionEvent::RaceEnd { reason, .. } if reason.contains("nobody else is coming"))), "{:?}", session(&out, 1));
-            assert_eq!(s.srv.zone_of(a), WORLD);
+            assert_eq!(s.srv.dimension_of(a), WORLD);
             // Third no from the same player: no more invitations from Ana for a while.
             for _ in 0..2 {
                 s.later(31_000);
@@ -1648,7 +1648,7 @@ mod tests {
             s.later(15_000);
             let out = s.tick();
             assert!(session(&out, 3).iter().any(|e| matches!(e, SessionEvent::RaceEnd { reason, .. } if reason.contains("didn't reach the start"))), "Cy never came");
-            assert_eq!(s.srv.zone_of(c), WORLD);
+            assert_eq!(s.srv.dimension_of(c), WORLD);
             assert!(session(&out, 1).iter().any(|e| matches!(e, SessionEvent::RaceEnd { reason, .. } if reason.contains("nobody else is coming"))), "Ana alone: called off");
             assert!(s.srv.races.running.is_empty());
             // A public race nobody joins ends when its window closes.
@@ -1744,7 +1744,7 @@ mod tests {
             s.later(10_000);
             let b2 = s.join(5, "Bo");
             assert_eq!(s.srv.races.of(b2).and_then(|r| r.racer(b2)).map(|r| r.next), Some(1), "back with checkpoint 0 passed");
-            assert_eq!(s.srv.zone_of(b2), s.srv.zone_of(a));
+            assert_eq!(s.srv.dimension_of(b2), s.srv.dimension_of(a));
         }
 
         #[test]
@@ -1757,7 +1757,7 @@ mod tests {
             let out = s.say(1, "/race invite Old");
             assert!(has_line(&out, 1, "Old: can't race (older mod)"), "{:?}", lines(&out, 1));
             let _ = s.say(1, "/race leave");
-            assert_eq!(s.srv.zone_of(a), WORLD);
+            assert_eq!(s.srv.dimension_of(a), WORLD);
             let _ = s.say(1, "/race new Dock Run");
             let out = s.say(1, "/race point");
             assert!(has_line(&out, 1, "Point 1 added (the start line)"));

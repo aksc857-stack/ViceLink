@@ -57,7 +57,7 @@ fn setup(tag: &str, extra: &[(&str, &[(&str, &str)])]) -> Setup {
 }
 
 fn ana() -> ResPlayer {
-    ResPlayer { id: 1, name: "Ana".into(), key: "fluxer:1".into(), zone: 0, pos: Some([0.0, 0.0, 30.0]), admin: false, runs_scripts: true }
+    ResPlayer { id: 1, name: "Ana".into(), key: "fluxer:1".into(), dimension: 0, pos: Some([0.0, 0.0, 30.0]), admin: false, runs_scripts: true }
 }
 
 fn notices(actions: &[ResAction]) -> Vec<String> {

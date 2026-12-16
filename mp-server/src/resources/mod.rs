@@ -23,7 +23,7 @@ mod off {
         pub id: u16,
         pub name: String,
         pub key: String,
-        pub zone: u32,
+        pub dimension: u32,
         pub pos: Option<[f32; 3]>,
         pub admin: bool,
         pub runs_scripts: bool,

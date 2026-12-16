@@ -30,7 +30,7 @@ pub struct ResPlayer {
     pub name: String,
     /// Private key the server knows them by (`fluxer:<id>` or `name:<name>`); empty until known.
     pub key: String,
-    pub zone: u32,
+    pub dimension: u32,
     pub pos: Option<[f32; 3]>,
     pub admin: bool,
     /// Their mod runs client scripts (`caps::RESOURCES`).
@@ -616,7 +616,8 @@ fn start_message(res: &manifest::Resource) -> Json {
 
 /// A server player record; `full` adds the position (not in `player_joined` / `player_left`).
 fn player_json(p: &ResPlayer, full: bool) -> Json {
-    let mut j = json!({ "id": p.id, "name": p.name, "key": p.key, "zone": p.zone });
+    // `zone` is the older name of `dimension` (kept: scripts written for 0.23.0 betas read it).
+    let mut j = json!({ "id": p.id, "name": p.name, "key": p.key, "dimension": p.dimension, "zone": p.dimension });
     if full {
         if let Some([x, y, z]) = p.pos {
             j["pos"] = json!({ "x": x, "y": y, "z": z });

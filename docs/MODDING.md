@@ -69,7 +69,7 @@ Paths are relative, inside the folder, with `/`. Scripts load in list order.
 | | Vice Link |
 |:--|:--|
 | Shared | `resource`, `SERVER`, `CLIENT`, `print`, `now`, `on`, `emit`, `net.on`, `register_command`, `set_timeout`, `set_interval`, `clear_timer`, `json.encode`, `json.decode` |
-| Server | `players`, `player` (`id`, `name`, `key`, `zone`, `pos`, `car` is always `false`), `net.emit` (`-1` for everyone), `notice`, `kick`, `is_admin` (Admin and Owner, and the console), `commands`, `execute`, `store.get`, `store.set`, `db.run`, `db.all`, `db.one`, `db.scalar`, `db.insert`, `db.transaction`, `db.NULL`, `world.get`, `world.watch` |
+| Server | `players`, `player` (`id`, `name`, `key`, `dimension` (`zone` is an older name for it), `pos`, `car` is always `false`), `net.emit` (`-1` for everyone), `notice`, `kick`, `is_admin` (Admin and Owner, and the console), `commands`, `execute`, `store.get`, `store.set`, `db.run`, `db.all`, `db.one`, `db.scalar`, `db.insert`, `db.transaction`, `db.NULL`, `world.get`, `world.watch` |
 | Client | `me`, `players`, `player`, `roster_session`, `net.emit`, `commands`, `files.read`, `ui.notify` (a Vice Link notice), `teleport.to` (through the sky camera), `waypoint` |
 | Events | `resource_started`, `resource_stopping`, `player_joined`, `player_left`, `player_died` (server), `tick` (client, every frame), `server_notice` (client) |
 
@@ -81,7 +81,7 @@ or handles `false` goes on. The log names them once per resource:
 | Not on Vice Link yet | Why |
 |:--|:--|
 | `spawn_car`, `remove_held_car`, `remove_object` | Vice Link's shared cars are made by a player's game; the server can't make one yet. |
-| `set_zone`, `set_zone_ambient` | Vice Link's zones are for races only. |
+| `set_zone`, `set_zone_ambient` | Vice Link's dimensions (separate copies of the world, called zones before 0.23.0) are for races only. |
 | `world.set_time`, `set_weather`, `set_traffic`, `set_people`, `set_minute_ms` | Each game keeps its own clock and weather. `world.get()` gives SixM's "none" values. |
 | `give_weapon`, `moderate`, `voice.*`, `chat.*` | Vice Link has its own commands for these (`/give`, `/kick`, `/ban`, voice chat). |
 | `impact` (hit veto), `player_respawned`, `world.area` and the other logical areas | Not connected to Vice Link's PvP and position checks yet. |

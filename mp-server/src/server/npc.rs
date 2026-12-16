@@ -120,7 +120,7 @@ impl Server {
     /// Takes part in zones: needs the full shared world (0.18.0) too, so an older mod keeps its
     /// own people and cars instead of getting entities it can't decode.
     fn npc_client(&self, idx: usize) -> bool {
-        self.npc_client_any_zone(idx) && self.clients[idx].zone == super::zone::WORLD
+        self.npc_client_any_zone(idx) && self.clients[idx].dimension == super::dimension::WORLD
     }
 
     /// Takes part in street people and cars when in the shared world (any zone).

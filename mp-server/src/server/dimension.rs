@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Zones (0.21.0): separate parts of one server's world, for races. Everyone joins zone
+//! Dimensions (0.21.0; called zones until 0.23.0, MTA's word now; the wire names `ZoneState`,
+//! `ZoneShown`, `ZoneHidden` stay): separate parts of one server's world, for races. Everyone joins
+//! dimension
 //! [`WORLD`]. Player and car states, poses, voice and actions (hits, deaths, vehicle events)
 //! only pass between players in the same zone; chat, friend ids and looks pass everywhere, and
 //! the player list keeps everyone.
@@ -24,19 +26,19 @@ use crate::session_events::{encode_player_joined, encode_player_left, encode_zon
 pub const WORLD: u32 = 0;
 
 /// Events that still reach players in other zones: chat and what the player list needs.
-pub fn crosses_zones(p: &EventPayload) -> bool {
+pub fn crosses_dimensions(p: &EventPayload) -> bool {
     matches!(p, EventPayload::Chat { .. } | EventPayload::FriendId { .. } | EventPayload::PedLooks(_))
 }
 
 impl Server {
-    pub(super) fn zone_of(&self, id: u16) -> u32 {
-        self.clients.iter().find(|c| c.id == id).map_or(WORLD, |c| c.zone)
+    pub(super) fn dimension_of(&self, id: u16) -> u32 {
+        self.clients.iter().find(|c| c.id == id).map_or(WORLD, |c| c.dimension)
     }
 
     /// Moves player `id` to `zone`. Returns what to send; nothing when already there or unknown.
-    pub(super) fn set_zone(&mut self, id: u16, zone: u32, now: Instant) -> Vec<Datagram> {
+    pub(super) fn set_dimension(&mut self, id: u16, zone: u32, now: Instant) -> Vec<Datagram> {
         let Some(idx) = self.clients.iter().position(|c| c.id == id) else { return Vec::new() };
-        let old = self.clients[idx].zone;
+        let old = self.clients[idx].dimension;
         if old == zone {
             return Vec::new();
         }
@@ -45,12 +47,12 @@ impl Server {
             // No street people or cars of theirs, and none of the world's for them.
             out.extend(self.npc_on_leave(id, now));
         }
-        let peers = |s: &Self, z: u32| -> Vec<usize> { (0..s.clients.len()).filter(|&i| i != idx && s.clients[i].zone == z).collect() };
+        let peers = |s: &Self, z: u32| -> Vec<usize> { (0..s.clients.len()).filter(|&i| i != idx && s.clients[i].dimension == z).collect() };
         for i in peers(self, old) {
             self.hide_from(i, idx);
             self.hide_from(idx, i);
         }
-        self.clients[idx].zone = zone;
+        self.clients[idx].dimension = zone;
         // Rates start afresh both ways (what they last got of each other no longer applies).
         self.clients[idx].last_pose_relay.clear();
         self.clients[idx].last_state_relay.clear();
@@ -77,9 +79,9 @@ impl Server {
     }
 
     /// A newcomer (in [`WORLD`]) and the players in other zones are told of each other's absence.
-    pub(super) fn hide_other_zones(&mut self, new_idx: usize, now: Instant) -> Vec<Datagram> {
-        let zone = self.clients[new_idx].zone;
-        let away: Vec<usize> = (0..self.clients.len()).filter(|&i| i != new_idx && self.clients[i].zone != zone).collect();
+    pub(super) fn hide_other_dimensions(&mut self, new_idx: usize, now: Instant) -> Vec<Datagram> {
+        let zone = self.clients[new_idx].dimension;
+        let away: Vec<usize> = (0..self.clients.len()).filter(|&i| i != new_idx && self.clients[i].dimension != zone).collect();
         let mut out = Vec::new();
         for i in away {
             self.hide_from(i, new_idx);
@@ -143,7 +145,7 @@ mod tests {
         for (n, x) in [(1, 0.0), (2, 3.0), (3, 6.0)] {
             let _ = at(&mut srv, n, [x, 0.0, 0.0], 10, t);
         }
-        let out = srv.set_zone(b, 0x5243_0001, t);
+        let out = srv.set_dimension(b, 0x5243_0001, t);
         assert!(session(&out, 1).contains(&SessionEvent::ZoneHidden { player: b }), "a race-aware mod hears 'hidden'");
         assert!(session(&out, 2).contains(&SessionEvent::ZoneHidden { player: a }));
         assert!(session(&out, 3).iter().any(|e| matches!(e, SessionEvent::PlayerLeft { player_id, .. } if *player_id == b)), "an older mod hears 'left'");
@@ -155,20 +157,20 @@ mod tests {
         assert!(out.is_empty(), "the racer's states reach nobody in the world");
         let out = say(&mut srv, 1, 0, "hello all", t1);
         assert!(events(&out, 2).iter().any(|e| matches!(&e.payload, EventPayload::Chat { text } if text == "hello all")), "chat crosses zones");
-        let out = srv.set_zone(b, WORLD, t1);
+        let out = srv.set_dimension(b, WORLD, t1);
         assert!(session(&out, 1).contains(&SessionEvent::ZoneShown { player: b }));
         assert!(session(&out, 3).iter().any(|e| matches!(e, SessionEvent::PlayerJoined { player_id, .. } if *player_id == b)));
         // A newcomer does not see a racer.
-        let _ = srv.set_zone(b, 7, t1);
+        let _ = srv.set_dimension(b, 7, t1);
         let late = Instant::now();
         let _d = join(&mut srv, 4, "Di", all, late);
-        assert_eq!(srv.zone_of(b), 7);
+        assert_eq!(srv.dimension_of(b), 7);
     }
 
     #[test]
     fn only_chat_friend_ids_and_looks_cross_zones() {
-        assert!(crosses_zones(&EventPayload::Chat { text: "hi".into() }));
-        assert!(crosses_zones(&EventPayload::FriendId { id: 1 }));
-        assert!(!crosses_zones(&EventPayload::ZoneState { owner_id: 1, followers: 0 }));
+        assert!(crosses_dimensions(&EventPayload::Chat { text: "hi".into() }));
+        assert!(crosses_dimensions(&EventPayload::FriendId { id: 1 }));
+        assert!(!crosses_dimensions(&EventPayload::ZoneState { owner_id: 1, followers: 0 }));
     }
 }

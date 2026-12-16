@@ -51,7 +51,7 @@ mod staff;
 mod script_hooks; // owner scripts (Phase 7): every hook below is one `scripts_*` call
 mod resource_hooks; // SixM-style Luau resources (docs/MODDING.md): the `res_*` calls
 mod weapon_names;
-mod zone; // parts of the world for races (0.21.0)
+mod dimension; // parts of the world for races (0.21.0)
 mod race; // races (0.21.0)
 #[cfg(test)]
 mod testkit;
@@ -180,8 +180,8 @@ pub struct Client {
     pub econ: economy::PlayerEcon,
     /// Staff tools: invisible, kills/deaths, report badge (0.20.0).
     pub tools: moderation::ClientTools,
-    /// Part of the world this player is in ([`zone::WORLD`] unless racing, 0.21.0).
-    pub zone: u32,
+    /// Part of the world this player is in ([`dimension::WORLD`] unless racing, 0.21.0).
+    pub dimension: u32,
     /// Sent to a spot by the server (0.23.0, the plan's sync context): until a state arrives near
     /// it, or the time runs out, the states still on their way from the old spot are dropped (not
     /// kept, not relayed), so nobody sees the player jump back.
@@ -929,7 +929,7 @@ impl Server {
             packets_rx: 1,
             econ: economy::PlayerEcon::default(),
             tools: moderation::ClientTools::default(),
-            zone: zone::WORLD,
+            dimension: dimension::WORLD,
             fence: None,
             last_state_stamp: (0, 0),
             far_sent: (None, HashMap::new()),
@@ -1032,7 +1032,7 @@ impl Server {
             }
         }
         // Players racing elsewhere (0.21.0 zones): out of sight both ways, still in the list.
-        out.extend(self.hide_other_zones(new_idx, now));
+        out.extend(self.hide_other_dimensions(new_idx, now));
         if flush_new {
             out.extend(self.flush_reliable_for(new_idx, now));
         }
@@ -1300,12 +1300,12 @@ impl Server {
             (c.id, c.pos())
         };
         let range = self.cfg.voice_range_m;
-        let sender_zone = self.zone_of(sender_id);
+        let sender_zone = self.dimension_of(sender_id);
         let Some(spos) = sender_pos.filter(|_| range > 0.0) else { return Vec::new() };
         msg.player_id = sender_id;
         let mut out = Vec::new();
         for other in &self.clients {
-            if other.id == sender_id || (other.caps & caps::VOICE) == 0 || other.zone != sender_zone {
+            if other.id == sender_id || (other.caps & caps::VOICE) == 0 || other.dimension != sender_zone {
                 continue;
             }
             let Some(gain) = other.pos().and_then(|p| voice_gain(vec3_dist(spos, p), range)) else { continue };
@@ -1326,7 +1326,7 @@ impl Server {
             .clients
             .iter()
             .enumerate()
-            .filter(|&(j, c)| j != i && c.zone == self.clients[i].zone && (c.caps & caps::PED_POSE) != 0 && !self.is_invisible(c.id))
+            .filter(|&(j, c)| j != i && c.dimension == self.clients[i].dimension && (c.caps & caps::PED_POSE) != 0 && !self.is_invisible(c.id))
             .filter_map(|(_, c)| Some((vec3_dist(c.pos()?, rpos), c.id)))
             .filter(|&(d, _)| d <= far_m)
             .collect();
@@ -1377,7 +1377,7 @@ impl Server {
             if hidden {
                 break;
             }
-            if self.clients[i].id == sender_id || self.clients[i].zone != self.zone_of(sender_id) {
+            if self.clients[i].id == sender_id || self.clients[i].dimension != self.dimension_of(sender_id) {
                 continue;
             }
             // Capability isolation: old clients without PED_POSE never receive packet type 19.
@@ -1697,11 +1697,11 @@ impl Server {
         if self.is_invisible(sender_id) {
             return Vec::new();
         }
-        let sender_zone = self.zone_of(sender_id);
+        let sender_zone = self.dimension_of(sender_id);
         let cfg = &self.cfg;
         let mut out = Vec::with_capacity(self.clients.len().saturating_sub(1));
         for other in &mut self.clients {
-            if other.id == sender_id || other.zone != sender_zone {
+            if other.id == sender_id || other.dimension != sender_zone {
                 continue;
             }
             if !cfg.should_relay(sender_id, other.id, subject_pos, other.pos()) {
@@ -1847,15 +1847,15 @@ impl Server {
                     }
                 }
             }
-            let sender_zone = self.zone_of(sender_id);
+            let sender_zone = self.dimension_of(sender_id);
             for i in 0..self.clients.len() {
                 if self.clients[i].id == sender_id {
                     continue;
                 }
-                let other_zone = self.clients[i].zone != sender_zone;
+                let other_zone = self.clients[i].dimension != sender_zone;
                 let mut enqueued_any = false;
                 for ev in &delivered {
-                    if other_zone && !zone::crosses_zones(&ev.payload) {
+                    if other_zone && !dimension::crosses_dimensions(&ev.payload) {
                         continue;
                     }
                     if let EventPayload::PlayerHit { victim_id, .. } = ev.payload
@@ -2018,7 +2018,7 @@ impl Server {
         }
         // Only to players in the sender's zone (race zones hold no street cars), and of each
         // car only to players near it (0.23.0): nobody far away has a copy to move.
-        let sender_zone = self.zone_of(sender_id);
+        let sender_zone = self.dimension_of(sender_id);
         let encode = |entries: Vec<vicelink_mp_proto::EntityStateEntry>| {
             Packet {
                 header: Header::new(PacketType::EntityState, header.seq, 0, 0, header.timestamp_ms),
@@ -2032,7 +2032,7 @@ impl Server {
         };
         let mut out = Vec::with_capacity(self.clients.len().saturating_sub(1));
         for other in &self.clients {
-            if other.id == sender_id || other.zone != sender_zone {
+            if other.id == sender_id || other.dimension != sender_zone {
                 continue;
             }
             let near: Vec<vicelink_mp_proto::EntityStateEntry> = match other.pos() {
@@ -2064,7 +2064,7 @@ impl Server {
             .filter_map(|c| {
                 let st = c.last_state?;
                 let (seq, timestamp_ms) = c.last_state_stamp;
-                Some((c.id, c.zone, st.pos, vicelink_mp_proto::FarState { seq, timestamp_ms, msg: PlayerStateMsg { player_id: c.id, state: st } }))
+                Some((c.id, c.dimension, st.pos, vicelink_mp_proto::FarState { seq, timestamp_ms, msg: PlayerStateMsg { player_id: c.id, state: st } }))
             })
             .collect();
         let now_ms = self.server_time_ms_u64(now);
@@ -2079,7 +2079,7 @@ impl Server {
             c.far_sent.0 = Some(now);
             let mut batch = Vec::new();
             for (id, zone, pos, st) in &senders {
-                if *id == c.id || *zone != c.zone || c.view_dist(*pos).is_none_or(|d| d <= FAR_BATCH_M) || c.far_sent.1.get(id) == Some(&st.seq) {
+                if *id == c.id || *zone != c.dimension || c.view_dist(*pos).is_none_or(|d| d <= FAR_BATCH_M) || c.far_sent.1.get(id) == Some(&st.seq) {
                     continue;
                 }
                 c.far_sent.1.insert(*id, st.seq);
@@ -3094,7 +3094,7 @@ mod tests {
             .find_map(|p| if let Payload::EntityAdmitted(a) = p.payload { Some(a.net_id) } else { None })
             .expect("the car is admitted");
         let p4 = srv.clients[3].id;
-        let _ = srv.set_zone(p4, 9, t0);
+        let _ = srv.set_dimension(p4, 9, t0);
         let st = Packet::new(3, 0, 0, 0, Payload::EntityState(EntityStateMsg { entries: vec![EntityStateEntry { net_id, state: car_state }] }));
         let out = srv.on_datagram(addr(1), &st.encode().unwrap(), t0 + Duration::from_millis(50));
         let got = |n: u8| decode_for(&out, addr(n)).iter().any(|p| matches!(p.payload, Payload::EntityState(_)));

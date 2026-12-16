@@ -22,7 +22,7 @@ impl Server {
             id: c.id,
             name: c.name.clone(),
             key: c.number_key.clone().unwrap_or_default(),
-            zone: c.zone,
+            dimension: c.dimension,
             pos: c.pos(),
             admin: self.role_of(c.id).0 >= role::ADMIN,
             runs_scripts: c.caps & caps::RESOURCES != 0,
