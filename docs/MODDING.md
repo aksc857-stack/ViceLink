@@ -106,7 +106,7 @@ Files players may get: `.luau .lua .wasm .json .toml .txt .csv .html .css .js .p
 | | Vice Link |
 |:--|:--|
 | Shared | `resource`, `SERVER`, `CLIENT`, `print`, `now`, `on`, `emit`, `net.on`, `register_command`, `set_timeout`, `set_interval`, `clear_timer`, `json.encode`, `json.decode` |
-| Server | `players`, `player` (`id`, `name`, `key`, `dimension` (`zone` is an older name for it), `pos`, `car` is always `false`), `net.emit` (`-1` for everyone), `notice`, `kick`, `is_admin` (Admin and Owner, and the console), `commands`, `execute`, `store.get`, `store.set`, `db.run`, `db.all`, `db.one`, `db.scalar`, `db.insert`, `db.transaction`, `db.NULL`, `world.get`, `world.watch`, `world.set_time(hour, minute)`, `world.set_weather(id)`, `world.freeze(bool)` |
+| Server | `players`, `player` (`id`, `name`, `key`, `dimension` (`zone` is an older name for it), `pos`, `car` is always `false`), `net.emit` (`-1` for everyone), `notice`, `kick`, `is_admin` (Admin and Owner, and the console), `commands`, `execute`, `store.get`, `store.set`, `db.run`, `db.all`, `db.one`, `db.scalar`, `db.insert`, `db.transaction`, `db.NULL`, `world.get`, `world.watch`, `world.set_time(hour, minute)`, `world.set_weather(id)`, `world.freeze(bool)`, `set_zone(id, zone)` (0 to 65535), the areas below |
 | Client | `me`, `players`, `player`, `roster_session`, `net.emit`, `commands`, `files.read`, `ui.notify` (a Vice Link notice), `teleport.to` (through the sky camera), `waypoint` |
 | Events | `resource_started`, `resource_stopping`, `player_joined`, `player_left`, `player_died` (server), `tick` (client, every frame), `server_notice` (client) |
 
@@ -118,13 +118,22 @@ or handles `false` goes on. The log names them once per resource:
 | Not on Vice Link yet | Why |
 |:--|:--|
 | `spawn_car`, `remove_held_car`, `remove_object` | Vice Link's shared cars are made by a player's game; the server can't make one yet. |
-| `set_zone`, `set_zone_ambient` | Vice Link's dimensions (separate copies of the world, called zones before 0.23.0) are for races only. |
+| `set_zone_ambient` | Only dimension 0 shares the game's own people and traffic; other dimensions never do. A player in a race stays in it (`set_zone` is ignored for them, logged). |
 | `world.set_traffic`, `set_people`, `set_minute_ms` | Each game keeps its own traffic and people. Until a script sets the time or weather, `world.get()` gives SixM's "none" values. |
 | `give_weapon`, `moderate`, `voice.*`, `chat.*` | Vice Link has its own commands for these (`/give`, `/kick`, `/ban`, voice chat). |
-| `impact` (hit veto), `player_respawned`, `world.area` and the other logical areas | Not connected to Vice Link's PvP and position checks yet. |
+| `impact` (hit veto), `player_respawned`, `world.supports`, `world.marker`, `world.route`, `world.place` | Not connected to Vice Link's PvP checks and map yet. |
 | Client: `skin`, `anim`, `car`, `god`, `health`, `map.marks`, `phone`, `text`, `input`, `ui.page`, `ui.show`, `ui.game_notice`, `race.*` | Each needs its own link into the game and a test in the game. |
 | NUI pages (`ui_page`, `SendNUIMessage`, ...) | Needs a browser inside the game. |
 | `db.thread`, `.await`, `MySQL.*` (oxmysql) | Use the callback form: `db.all(sql, args, function(rows, err) ... end)`. |
+
+### Areas (0.23.0)
+
+SixM's logical areas work as SixM describes them (`world.area`, `world.inside`, `world.inspect`,
+`world.move`, `world.remove`, `world.watch("enter"/"exit")`): spheres of 0.5 to 100 m, scope
+`{all=true}`, `{zone=n}` or `{player=id}`, mode `"walk"`, `"drive"` (the driver's seat) or `"any"`.
+Checked five times a second from the positions players' games send; leaving needs 0.5 m past the
+edge; a position older than 2 s, dying or the wrong mode is outside. 32 areas per resource.
+Nothing is drawn. A position is not proof: don't pay out from an area alone.
 
 ### Time and weather (0.23.0)
 

@@ -14,12 +14,13 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use vicelink_luau::client::{FROM_SERVER, MAX_TO_SERVER};
-use vicelink_luau::mlua::{self, Function, MultiValue, Table, Value, Variadic};
+use vicelink_luau::mlua::{self, Function, IntoLuaMulti, MultiValue, Table, Value, Variadic};
 use vicelink_luau::serde_json::{self, json};
 use vicelink_luau::stubs::{self, Used};
 use vicelink_luau::wire::{self, Joiner};
 use vicelink_luau::{CommandInfo, Json, Limits, Vm, manifest, to_json, to_lua};
 
+use super::areas::{self, Areas, Mode, Pose, Scope};
 use super::db::{self, Answer, Cell, Db, Kind, Params};
 use crate::Logger;
 
@@ -37,6 +38,8 @@ pub struct ResPlayer {
     pub runs_scripts: bool,
     /// Their mod fetches files by hash (`caps::CONTENT`, 0.23.0): `start` names files, not texts.
     pub fetches: bool,
+    /// Their last state: when it came, its `pflag` bits and seat (0.23.0, for areas).
+    pub seen: Option<(Instant, u16, u8)>,
 }
 
 /// Something a resource asked the server to do.
@@ -52,6 +55,8 @@ pub enum ResAction {
     /// `world.set_time` / `set_weather` / `freeze` (0.23.0): the server's clock and weather for
     /// everyone (weather `-1`: unchanged).
     World { hour: u8, minute: u8, weather: i32, frozen: bool },
+    /// `set_zone(id, zone)` (0.23.0): the player to that dimension.
+    Dimension { id: u16, dimension: u32 },
 }
 
 /// The server's clock and weather as scripts set them (0.23.0).
@@ -113,6 +118,9 @@ struct Running {
     logged_used: BTreeSet<String>,
     errors: u32,
     pending: Pending,
+    areas: Rc<RefCell<Areas>>,
+    /// `world.watch("enter")` and `("exit")` handlers.
+    watch: Rc<RefCell<[Option<Function>; 2]>>,
 }
 
 struct Store {
@@ -239,11 +247,13 @@ impl ResourceHost {
         let folder = self.dir.as_deref().unwrap_or(Path::new(".")).join(&name);
         let store = Rc::new(RefCell::new(Store::load(folder.join("store.json")).inspect_err(|e| self.logger.warn(format!("[res] {name} refused: {e}")))?));
         let db_path = self.db_dir.as_ref().map(|d| d.join(format!("{name}.db")));
-        if let Err(e) = self.api(&vm, &name, &used, &pending, &store, db_path) {
+        let areas = Rc::new(RefCell::new(Areas::default()));
+        let watch = Rc::new(RefCell::new([None, None]));
+        if let Err(e) = self.api(&vm, &name, &used, &pending, &store, db_path).and_then(|()| self.areas_api(&vm, &areas, &watch)) {
             self.logger.warn(format!("[res] {name} refused: {e}"));
             return Err(e);
         }
-        let mut r = Running { vm, res, used, logged_used: BTreeSet::new(), errors: 0, pending };
+        let mut r = Running { vm, res, used, logged_used: BTreeSet::new(), errors: 0, pending, areas, watch };
         for (path, source) in r.res.server.clone() {
             let loaded = r.vm.load(&path, &source);
             let errors = pump(&mut r);
@@ -436,9 +446,22 @@ impl ResourceHost {
                 self.logger.warn(format!("[res] {e}"));
             }
         }
+        let poses: Vec<(u16, Pose)> = self.shared.borrow().players.iter().filter_map(|p| pose_of(p, now)).collect();
         let names: Vec<String> = self.running.keys().cloned().collect();
         for n in names {
             let Some(mut r) = self.running.remove(&n) else { continue };
+            let changes = r.areas.borrow_mut().sample(&poses, now);
+            for (enter, h, id, why) in changes {
+                let w = r.watch.borrow();
+                if let Some(f) = &w[usize::from(!enter)] {
+                    let args: MultiValue = if enter {
+                        (h, u32::from(id)).into_lua_multi(r.vm.lua()).unwrap_or_default()
+                    } else {
+                        (h, u32::from(id), why).into_lua_multi(r.vm.lua()).unwrap_or_default()
+                    };
+                    r.pending.borrow_mut().push((f.clone(), args));
+                }
+            }
             let mut errors = r.vm.tick();
             errors.extend(pump(&mut r));
             self.report(&mut r, errors);
@@ -560,6 +583,22 @@ impl ResourceHost {
             let (hour, minute, cycle) = w.map_or((12, 0, true), |w| (w.hour, w.minute, !w.frozen));
             to_lua(lua, &json!({ "hour": hour, "minute": minute, "minute_ms": 2000, "weather": weather, "cycle": cycle, "traffic": 1, "people": 1 }))
         })?;
+        // SixM's set_zone: true when done or already there; false for an unknown player or zone.
+        let s = self.shared.clone();
+        vm.function("", "set_zone", move |_, (id, zone): (f64, f64)| {
+            let mut sh = s.borrow_mut();
+            if zone.fract() != 0.0 || !(0.0..=f64::from(super::SCRIPT_DIMENSION_MAX)).contains(&zone) {
+                return Ok(false);
+            }
+            let zone = zone as u32;
+            let Some(p) = sh.players.iter_mut().find(|p| f64::from(p.id) == id) else { return Ok(false) };
+            if p.dimension != zone {
+                p.dimension = zone;
+                let id = p.id;
+                sh.actions.push(ResAction::Dimension { id, dimension: zone });
+            }
+            Ok(true)
+        })?;
         let s = self.shared.clone();
         vm.function("world", "set_time", move |_, (hour, minute): (i64, Option<i64>)| {
             let minute = minute.unwrap_or(0);
@@ -594,9 +633,76 @@ impl ResourceHost {
             sh.actions.push(ResAction::World { hour: w.hour, minute: w.minute, weather: w.weather, frozen: w.frozen });
             Ok(true)
         })?;
-        vm.function("world", "watch", |lua, (_, _): (String, Function)| lua.create_function(|_, ()| Ok(())))?;
         self.db_api(vm, name, pending, db_path)?;
         stubs::install(vm, stubs::SERVER, used)
+    }
+
+    /// SixM's logical areas (docs/modding/reference.md "Logical areas"): nil and a reason on failure.
+    fn areas_api(&self, vm: &Vm, areas: &Rc<RefCell<Areas>>, watch: &Rc<RefCell<[Option<Function>; 2]>>) -> Result<(), String> {
+        let (a, s) = (areas.clone(), self.shared.clone());
+        vm.function("world", "area", move |_, (scope, pos, radius, mode): (Table, Table, f64, String)| {
+            let fail = |why: &str| Ok((None::<String>, Some(why.to_owned())));
+            let sh = s.borrow();
+            let scope = if scope.raw_get::<bool>("all").unwrap_or(false) {
+                Scope::All
+            } else if let Ok(z) = scope.raw_get::<u32>("zone") {
+                Scope::Zone(z)
+            } else if let Ok(id) = scope.raw_get::<u32>("player") {
+                let Some(p) = sh.player(id) else { return fail("missing") };
+                Scope::Player(p.id, p.dimension)
+            } else {
+                return fail("invalid");
+            };
+            let (Some(pos), Some(mode)) = (read_pos(&pos), Mode::parse(&mode)) else { return fail("invalid") };
+            match a.borrow_mut().add(scope, pos, radius as f32, mode) {
+                Ok(h) => Ok((Some(h), None)),
+                Err(why) => fail(why),
+            }
+        })?;
+        let a = areas.clone();
+        vm.function("world", "inside", move |_, (h, id): (String, u32)| {
+            Ok(a.borrow().list.get(&h).is_some_and(|x| u16::try_from(id).is_ok_and(|id| x.inside.contains(&id))))
+        })?;
+        let a = areas.clone();
+        vm.function("world", "inspect", move |lua, h: String| {
+            let list = a.borrow();
+            let Some(x) = list.list.get(&h) else { return Ok((Value::Nil, Some("missing".to_owned()))) };
+            let scope = match x.scope {
+                Scope::All => json!({ "all": true }),
+                Scope::Zone(z) => json!({ "zone": z }),
+                Scope::Player(id, _) => json!({ "player": id }),
+            };
+            let t = to_lua(lua, &json!({
+                "kind": "sphere", "scope": scope, "pos": { "x": x.pos[0], "y": x.pos[1], "z": x.pos[2] },
+                "radius": x.radius, "mode": x.mode.name(), "rev": x.rev, "status": "active"
+            }))?;
+            Ok((t, None))
+        })?;
+        let a = areas.clone();
+        vm.function("world", "move", move |_, (h, pos): (String, Table)| {
+            let Some(pos) = read_pos(&pos) else { return Ok((None, Some("invalid".to_owned()))) };
+            Ok(match a.borrow_mut().moved(&h, pos) {
+                Ok(()) => (Some(true), None),
+                Err(why) => (None, Some(why.to_owned())),
+            })
+        })?;
+        let a = areas.clone();
+        vm.function("world", "remove", move |_, h: String| Ok(a.borrow_mut().remove(&h)))?;
+        let w = watch.clone();
+        vm.function("world", "watch", move |lua, (event, f): (String, Function)| {
+            let slot = match event.as_str() {
+                "enter" => 0,
+                "exit" => 1,
+                _ => return Ok((None, Some("invalid".to_owned()))),
+            };
+            w.borrow_mut()[slot] = Some(f);
+            let w = w.clone();
+            Ok((Some(lua.create_function(move |_, ()| {
+                w.borrow_mut()[slot] = None;
+                Ok(())
+            })?), None))
+        })?;
+        Ok(())
     }
 
     fn db_api(&self, vm: &Vm, name: &str, pending: &Pending, db_path: Option<PathBuf>) -> Result<(), String> {
@@ -668,6 +774,28 @@ impl ResourceHost {
 }
 
 /// Database callbacks waiting after a call, each within the resource's time limit. Their errors.
+/// Where a player is for areas, if the server has seen them.
+fn pose_of(p: &ResPlayer, now: Instant) -> Option<(u16, Pose)> {
+    use vicelink_mp_proto::pflag;
+    let (at, flags, seat) = p.seen?;
+    let pos = p.pos?;
+    Some((
+        p.id,
+        Pose {
+            pos,
+            dimension: p.dimension,
+            fresh: now.saturating_duration_since(at) <= areas::STALE,
+            alive: flags & pflag::DEAD == 0,
+            on_foot: flags & pflag::IN_VEHICLE == 0,
+            driving: flags & pflag::IN_VEHICLE != 0 && seat == 0,
+        },
+    ))
+}
+
+fn read_pos(t: &Table) -> Option<[f32; 3]> {
+    Some([t.raw_get::<f64>("x").ok()? as f32, t.raw_get::<f64>("y").ok()? as f32, t.raw_get::<f64>("z").ok()? as f32])
+}
+
 fn pump(r: &mut Running) -> Vec<String> {
     let mut errors = Vec::new();
     for _ in 0..MOST_CALLBACK_ROUNDS {

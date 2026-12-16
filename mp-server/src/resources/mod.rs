@@ -2,6 +2,11 @@
 //! SixM-style resources (docs/MODDING.md): Luau scripts in `resources/<name>/`, run by the server
 //! and sent to players. The Luau sandbox is SixM's (`crates/vicelink-luau`).
 
+/// The highest dimension scripts may use (`set_zone`); races use their own, far above.
+pub const SCRIPT_DIMENSION_MAX: u32 = 0xFFFF;
+
+#[cfg(feature = "scripts")]
+mod areas;
 #[cfg(feature = "scripts")]
 mod db;
 #[cfg(feature = "scripts")]
@@ -28,6 +33,7 @@ mod off {
         pub admin: bool,
         pub runs_scripts: bool,
         pub fetches: bool,
+        pub seen: Option<(Instant, u16, u8)>,
     }
 
     #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +43,7 @@ mod off {
         Kick { id: u16, reason: String },
         Console(String),
         World { hour: u8, minute: u8, weather: i32, frozen: bool },
+        Dimension { id: u16, dimension: u32 },
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]

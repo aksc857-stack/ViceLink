@@ -27,12 +27,16 @@ impl Server {
             admin: self.role_of(c.id).0 >= role::ADMIN,
             runs_scripts: c.caps & caps::RESOURCES != 0,
             fetches: c.caps & caps::RESOURCES != 0 && c.caps & caps::CONTENT != 0,
+            seen: c.last_state_at.zip(c.last_state).map(|(at, s)| (at, s.flags, s.seat)),
         }
     }
 
-    fn res_sync(&mut self) {
+    fn res_sync(&mut self, now: Instant) {
         let players = self.clients.iter().map(|c| self.res_player(c)).collect();
         self.resources.set_players(players);
+        // The scripts' clock as it is now (it moves on between calls).
+        let world = self.script_world.zip(self.script_world_now(now)).map(|((w, _), n)| crate::resources::ScriptWorld { hour: n.hour, minute: n.minute, ..w });
+        self.resources.set_world(world);
     }
 
     fn res_apply(&mut self, now: Instant) -> Vec<Datagram> {
@@ -51,6 +55,14 @@ impl Server {
                     out.extend(self.kick(id, Some(&reason), now));
                 }
                 ResAction::Console(line) => self.res_console_queue.push(line),
+                ResAction::Dimension { id, dimension } => {
+                    // A racer stays in their race's dimension: the race moves them back when it ends.
+                    if self.dimension_of(id) > crate::resources::SCRIPT_DIMENSION_MAX {
+                        self.cfg.logger.info(format!("[res] set_zone for {} (id={id}) ignored: they are in a race", self.name_of(id)));
+                        continue;
+                    }
+                    out.extend(self.set_dimension(id, dimension, now));
+                }
                 ResAction::World { hour, minute, weather, frozen } => {
                     let w = crate::resources::ScriptWorld { hour, minute, weather, frozen };
                     self.cfg.logger.info(format!("[res] the server's clock and weather now: {hour:02}:{minute:02}, weather {weather}, {}", if frozen { "frozen" } else { "moving" }));
@@ -85,9 +97,6 @@ impl Server {
     pub(super) fn send_script_world(&mut self, now: Instant) -> Vec<Datagram> {
         let Some(world) = self.script_world_now(now) else { return Vec::new() };
         self.script_world_sent = Some(now);
-        if let Some((w, _)) = self.script_world {
-            self.resources.set_world(Some(crate::resources::ScriptWorld { hour: world.hour, minute: world.minute, ..w }));
-        }
         let ids: Vec<u16> = self.clients.iter().map(|c| c.id).collect();
         let mut out = Vec::new();
         for id in ids {
@@ -102,7 +111,7 @@ impl Server {
             return Vec::new();
         }
         let Some(p) = self.clients.iter().find(|c| c.id == id).map(|c| self.res_player(c)) else { return Vec::new() };
-        self.res_sync();
+        self.res_sync(now);
         self.resources.on_join(&p);
         self.res_apply(now)
     }
@@ -113,7 +122,7 @@ impl Server {
             return Vec::new();
         }
         let p = self.res_player(leaving);
-        self.res_sync();
+        self.res_sync(now);
         self.resources.on_leave(&p);
         self.res_apply(now)
     }
@@ -129,7 +138,7 @@ impl Server {
                     // A player's resource line is for the server only, never relayed.
                     if let Some(line) = text.strip_prefix(TO_SERVER) {
                         if !touched {
-                            self.res_sync();
+                            self.res_sync(now);
                             touched = true;
                         }
                         self.resources.on_client_line(sender, line, now);
@@ -138,7 +147,7 @@ impl Server {
                 &EventPayload::Death { killer_id, weapon_hash, .. } => {
                     if self.resources.is_active() {
                         if !touched {
-                            self.res_sync();
+                            self.res_sync(now);
                             touched = true;
                         }
                         self.resources.on_death(sender, killer_id, weapon_hash);
@@ -157,7 +166,7 @@ impl Server {
         if !self.resources.is_active() {
             return None;
         }
-        self.res_sync();
+        self.res_sync(now);
         self.resources.command(sender, cmd, args)?;
         Some(self.res_apply(now))
     }
@@ -176,7 +185,7 @@ impl Server {
         }
         let name = rest.split_whitespace().next().unwrap_or_default();
         let is_folder = !name.is_empty() && self.resources.folders().iter().any(|f| f == name);
-        self.res_sync();
+        self.res_sync(now);
         let lines: Vec<String> = match cmd {
             "resources" | "refresh" => self.resources.list(),
             "start" | "ensure" if !name.is_empty() => vec![match self.resources.start(name) {
@@ -217,7 +226,7 @@ impl Server {
         if !self.resources.is_active() && self.res_console_queue.is_empty() {
             return Vec::new();
         }
-        self.res_sync();
+        self.res_sync(now);
         self.resources.tick(now);
         let mut out = self.res_apply(now);
         let n = self.res_console_queue.len().min(CONSOLE_PER_TICK);
@@ -233,7 +242,7 @@ impl Server {
         if !self.resources.is_active() {
             return Vec::new();
         }
-        self.res_sync();
+        self.res_sync(now);
         self.resources.stop_all();
         self.res_apply(now)
     }
@@ -281,6 +290,75 @@ mod tests {
         events_for(out, n).iter().filter_map(decode_session_event).filter_map(|e| if let SessionEvent::ResourceLine(l) = e { Some(l) } else { None }).collect()
     }
 
+    /// SixM's set_zone moves a player to a dimension (others there see them, others elsewhere
+    /// don't); bad zones and unknown players answer false.
+    #[test]
+    fn set_zone_moves_a_player_between_dimensions() {
+        let dir = std::env::temp_dir().join(format!("vl_res_zone_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let res = dir.join("resources").join("rooms");
+        std::fs::create_dir_all(&res).unwrap();
+        std::fs::write(res.join("resource.toml"), "server_scripts = [\"s.luau\"]\n").unwrap();
+        std::fs::write(
+            res.join("s.luau"),
+            "register_command(\"room\", function(src, args) \
+               assert(set_zone(1, 0) == true) \
+               assert(set_zone(99, 5) == false) \
+               assert(set_zone(1, -1) == false and set_zone(1, 1.5) == false and set_zone(1, 70000) == false) \
+               assert(set_zone(1, 5) == true) \
+               assert(players()[1].dimension == 5) \
+               set_zone(1, 6) end)",
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config { resources_dir: Some(dir.join("resources")), ..Config::default() }, t0);
+        let _ = srv.on_datagram(addr(1), &hello(1, "Ana", caps::ALL_V3), t0);
+        let ana = srv.clients[0].id;
+        assert_eq!(ana, 1, "the script names Ana by id 1");
+        let _ = srv.console_command("room", t0);
+        assert_eq!(srv.dimension_of(ana), 6, "every check in the script passed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SixM's areas: a script's area sees a player walk in and out (from the states the server
+    /// already gets), and a stale position proves nothing.
+    #[test]
+    fn a_scripts_area_sees_players_come_and_go() {
+        use super::super::testkit::{at, lines};
+        let dir = std::env::temp_dir().join(format!("vl_res_area_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let res = dir.join("resources").join("shopdoor");
+        std::fs::create_dir_all(&res).unwrap();
+        std::fs::write(res.join("resource.toml"), "server_scripts = [\"s.luau\"]\n").unwrap();
+        std::fs::write(
+            res.join("s.luau"),
+            "local door\n\
+             world.watch(\"enter\", function(h, id) if h == door and world.inside(h, id) then notice(id, \"welcome\") end end)\n\
+             world.watch(\"exit\", function(h, id, why) if h == door then notice(id, \"bye \" .. why) end end)\n\
+             door = assert(world.area({zone=0}, {x=100,y=0,z=0}, 3, \"walk\"))\n\
+             assert(world.inspect(door).radius == 3)\n\
+             local none, why = world.area({zone=0}, {x=0,y=0,z=0}, 500, \"any\"); assert(none == nil and why == \"invalid\")\n",
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config { resources_dir: Some(dir.join("resources")), ..Config::default() }, t0);
+        let _ = srv.on_datagram(addr(1), &hello(1, "Ana", caps::ALL_V3), t0);
+        let mut t = t0;
+        let mut walk = |srv: &mut Server, pos: [f32; 3], seq: u16| -> Vec<String> {
+            t += std::time::Duration::from_millis(250);
+            let mut out = at(srv, 1, pos, seq, t);
+            out.extend(srv.tick(t));
+            srv.clients[0].reliable = Default::default(); // as if Ana's game confirmed it all
+            lines(&out, 1)
+        };
+        assert!(walk(&mut srv, [0.0, 0.0, 0.0], 1).iter().all(|l| !l.contains("welcome")));
+        assert!(walk(&mut srv, [101.0, 0.0, 0.0], 2).iter().any(|l| l.contains("welcome")), "walked in");
+        let l = walk(&mut srv, [101.5, 0.0, 0.0], 3);
+        assert!(l.iter().all(|l| !l.contains("welcome") && !l.contains("bye")), "no second welcome: {l:?}");
+        assert!(walk(&mut srv, [110.0, 0.0, 0.0], 4).iter().any(|l| l.contains("bye outside_or_changed")), "walked out");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A script sets the clock and weather: everyone gets them from the server (sender 0), a
     /// late joiner too, the clock moves on, and `world.get` answers what was set.
     #[test]
@@ -295,7 +373,8 @@ mod tests {
             res.join("s.luau"),
             "register_command(\"night\", function() assert(world.set_time(22, 30)); assert(world.set_weather(40)); \
              local ok, why = world.set_time(25); assert(not ok and why); \
-             local w = world.get(); assert(w.hour == 22 and w.minute == 30 and w.weather == 40 and w.cycle) end)",
+             local w = world.get(); assert(w.hour == 22 and w.minute == 30 and w.weather == 40 and w.cycle) \
+             world.freeze(true) end) register_command(\"thaw\", function() world.freeze(false) end) register_command(\"rain\", function() world.set_weather(50) end)",
         )
         .unwrap();
         let t0 = Instant::now();
@@ -308,14 +387,24 @@ mod tests {
         let w = worlds(&out, 1);
         let w = &w[w.len() - 1..];
         assert_eq!((w[0].hour, w[0].minute, w[0].weather), (22, 30, 40), "Ana got the server's world: {w:?}");
-        assert_eq!(w[0].flags & (wflag::APPLY_TIME | wflag::APPLY_WEATHER), wflag::APPLY_TIME | wflag::APPLY_WEATHER);
+        assert_eq!(w[0].flags & (wflag::APPLY_TIME | wflag::APPLY_WEATHER | wflag::FREEZE_TIME), wflag::APPLY_TIME | wflag::APPLY_WEATHER | wflag::FREEZE_TIME, "every check in the script passed, then it froze the clock");
         // Ten game minutes later Ben joins and gets the time as it is then.
         let t1 = t0 + super::super::SCRIPT_MINUTE * 10;
         let out_ben = srv.on_datagram(addr(2), &hello(2, "Ben", caps::ALL_V3), t1);
         let w = worlds(&out_ben, 2);
-        assert_eq!((w[0].hour, w[0].minute, w[0].weather), (22, 40, 40), "{w:?}");
+        assert_eq!((w[0].hour, w[0].minute, w[0].weather), (22, 30, 40), "frozen: still 22:30 for Ben {w:?}");
+        // Unfrozen, it moves one game minute every SCRIPT_MINUTE.
+        let _ = srv.console_command("thaw", t1);
+        let t2 = t1 + super::super::SCRIPT_MINUTE * 10;
+        let out_cy = srv.on_datagram(addr(3), &hello(3, "Cy", caps::ALL_V3), t2);
+        let w = worlds(&out_cy, 3);
+        assert_eq!((w[0].hour, w[0].minute), (22, 40), "moved on: {w:?}");
+        // Changing the weather later keeps the clock where it is now, not where it last went out.
+        let out = srv.console_command("rain", t2);
+        let w = worlds(&out, 1);
+        assert_eq!((w[w.len() - 1].hour, w[w.len() - 1].minute, w[w.len() - 1].weather), (22, 40, 50), "{w:?}");
         // Every SCRIPT_WORLD_EVERY it goes out again so clocks agree.
-        let out = srv.tick(t0 + super::super::SCRIPT_WORLD_EVERY + std::time::Duration::from_millis(1));
+        let out = srv.tick(t2 + super::super::SCRIPT_WORLD_EVERY);
         assert!(!worlds(&out, 1).is_empty(), "sent again");
         let _ = std::fs::remove_dir_all(&dir);
     }

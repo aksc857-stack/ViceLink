@@ -189,6 +189,8 @@ pub struct Client {
     pub fence: Option<([f32; 3], Instant)>,
     /// The `seq` and `timestamp_ms` of the state in `last_state` (for [`PacketType::FarStates`]).
     pub last_state_stamp: (u16, u32),
+    /// When `last_state` came (0.23.0, for script areas: an old pose proves nothing).
+    pub last_state_at: Option<Instant>,
     /// Far players (0.23.0): when they last went out to this player, and the `seq` of each one sent.
     pub far_sent: (Option<Instant>, HashMap<u16, u16>),
     /// Where this player's camera is while it is far from their body ([`caps::CAMERA_POS`]).
@@ -947,6 +949,7 @@ impl Server {
             dimension: dimension::WORLD,
             fence: None,
             last_state_stamp: (0, 0),
+            last_state_at: None,
             far_sent: (None, HashMap::new()),
             cam: None,
             downloads: Default::default(),
@@ -1226,6 +1229,7 @@ impl Server {
                     != (msg.state.state_id, msg.state.vehicle_net_id, msg.state.seat, msg.state.model_hash)
             });
             c.last_state = Some(msg.state);
+            c.last_state_at = Some(now);
             c.last_state_stamp = (header.seq, header.timestamp_ms);
             if STORY_MODELS.contains(&msg.state.model_hash) {
                 c.story_since.get_or_insert(now);
