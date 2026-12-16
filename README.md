@@ -13,7 +13,7 @@
 Play together with friends: shared world, cars, chat, voice, PvP, **1v1 duels and races** (experimental), the story in **Co-op** (experimental), and mods made for your server, on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** **0.23.0 is the current official release** ([what changed](CHANGELOG.md)): a new **Events** menu with **races** and **1v1 duels**, **mods for servers** (SixM resources run with no changes), and fixes from the two-player tests. **1v1 duels, races and Co-op are experimental**; some features are still being tested (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
+> **Status:** **0.23.0 is the current official release** ([what changed](CHANGELOG.md)): a new **Events** menu with **races** and **1v1 duels**, **mods for servers** (SixM resources run as they are when they use only what Vice Link has), and fixes from the two-player tests. **1v1 duels, races and Co-op are experimental**; some features are still being tested (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -50,7 +50,7 @@ The first **official** release since 0.20.0.
   - **Races (Experimental):** open a race on a server track (only who you invite, or anyone), pick the laps, or start a **quick race to your map waypoint**. Invite players, get ready at your grid spot (done for you once you sit in a car there), 3-2-1 with your car held still, then **GO**. A race panel shows your place, lap, time, the distance to the next checkpoint and the standings; the next checkpoint has a pin on screen and a marker on the map. Missed one? You are sent back to the last checkpoint. **Make your own tracks** from the menu.
   - **1v1 Duels (Experimental):** challenge a player, answer, give up, and (for the host) the rules, all from the menu. The score is now right: a kill counts once, a death is never lost to a bystander's hit, and the HUD calls **YOU SCORED**, **KAI SCORED** and **MATCH POINT**.
   - **Team Deathmatch is coming next.**
-- **Mods for your server:** a server can now run **SixM resources** (Luau scripts) **with no changes**, and send their client part to players, who install nothing. See [Make mods for your server](#make-mods-for-your-server).
+- **Mods for your server:** a server can now run **SixM resources** (Luau scripts) as they are, **when they use only the parts Vice Link has** (some game functions are not there yet), and send their client part to players, who install nothing. See [Make mods for your server](#make-mods-for-your-server).
 - **Smoother on-screen animations:** the 3-2-1 and every card are drawn at an even pace (the mod asks Windows for a finer timer while they run).
 - **Fixes:** spawning a car while you drive replaces your car; the menu closes once you are connected and opens on the main page; typing in the menu or console no longer moves your character; other players' map markers keep moving on the pause map.
 - **More logs** to find faults: duel points, races, standing on a moving car, thrown weapons, the first shots of every gun.
