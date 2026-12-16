@@ -109,7 +109,7 @@ impl Server {
     /// `/duel ...` from `sender`.
     pub(super) fn duel_command(&mut self, sender: u16, rest: &str, now: Instant) -> Vec<Datagram> {
         if !self.cfg.duel {
-            return self.tell(sender, "Duels are off on this server", now);
+            return self.refuse(sender, "Duels are off on this server", now);
         }
         match rest.trim().to_ascii_lowercase().as_str() {
             "" => self.tell(sender, "Usage: /duel <player>, /duel accept, /duel deny, /forfeit", now),
@@ -122,23 +122,23 @@ impl Server {
 
     fn duel_invite(&mut self, sender: u16, who: &str, now: Instant) -> Vec<Datagram> {
         let Some(to) = self.find_player(who) else {
-            return self.tell(sender, &format!("No player called '{who}' here"), now);
+            return self.refuse(sender, &format!("No player called '{who}' here"), now);
         };
         if to == sender {
-            return self.tell(sender, "You can't duel yourself", now);
+            return self.refuse(sender, "You can't duel yourself", now);
         }
         if !self.duel_capable(to) {
-            return self.tell(sender, "They can't duel (older mod)", now);
+            return self.refuse(sender, "They can't duel (older mod)", now);
         }
         if self.duels.of(sender).is_some() {
-            return self.tell(sender, "Finish your duel first (/forfeit to give up)", now);
+            return self.refuse(sender, "Finish your duel first (/forfeit to give up)", now);
         }
         let them = self.name_of(to);
         if self.duels.of(to).is_some() {
-            return self.tell(sender, &format!("{them} is in a duel"), now);
+            return self.refuse(sender, &format!("{them} is in a duel"), now);
         }
         if self.duels.has_invite(to, now) {
-            return self.tell(sender, &format!("{them} already has a challenge waiting"), now);
+            return self.refuse(sender, &format!("{them} already has a challenge waiting"), now);
         }
         self.duels.invites.insert(to, (sender, now));
         let me = self.name_of(sender);
@@ -156,7 +156,7 @@ impl Server {
 
     pub(super) fn duel_answer(&mut self, sender: u16, accept: bool, now: Instant) -> Vec<Datagram> {
         let Some(from) = self.duels.take_invite(sender, now).filter(|f| self.clients.iter().any(|c| c.id == *f)) else {
-            return self.tell(sender, "Nobody is challenging you", now);
+            return self.refuse(sender, "Nobody is challenging you", now);
         };
         let (me, them) = (self.name_of(sender), self.name_of(from));
         if !accept {
@@ -166,11 +166,11 @@ impl Server {
             return out;
         }
         if self.duels.of(from).is_some() || self.duels.of(sender).is_some() {
-            return self.tell(sender, &format!("{them} is already in a duel"), now);
+            return self.refuse(sender, &format!("{them} is already in a duel"), now);
         }
         let pos = |id: u16| self.clients.iter().find(|c| c.id == id).and_then(|c| c.pos());
         let (Some(pa), Some(pb)) = (pos(from), pos(sender)) else {
-            return self.tell(sender, "Positions aren't known yet; try again in a moment", now);
+            return self.refuse(sender, "Positions aren't known yet; try again in a moment", now);
         };
         let mut out = Vec::new();
         // Far apart: start at the inviter's place and bring the invited player there.
@@ -292,7 +292,7 @@ impl Server {
     /// `/duelrules <kills> <minutes> <arena m> [own|set]` from the host or an admin: rules for the next duels.
     pub(super) fn duel_rules(&mut self, sender: u16, rest: &str, admin: bool, now: Instant) -> Vec<Datagram> {
         if !admin && self.host_player_id() != Some(sender) {
-            return self.tell(sender, "Only the host can change the duel rules", now);
+            return self.refuse(sender, "Only the host can change the duel rules", now);
         }
         let n: Vec<&str> = rest.split_whitespace().collect();
         let weapons = match n.get(3).map(|w| w.to_ascii_lowercase()) {
@@ -306,7 +306,7 @@ impl Server {
             _ => None,
         };
         let (Some(((kills, minutes), arena)), Some(own)) = (parsed, weapons) else {
-            return self.tell(sender, "Usage: /duelrules <kills 1-50> <minutes 0-120, 0 = no limit> <arena metres 20-300> [own|set]", now);
+            return self.refuse(sender, "Usage: /duelrules <kills 1-50> <minutes 0-120, 0 = no limit> <arena metres 20-300> [own|set]", now);
         };
         self.cfg.duel_own_weapons = own;
         self.cfg.duel_first_to = kills.clamp(1, 50);

@@ -8,7 +8,7 @@ use crate::inflate::inflate_zlib;
 /// Side of one decoded frame.
 pub const LOGO_PX: usize = 64;
 /// Most frames kept from a GIF; longer ones keep every n-th frame, with the time between them.
-pub const MAX_FRAMES: usize = 8;
+pub const MAX_FRAMES: usize = 36;
 const MAX_SIDE: usize = 256;
 /// Frames read from a GIF before giving up on the rest (each is at most 256 x 256).
 const MAX_GIF_FRAMES: usize = 256;
@@ -585,11 +585,12 @@ mod tests {
     }
 
     #[test]
-    fn long_gifs_keep_eight_frames_and_the_whole_time() {
-        let frames: Vec<Raw> = (0..20).map(|i| (1, 1, vec![i as u8, 0, 0, 255], 100)).collect();
+    fn long_gifs_keep_at_most_36_frames_and_the_whole_time() {
+        let frames: Vec<Raw> = (0..100).map(|i| (1, 1, vec![i as u8, 0, 0, 255], 40)).collect();
         let t = thin(frames);
-        assert_eq!(t.len(), 7, "every 3rd of 20");
-        assert_eq!(t.iter().map(|f| f.3).sum::<u32>(), 2000);
+        assert_eq!(t.len(), 34, "every 3rd of 100");
+        assert_eq!(t.iter().map(|f| f.3).sum::<u32>(), 4000);
     }
 }
+
 

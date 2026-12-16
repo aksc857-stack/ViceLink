@@ -666,6 +666,10 @@ impl WorldEnvModule {
                 );
             } else {
                 self.keeper.has_applied_clock = prev_keeper.has_applied_clock;
+                self.log_info(
+                    ctx.logger,
+                    format!("[world_env] WARN could not set the clock to {h:02}:{m:02} (will retry)"),
+                );
             }
         }
 
@@ -675,8 +679,16 @@ impl WorldEnvModule {
                 .set_clock_paused(ctx.game, ctx.title_base, ctx.rvas, paused)
             {
                 self.clock_frozen_by_sync = paused;
+                self.log_info(
+                    ctx.logger,
+                    format!("[world_env] clock {} by the server", if paused { "frozen" } else { "running" }),
+                );
             } else {
                 self.keeper.clock_frozen = prev_keeper.clock_frozen;
+                self.log_info(
+                    ctx.logger,
+                    format!("[world_env] WARN could not {} the clock (will retry)", if paused { "freeze" } else { "unfreeze" }),
+                );
             }
         }
 
@@ -695,6 +707,10 @@ impl WorldEnvModule {
                 );
             } else {
                 self.keeper.last_applied_weather = prev_keeper.last_applied_weather;
+                self.log_info(
+                    ctx.logger,
+                    format!("[world_env] WARN could not set weather {wid} (will retry)"),
+                );
             }
         }
     }

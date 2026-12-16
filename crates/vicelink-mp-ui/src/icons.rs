@@ -112,7 +112,7 @@ pub const LOGO_SHEET_KEY: u32 = 0x1_0002;
 pub const LOGO_KEY: u32 = 0x1_0200;
 pub const LOGO_CELL: u32 = 64;
 const LOGO_COLS: u32 = 8;
-pub const LOGO_CELLS: u32 = 32;
+pub const LOGO_CELLS: u32 = 128;
 pub const LOGO_SHEET_W: u32 = LOGO_CELL * LOGO_COLS;
 pub const LOGO_SHEET_H: u32 = LOGO_CELL * (LOGO_CELLS / LOGO_COLS);
 

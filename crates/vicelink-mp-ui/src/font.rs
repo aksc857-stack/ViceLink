@@ -161,17 +161,39 @@ pub struct FontAtlas {
     kerning: [HashMap<(char, char), f32>; 4],
 }
 
+static SOURCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn set_source(v: u8) {
+    SOURCE.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl FontAtlas {
     /// Returns the best atlas for the current platform: real GDI-baked `Segoe UI` on Windows
     /// (falling back to [`Self::builtin`] if GDI is unavailable), and [`Self::builtin`] elsewhere.
     pub fn default_for_platform() -> Self {
         #[cfg(windows)]
         {
-            if let Some(atlas) = Self::bake_brand().or_else(Self::bake_segoe_ui) {
+            if let Some(atlas) = Self::bake_brand() {
+                set_source(1);
+                return atlas;
+            }
+            if let Some(atlas) = Self::bake_segoe_ui() {
+                set_source(2);
                 return atlas;
             }
         }
+        set_source(3);
         Self::builtin()
+    }
+
+    /// Which font the last [`Self::default_for_platform`] used, for the log.
+    pub fn last_source() -> &'static str {
+        match SOURCE.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => "Vice Link fonts (Cairo, Exo 2)",
+            2 => "Segoe UI (the Vice Link fonts did not load)",
+            3 => "built-in pixel font (no system font loaded)",
+            _ => "not built yet",
+        }
     }
 
     /// Raw `R8_UNORM` atlas bytes (`width * height` = `32,768` bytes = 32 KiB).

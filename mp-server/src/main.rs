@@ -259,6 +259,7 @@ fn main() {
     }
     // 0.23.0: a dedicated server is plain UDP only. The tunnel carries the game over TCP (one lost
     // packet holds up the ones after it), so it stays for hosting from the game alone.
+    let tunnel_ignored = cfg.tunnel;
     if cfg.tunnel {
         eprintln!(
             "[WARN] tunnel = true is ignored: a dedicated server uses plain UDP. Forward UDP {} on the router \
@@ -304,6 +305,9 @@ fn main() {
         }
     });
     let log = cfg.logger.clone();
+    if tunnel_ignored {
+        log.warn("tunnel = true in server.ini was ignored: a dedicated server uses plain UDP".to_owned());
+    }
     // 0.20.0 encryption: `server.key` lives in this folder even when there is no server.ini yet.
     if cfg.data_dir.is_none() {
         cfg.data_dir = Some(data_dir.clone());

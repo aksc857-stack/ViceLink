@@ -1784,7 +1784,6 @@ impl MpMenuController {
         {
             vec![MenuItem::label("players_empty", "No players in session", "")]
         } else {
-            let can_kick = self.session.is_hosting;
             self.session
                 .roster
                 .iter()

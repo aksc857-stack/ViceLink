@@ -34,13 +34,22 @@ impl Server {
     /// A player's `ContentWant`.
     pub(super) fn content_on_want(&mut self, idx: usize, hashes: &[[u8; 32]]) {
         let d = &mut self.clients[idx].downloads;
+        let mut cut = 0usize;
         for h in hashes {
             if d.queue.len() >= MOST_WANTED {
-                break;
+                cut += 1;
+                continue;
             }
             if !d.queue.iter().any(|(q, _)| q == h) {
                 d.queue.push_back((*h, 0));
             }
+        }
+        let c = &self.clients[idx];
+        let msg = format!("[content] {} (#{}) wants {} file(s), {} queued", c.name, c.id, hashes.len(), c.downloads.queue.len());
+        if cut > 0 {
+            self.cfg.logger.warn(format!("{msg}; {cut} over the limit of {MOST_WANTED} ignored"));
+        } else {
+            self.cfg.logger.info(msg);
         }
     }
 
@@ -69,7 +78,10 @@ impl Server {
                         let p = EventPayload::ContentChunk { hash, offset, total: bytes.len() as u32, data: bytes[start..end].to_vec() };
                         (p, end >= bytes.len())
                     }
-                    None => (EventPayload::ContentChunk { hash, offset: 0, total: 0, data: Vec::new() }, true),
+                    None => {
+                        self.cfg.logger.warn(format!("[content] {} (#{}) asked for a file this server does not have ({})", c.name, c.id, hex8(&hash)));
+                        (EventPayload::ContentChunk { hash, offset: 0, total: 0, data: Vec::new() }, true)
+                    }
                 };
                 let c = &mut self.clients[idx];
                 let len = if let EventPayload::ContentChunk { data, .. } = &payload { data.len() } else { 0 };
@@ -79,6 +91,10 @@ impl Server {
                 queued = true;
                 if done {
                     c.downloads.queue.pop_front();
+                    if c.downloads.queue.is_empty() {
+                        let (n, id, sent) = (c.name.clone(), c.id, c.downloads.sent);
+                        self.cfg.logger.info(format!("[content] {n} (#{id}) has every file asked for ({sent} bytes sent this session)"));
+                    }
                 } else if let Some(front) = c.downloads.queue.front_mut() {
                     front.1 += len as u32;
                 }
@@ -89,6 +105,10 @@ impl Server {
         }
         out
     }
+}
+
+fn hex8(h: &[u8; 32]) -> String {
+    h[..4].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

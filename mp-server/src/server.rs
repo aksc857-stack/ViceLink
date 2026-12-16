@@ -957,11 +957,12 @@ impl Server {
         let new_idx = self.clients.len() - 1;
 
         self.cfg.logger.info(format!(
-            "Player '{name}' (id={id}) joined from {src} ({}/{} players). version={} pvp_support={}",
+            "Player '{name}' (id={id}) joined from {src} ({}/{} players). version={} pvp_support={} caps={:#x}",
             self.clients.len(),
             self.cfg.max_players,
             hello.mp_version,
-            negotiated_caps & caps::PVP != 0
+            negotiated_caps & caps::PVP != 0,
+            negotiated_caps
         ));
         let players_now = self.clients.len(); // diag: run summary
         self.cfg.logger.tally(|t| { t.player(&name); t.players_now(players_now); t.bump("joined"); }); // diag

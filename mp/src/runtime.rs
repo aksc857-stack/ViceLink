@@ -320,7 +320,7 @@ fn init_main() {
     // 3. Load or create `mp.ini`.
     let (config, created_ini) = MpConfig::load_or_create(&paths.ini_path);
     logger.info(format!(
-        "Config {} ({}): player='{}', menu_key=0x{:02X}, pad_combo={}, show_hud={}, profile={}",
+        "Config {} ({}): player='{}', menu_key=0x{:02X}, pad_combo={}, show_hud={}, profile={}, language={}",
         if created_ini { "created" } else { "loaded" },
         paths.ini_path.display(),
         config.player_name,
@@ -328,6 +328,7 @@ fn init_main() {
         config.pad_combo.as_ini_str(),
         config.show_hud,
         config.profile,
+        if config.arabic { "ar" } else { "en" },
     ));
 
     // Start header: versions, launcher, mods folder, machine and the full settings (secrets hidden).
@@ -1014,7 +1015,7 @@ fn run_ui_input_loop(
             if let Err(e) = ctrl.config.save(&paths.ini_path) {
                 logger.warn(format!("Failed to save mp.ini: {e}"));
             } else {
-                logger.info("Saved mp.ini");
+                logger.info(format!("Saved mp.ini (language={})", if ctrl.config.arabic { "ar" } else { "en" }));
             }
         }
 
@@ -1229,6 +1230,10 @@ fn run_ui_input_loop(
             renderer().set_server_logos(generation, sheet);
         }
         ctrl.set_logos_uploaded(renderer().server_logos_uploaded());
+        static FONT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !FONT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            logger.info(format!("[ui] menu font: {}", vicelink_mp_ui::font::FontAtlas::last_source()));
+        }
 
         // Ping the list just shown (bounded in `net::probe`); a newer list stops the older round.
         if let Some((round, targets)) = ctrl.take_ping_targets() {

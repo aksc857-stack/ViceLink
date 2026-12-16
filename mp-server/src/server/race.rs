@@ -462,7 +462,7 @@ impl Server {
     /// `/race ...` from `sender`.
     pub(super) fn race_command(&mut self, sender: u16, rest: &str, perms: u32, now: Instant) -> Vec<Datagram> {
         if !self.cfg.races {
-            return self.tell(sender, "Races are off on this server", now);
+            return self.refuse(sender, "Races are off on this server", now);
         }
         let mut words = rest.split_whitespace();
         let sub = words.next().unwrap_or("").to_ascii_lowercase();
@@ -525,7 +525,7 @@ impl Server {
 
     fn race_open(&mut self, sender: u16, args: &[&str], now: Instant) -> Vec<Datagram> {
         if let Some(why) = self.race_busy(sender) {
-            return self.tell(sender, &format!("You can't open a race: {}", why.replacen(&self.name_of(sender), "you", 1)), now);
+            return self.refuse(sender, &format!("You can't open a race: {}", why.replacen(&self.name_of(sender), "you", 1)), now);
         }
         let public = args.iter().any(|a| a.eq_ignore_ascii_case("public"));
         let laps_at = args.iter().position(|a| a.eq_ignore_ascii_case("laps"));
@@ -538,12 +538,12 @@ impl Server {
             .collect();
         let name = name.join(" ");
         let Some(track) = self.races.book.tracks.get(&name.to_lowercase()).cloned() else {
-            return self.tell(sender, &format!("No track called '{name}' (/race tracks lists them)"), now);
+            return self.refuse(sender, &format!("No track called '{name}' (/race tracks lists them)"), now);
         };
         let laps = laps_arg.map_or(track.laps, |n| n.min(20));
         let kind = if laps == 0 { race_kind::SPRINT } else { race_kind::LAPS };
         let Some(ri) = self.race_new(sender, track, laps, kind, public, now) else {
-            return self.tell(sender, &format!("{MAX_RACES} races are on already; wait for one to end"), now);
+            return self.refuse(sender, &format!("{MAX_RACES} races are on already; wait for one to end"), now);
         };
         let (rid, zone, tname) = (self.races.running[ri].id, self.races.running[ri].dimension, self.races.running[ri].track.name.clone());
         self.cfg.logger.info(format!("[race] {} opened race {rid} on '{tname}' ({}{})", self.name_of(sender), if laps == 0 { "sprint".into() } else { format!("{laps} laps") }, if public { ", public" } else { "" }));
@@ -575,19 +575,19 @@ impl Server {
 
     fn race_quick(&mut self, sender: u16, args: &[&str], now: Instant) -> Vec<Datagram> {
         if let Some(why) = self.race_busy(sender) {
-            return self.tell(sender, &format!("You can't start a race: {}", why.replacen(&self.name_of(sender), "you", 1)), now);
+            return self.refuse(sender, &format!("You can't start a race: {}", why.replacen(&self.name_of(sender), "you", 1)), now);
         }
         let xyz: Option<Vec<f32>> = args.iter().take(3).map(|a| a.parse::<f32>().ok().filter(|f| f.is_finite())).collect();
         let (Some(here), Some([x, y, z])) = (self.pos_of(sender), xyz.as_deref().and_then(|v| <[f32; 3]>::try_from(v).ok())) else {
-            return self.tell(sender, "Usage: /race quick <x> <y> <z> (the mod sends your map point)", now);
+            return self.refuse(sender, "Usage: /race quick <x> <y> <z> (the mod sends your map point)", now);
         };
         let d = flat(here, [x, y, z]);
         if !(QUICK_MIN_M..=QUICK_MAX_M).contains(&d) {
-            return self.tell(sender, &format!("The finish must be {QUICK_MIN_M:.0} m to {:.0} km away (it is {d:.0} m)", QUICK_MAX_M / 1000.0), now);
+            return self.refuse(sender, &format!("The finish must be {QUICK_MIN_M:.0} m to {:.0} km away (it is {d:.0} m)", QUICK_MAX_M / 1000.0), now);
         }
         let track = Track { name: "Quick race".into(), author: String::new(), laps: 0, points: vec![here, [x, y, z]] };
         let Some(ri) = self.race_new(sender, track, 0, race_kind::QUICK, false, now) else {
-            return self.tell(sender, &format!("{MAX_RACES} races are on already; wait for one to end"), now);
+            return self.refuse(sender, &format!("{MAX_RACES} races are on already; wait for one to end"), now);
         };
         let rid = self.races.running[ri].id;
         self.cfg.logger.info(format!("[race] {} opened quick race {rid}, {d:.0} m", self.name_of(sender)));
@@ -600,13 +600,13 @@ impl Server {
 
     fn race_invite(&mut self, sender: u16, args: &[&str], now: Instant) -> Vec<Datagram> {
         let Some(ri) = self.races.running.iter().position(|r| r.organizer == sender) else {
-            return self.tell(sender, "Open a race first (/race open <track> or /race quick)", now);
+            return self.refuse(sender, "Open a race first (/race open <track> or /race quick)", now);
         };
         if self.races.running[ri].stage != Stage::Lobby {
-            return self.tell(sender, "The race has started: no more invitations", now);
+            return self.refuse(sender, "The race has started: no more invitations", now);
         }
         if args.is_empty() {
-            return self.tell(sender, "Usage: /race invite <name or #id> ... (several at once)", now);
+            return self.refuse(sender, "Usage: /race invite <name or #id> ... (several at once)", now);
         }
         let (rid, kind, laps, tname) = {
             let r = &self.races.running[ri];
@@ -670,10 +670,10 @@ impl Server {
     /// `/race reinvite`: once per race, the players who did not answer get the invitation again.
     fn race_reinvite(&mut self, sender: u16, now: Instant) -> Vec<Datagram> {
         let Some(ri) = self.races.running.iter().position(|r| r.organizer == sender && r.stage == Stage::Lobby) else {
-            return self.tell(sender, "You have no race waiting to start", now);
+            return self.refuse(sender, "You have no race waiting to start", now);
         };
         if self.races.running[ri].reinvited {
-            return self.tell(sender, "You can invite again only once per race", now);
+            return self.refuse(sender, "You can invite again only once per race", now);
         }
         let quiet: Vec<u16> = self.races.running[ri]
             .invites
@@ -683,7 +683,7 @@ impl Server {
             .filter(|id| self.clients.iter().any(|c| c.id == *id) && self.race_busy(*id).is_none())
             .collect();
         if quiet.is_empty() {
-            return self.tell(sender, "Nobody to invite again (only those who did not answer, and are free)", now);
+            return self.refuse(sender, "Nobody to invite again (only those who did not answer, and are free)", now);
         }
         self.races.running[ri].reinvited = true;
         let (rid, kind, laps, tname, racers) = {
@@ -713,7 +713,7 @@ impl Server {
 
     fn race_answer(&mut self, sender: u16, yes: bool, reason: &str, now: Instant) -> Vec<Datagram> {
         let Some(ri) = self.invited_race(sender, now) else {
-            return self.tell(sender, "No race invitation is waiting for you", now);
+            return self.refuse(sender, "No race invitation is waiting for you", now);
         };
         let org = self.races.running[ri].organizer;
         let me = self.name_of(sender);
@@ -750,14 +750,14 @@ impl Server {
     /// `sender` joins race `ri` (said yes, or joined a public one).
     fn race_add(&mut self, ri: usize, sender: u16, now: Instant) -> Vec<Datagram> {
         if let Some(why) = self.race_busy(sender) {
-            return self.tell(sender, &format!("You can't join: {}", why.replacen(&self.name_of(sender), "you", 1)), now);
+            return self.refuse(sender, &format!("You can't join: {}", why.replacen(&self.name_of(sender), "you", 1)), now);
         }
         let r = &self.races.running[ri];
         if r.racers.len() >= MAX_RACERS {
-            return self.tell(sender, &format!("The race is full ({MAX_RACERS})"), now);
+            return self.refuse(sender, &format!("The race is full ({MAX_RACERS})"), now);
         }
         if r.kind == race_kind::QUICK && !self.pos_of(sender).zip(self.pos_of(r.organizer)).is_some_and(|(a, b)| dist(a, b) <= QUICK_NEAR_M) {
-            return self.tell(sender, &format!("Be within {QUICK_NEAR_M:.0} m of the organizer to join a quick race"), now);
+            return self.refuse(sender, &format!("Be within {QUICK_NEAR_M:.0} m of the organizer to join a quick race"), now);
         }
         let quick = r.kind == race_kind::QUICK;
         let (slot, zone, rid, org) = (r.free_slot(), r.dimension, r.id, r.organizer);
@@ -777,7 +777,7 @@ impl Server {
 
     /// `/race ready`: in a car at the grid spot.
     fn race_ready(&mut self, sender: u16, now: Instant) -> Vec<Datagram> {
-        let Some(ri) = self.races.index_of(sender) else { return self.tell(sender, "You're not in a race", now) };
+        let Some(ri) = self.races.index_of(sender) else { return self.refuse(sender, "You're not in a race", now) };
         let r = &self.races.running[ri];
         if r.stage != Stage::Lobby {
             return Vec::new();
@@ -785,7 +785,7 @@ impl Server {
         let slot = r.racer(sender).map_or(0, |x| x.slot);
         let (spot, _) = r.track.grid(slot);
         if r.kind != race_kind::QUICK && !self.pos_of(sender).is_some_and(|p| dist(p, spot) <= AT_GRID_M) {
-            return self.tell(sender, "Get to your place on the grid first", now);
+            return self.refuse(sender, "Get to your place on the grid first", now);
         }
         if let Some(me) = self.races.running[ri].racer_mut(sender) {
             me.ready = true;
@@ -796,10 +796,10 @@ impl Server {
     /// `/race start` from the organizer: the count starts with the racers who are ready.
     fn race_start(&mut self, sender: u16, now: Instant) -> Vec<Datagram> {
         let Some(ri) = self.races.running.iter().position(|r| r.organizer == sender && r.stage == Stage::Lobby) else {
-            return self.tell(sender, "You have no race waiting to start", now);
+            return self.refuse(sender, "You have no race waiting to start", now);
         };
         if self.races.running[ri].racers.iter().filter(|r| r.ready).count() < 2 {
-            return self.tell(sender, "At least two racers must be ready at the start", now);
+            return self.refuse(sender, "At least two racers must be ready at the start", now);
         }
         self.begin_count(ri, now)
     }
@@ -929,7 +929,7 @@ impl Server {
         if self.invited_race(sender, now).is_some() {
             return self.race_answer(sender, false, "said no", now);
         }
-        let Some(ri) = self.races.index_of(sender) else { return self.tell(sender, "You're not in a race", now) };
+        let Some(ri) = self.races.index_of(sender) else { return self.refuse(sender, "You're not in a race", now) };
         self.race_drop(ri, sender, why, false, now)
     }
 
@@ -1252,7 +1252,7 @@ impl Server {
 
     fn race_track_edit(&mut self, sender: u16, sub: &str, args: &[&str], perms: u32, now: Instant) -> Vec<Datagram> {
         if !self.may_make_tracks(sender, perms) {
-            return self.tell(sender, "You can't make tracks on this server", now);
+            return self.refuse(sender, "You can't make tracks on this server", now);
         }
         let text = match sub {
             "new" => {
@@ -1270,7 +1270,7 @@ impl Server {
             "point" | "undo" | "laps" | "save" => {
                 let here = self.pos_of(sender);
                 let Some(d) = self.races.drafts.get_mut(&sender) else {
-                    return self.tell(sender, "Start a track first: /race new <name>", now);
+                    return self.refuse(sender, "Start a track first: /race new <name>", now);
                 };
                 match sub {
                     "point" => {

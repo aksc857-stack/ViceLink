@@ -439,6 +439,13 @@ impl Server {
         out
     }
 
+    /// [`Self::tell`] for a refused race or duel command, also written to the server log.
+    pub(super) fn refuse(&mut self, id: u16, text: &str, now: Instant) -> Vec<Datagram> {
+        let who = self.name_of(id);
+        self.cfg.logger.info(format!("[refused] {who} (#{id}): {text}"));
+        self.tell(id, text, now)
+    }
+
     pub(super) fn tell(&mut self, id: u16, text: &str, now: Instant) -> Vec<Datagram> {
         if id == CONSOLE_ID {
             self.ops.console_out.push(text.to_owned());

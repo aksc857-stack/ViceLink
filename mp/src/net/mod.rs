@@ -1203,8 +1203,8 @@ fn run_net_thread(
                         let info = WelcomeInfo::from(w);
                         if let Some(ref log) = logger {
                             log.important(format!(
-                                "mp-net connected: id={} server='{}' host='{}' max={}",
-                                info.player_id, info.server_name, info.host_name, info.max_players
+                                "mp-net connected: id={} server='{}' host='{}' max={} caps={:#x}",
+                                info.player_id, info.server_name, info.host_name, info.max_players, info.negotiated_caps
                             ));
                         }
                         let pid = info.player_id;

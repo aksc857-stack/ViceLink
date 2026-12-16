@@ -475,7 +475,8 @@ fn serve(
         logger.warn("LOAD TEST: per-address connection limits are off for one IP (VICELINK_LOADTEST_IP). Remove it after the test.".to_owned());
     }
     logger.info(format!(
-        "Vice Link v{} server \"{}\" listening on UDP port {port} (max {} players).",
+        "Vice Link {} (protocol {}) server \"{}\" listening on UDP port {port} (max {} players).",
+        vicelink_mp_proto::MP_VERSION,
         vicelink_mp_proto::PROTO_VERSION,
         cfg.name,
         cfg.max_players

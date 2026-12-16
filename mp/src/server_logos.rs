@@ -48,7 +48,7 @@ impl ServerLogos {
             if out.len() >= MAX_FETCH || !valid_hash(&hash) || self.by_hash.contains_key(&hash) {
                 continue;
             }
-            // shortcut: no room left means no more logos this game run (32 squares); a sheet that recycles unused squares would lift it.
+            // shortcut: no room left means no more logos this game run (128 squares); a sheet that recycles unused squares would lift it.
             if self.next_cell >= LOGO_CELLS {
                 break;
             }
@@ -172,13 +172,23 @@ mod tests {
     fn failures_and_a_full_sheet_fall_back_to_the_initial() {
         let mut l = ServerLogos::default();
         let hashes: Vec<String> = (0..6).map(|i| format!("{i:064x}")).collect();
+        let n = vicelink_icons::logo::MAX_FRAMES as u8;
         l.to_fetch(hashes.iter().map(|s| ("x", s.as_str())));
         assert!(l.apply(&hashes[0], Err("404".into())).is_some());
         assert_eq!(l.key_at(&hashes[0], 0, u32::MAX), None);
-        for hsh in &hashes[1..5] {
-            assert_eq!(l.apply(hsh, Ok((0..8).map(|i| frame(i, 50)).collect())), None);
+        let long = || Ok((0..n).map(|i| frame(i, 50)).collect());
+        for hsh in &hashes[1..4] {
+            assert_eq!(l.apply(hsh, long()), None);
         }
-        assert!(l.apply(&hashes[5], Ok(vec![frame(1, 0)])).is_some(), "32 squares used");
+        // 4 x 36 squares do not fit 128: the fourth is refused, a still logo still fits.
+        assert!(l.apply(&hashes[4], long()).is_some(), "no room for a fourth");
+        assert_eq!(l.apply(&hashes[5], Ok(vec![frame(1, 0)])), None);
+        let more: Vec<String> = (10..100).map(|i| format!("{i:064x}")).collect();
+        l.to_fetch(more.iter().map(|s| ("x", s.as_str())));
+        for hsh in &more[..19] {
+            assert_eq!(l.apply(hsh, Ok(vec![frame(1, 0)])), None);
+        }
+        assert!(l.apply(&more[19], Ok(vec![frame(1, 0)])).is_some(), "128 squares used");
         assert!(l.to_fetch([("y", h('e').as_str())]).is_empty(), "nothing more asked");
         assert_eq!(l.apply(&h('f'), Ok(vec![frame(1, 0)])), None, "never asked: ignored");
         assert!(l.apply(&hashes[1], Ok(vec![])).is_none(), "answered twice: ignored");
