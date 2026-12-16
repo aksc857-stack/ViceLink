@@ -75,14 +75,12 @@ if (Test-Path $Ini) {
     $settings = @("name=$Name", "max_players=$MaxPlayers", "port=$Port", "admin_password=$pw", "public=$(if ($Listed -eq 'yes') { 'true' } else { 'false' })")
     if ($Owner) { $settings += "host_name=$Owner" }
     if ($Listed -eq "yes") {
-        if ($null -eq $PublicAddress) { $PublicAddress = Ask "Your internet address IP:$Port with UDP $Port forwarded on the router (blank = Cloudflare tunnel, no router setup)" "" }
+        if ($null -eq $PublicAddress) { $PublicAddress = Ask "Your internet address IP:$Port with UDP $Port forwarded on the router" "" }
         $listArgs = " --master-url $MasterUrl"
-        if ($PublicAddress) {
-            if ($PublicAddress -notmatch '^[0-9.]+:[0-9]+$') { Fail "the address must look like 203.0.113.7:$Port" }
-            $listArgs += " --public-address $PublicAddress"
-        } else {
-            $settings += "tunnel=true"
-        }
+        # A dedicated server is plain UDP only: players need its address.
+        if (-not $PublicAddress) { Fail "a listed server needs its internet address (IP:$Port with UDP $Port forwarded). Without a router change, host from the game instead (Host a Free Roam Game)." }
+        if ($PublicAddress -notmatch '^[0-9.]+:[0-9]+$') { Fail "the address must look like 203.0.113.7:$Port" }
+        $listArgs += " --public-address $PublicAddress"
     }
     if ($DryRun) {
         Say "Dry run: would write $Ini with name=$Name max_players=$MaxPlayers port=$Port listed=$Listed owner=$Owner"
@@ -191,4 +189,4 @@ if (-not $NoTask) {
 Say "Logs: $Dir\logs   Console: add lines to $Dir\console.cmd (e.g. say hello)"
 Say "Stop: shutdown in console.cmd (stays stopped), or Stop-ScheduledTask `"$TaskName`" (then end vicelink-server.exe in Task Manager if needed)"
 Say "Update: `"$ServerExe`" update --config `"$Ini`""
-Say "Also forward UDP $Port on your router if players outside your network should join without the tunnel."
+Say "Also forward UDP $Port on your router so players outside your network can join."

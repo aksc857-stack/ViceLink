@@ -166,7 +166,7 @@ The server uses the system `curl` for https on Linux (`install.sh` installs it).
    - opens the UDP port in Windows Firewall,
    - writes `run-server.cmd` and the task **Vice Link Server**, which starts the server with Windows (nobody needs to log in) and starts it again after a crash, an update or `restart` (not after `shutdown` or `stop`, see 5.1). Running the setup again also upgrades a `run-server.cmd` from an older setup, which started the server again after every stop.
 
-   Listed servers either give their internet address (forward UDP 27460 in the router to this computer) or leave it blank to use the Cloudflare tunnel (no router change, see section 9). `Setup-ViceLink-Server.cmd -DryRun` only shows what it would do. Running it again is safe.
+   Listed servers give their internet address (forward UDP 27460 in the router to this computer). A dedicated server is plain UDP only (see section 9). `Setup-ViceLink-Server.cmd -DryRun` only shows what it would do. Running it again is safe.
 3. A task has no window, so use `console.cmd` for commands: put one command per line in `C:\ViceLink\server\console.cmd` (for example `echo say hello> C:\ViceLink\server\console.cmd`). Results go to the log in `logs\`.
 4. Stop it: `shutdown` (with a countdown) or `stop` in `console.cmd`; it stays stopped until Windows starts again or you run `Start-ScheduledTask "Vice Link Server"`. Or `Stop-ScheduledTask "Vice Link Server"` in PowerShell.
 
@@ -353,4 +353,6 @@ Each step is written to `/opt/vicelink/deploy.log`. Players need the same major 
 
 ## 9. Hosting from home without opening ports (fallback)
 
-If your router can't forward a port (or your internet provider shares one IP between homes), set `tunnel = true` in `server.ini`. The server then starts a Cloudflare Tunnel and players join with a `https://…trycloudflare.com` link. It works without any router change, but it is less smooth than plain UDP: the tunnel carries the game over TCP, so one lost packet holds up the ones after it. Use a VPS or an open port when you can.
+Since 0.23.0 a dedicated server (`vicelink-server`) is plain UDP only: `tunnel = true` in `server.ini` and `--tunnel` are ignored, with a warning. The tunnel carries the game over TCP, so one lost packet holds up the ones after it, and players see copies jump.
+
+If your router can't forward a port (or your internet provider shares one IP between homes), host from the game instead (**Online → Host a Free Roam Game**): that keeps the Cloudflare Tunnel link, with no router change. Or rent a small VPS.

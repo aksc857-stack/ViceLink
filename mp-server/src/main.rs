@@ -48,7 +48,8 @@ Options:
   --host-name <NAME>         Fixed host player display name
   --max-players, -m <N>      Maximum players (1..=200, default: 8)
   --public / --private       Advertise server as public or private in INFO queries
-  --tunnel / --no-tunnel     Enable or disable Cloudflare Tunnel + WSS bridge
+  --tunnel / --no-tunnel     Ignored: a dedicated server is plain UDP (the tunnel is only for
+                             Host a Free Roam Game in the game)
   --cloudflared <PATH>       Explicit path to cloudflared binary
   --upnp / --no-upnp         Enable or disable optional UPnP UDP port mapping
   --master-url <URL>         Server list to announce to when public, e.g.
@@ -252,6 +253,16 @@ fn main() {
     if let Err(e) = cfg.check_start() {
         eprintln!("[ERROR] {}: {e}", ini.display());
         std::process::exit(2);
+    }
+    // 0.23.0: a dedicated server is plain UDP only. The tunnel carries the game over TCP (one lost
+    // packet holds up the ones after it), so it stays for hosting from the game alone.
+    if cfg.tunnel {
+        eprintln!(
+            "[WARN] tunnel = true is ignored: a dedicated server uses plain UDP. Forward UDP {} on the router \
+             (or use a VPS); to host without a router change, use Host a Free Roam Game in the game.",
+            cfg.port
+        );
+        cfg.tunnel = false;
     }
     let target = listing_target(cfg.public, cfg.tunnel, master_url.as_deref(), public_address.as_deref()).unwrap_or_else(|e| {
         eprintln!("{e}");
