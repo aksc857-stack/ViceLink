@@ -125,6 +125,11 @@ pub fn note_live_pos(player: u16, pos: [f32; 3]) {
     }
 }
 
+/// `player`'s latest network position (client scripts' `player(id).pos`, 0.23.0).
+pub fn live_pos(player: u16) -> Option<[f32; 3]> {
+    LIVE_POS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&player).copied()
+}
+
 /// While the game is paused (from the pause-safe tick, game thread): moves each position blip
 /// to the player's latest network position. Returns how many moved.
 pub fn move_blips_while_paused(gt: &GameThread, base: u64, rvas: &RvaTable) -> usize {

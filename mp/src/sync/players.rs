@@ -1556,6 +1556,7 @@ impl SyncModule for PlayerSyncModule {
                 tick_local_combat(&mut self.combat, &self.roster_names, log, gt, &ped_ctx, &local, ctx);
                 tick_local_race(log, gt, &local, ctx);
                 tick_camera_pos(&mut self.cam_sent, self.negotiated_caps, log, local.pos, ctx);
+                crate::resources::note_me(local.pos, local.heading_deg);
                 note_local_carried(log, &local, ctx.now);
                 if local.weapon_hash != self.loadout.held {
                     // A weapon left our hand: read the carried list soon, not in up to 3 s.

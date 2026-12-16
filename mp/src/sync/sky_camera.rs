@@ -71,6 +71,15 @@ pub fn read_waypoint(ctx: &TickCtx<'_>, gt: &GameThread) -> Option<[f32; 3]> {
     (p.iter().all(|v| v.is_finite()) && (p[0] != 0.0 || p[1] != 0.0)).then_some(p)
 }
 
+/// A sky-camera move or teleport is running or waiting (client scripts' `teleport.busy()`).
+static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn busy() -> bool {
+    BUSY.load(std::sync::atomic::Ordering::Relaxed)
+        || TRAVEL.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        || crate::sync::character::teleport_busy()
+}
+
 pub fn request_travel(pos: [f32; 3], to: String, need_ground: bool) {
     *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Travel { pos, to, need_ground });
 }
@@ -538,6 +547,7 @@ impl SyncModule for SkyCameraModule {
         {
             self.begin_travel(ctx, gt, t);
         }
+        BUSY.store(self.phase != Phase::Idle || self.travel.is_some(), std::sync::atomic::Ordering::Relaxed);
         if self.phase == Phase::Idle {
             if std::mem::take(&mut self.focus_set) {
                 let _ = Self::n(ctx, gt, "native.clear_focus", switch_rva::CLEAR_FOCUS, &[]);

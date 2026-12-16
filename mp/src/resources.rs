@@ -25,6 +25,14 @@ static OUTBOX: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static TYPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The running resources' command names, so the chat thread can tell them from server commands.
 static COMMANDS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Where we are and which way we face (from the player sync, game thread), for `me.pos`.
+static ME: Mutex<Option<([f32; 3], f32)>> = Mutex::new(None);
+
+/// The player sync read our position this frame.
+pub fn note_me(pos: [f32; 3], heading_deg: f32) {
+    *ME.lock().unwrap_or_else(|e| e.into_inner()) = Some((pos, heading_deg));
+}
+
 /// The most typed commands kept for the next frame.
 const MOST_TYPED: usize = 32;
 
@@ -82,12 +90,15 @@ pub fn tick(me: Option<(u16, String)>, players: Vec<(u16, String)>, latency_ms: 
         if host.names().is_empty() && !host.has_waiting() {
             return;
         }
+        let here = *ME.lock().unwrap_or_else(|e| e.into_inner());
         host.set_world(ClientWorld {
             me: me.map(|(id, n)| (u32::from(id), n)),
-            // shortcut: positions of ourselves and others are not given to client scripts yet (`player(id).pos` is nil); upgrade from the sync modules' latest copies.
-            players: players.into_iter().map(|(id, name)| ClientPlayer { id: u32::from(id), name, pos: None }).collect(),
+            my_pos: here.map(|(p, _)| p),
+            my_heading: here.map(|(_, h)| h),
+            // Others: their latest network position (nil until one came).
+            players: players.into_iter().map(|(id, name)| ClientPlayer { id: u32::from(id), name, pos: crate::sync::markers::live_pos(id) }).collect(),
             latency_ms,
-            // shortcut: `teleport.busy()` is false while a sky-camera move runs (its state is private to sync/sky_camera.rs); upgrade with a getter there.
+            teleport_busy: crate::sync::sky_camera::busy(),
             ..Default::default()
         });
         let typed = std::mem::take(&mut *TYPED.lock().unwrap_or_else(|e| e.into_inner()));
@@ -118,6 +129,7 @@ pub fn tick(me: Option<(u16, String)>, players: Vec<(u16, String)>, latency_ms: 
 
 /// We left the server: every resource stops (it gets `resource_stopping`).
 pub fn stop_all() {
+    *ME.lock().unwrap_or_else(|e| e.into_inner()) = None;
     HOST.with(|h| {
         if let Some(host) = h.borrow_mut().as_mut()
             && !host.names().is_empty()
