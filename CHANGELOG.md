@@ -4,11 +4,16 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
-## 0.24.0 (Vice Link) — Official release: Events (races, 1v1 duels), mods for servers
+## 0.24.0 (Vice Link) — Official release: new menus, Events (races, 1v1 duels), mods for servers
 
-**Official release**, the first since 0.20.0. A new **Events** menu with **races** and **1v1 duels** (both **Experimental**), **mods for servers** (SixM resources run with no changes), and fixes from the two-player tests. Protocol stays 7: 0.22.0 players and servers still play with 0.24.0, but races and server mods need 0.24.0 on both sides. The new parts are covered by automated tests; they have not been played with two players yet.
+**Official release**, the first since 0.20.0. **New menus** with pictures from your own game and bold fonts, **Arabic**, **server logos** in the Server Browser, a new **Events** menu with **races** and **1v1 duels** (both **Experimental**), **mods for servers** (SixM resources run with no changes), and fixes from the two-player tests. Protocol stays 7: 0.22.0 players and servers still play with 0.24.0, but races and server mods need 0.24.0 on both sides. The new parts are covered by automated tests; they have not been played with two players yet.
 
 ### New
+- **New menus:** each kind of menu opens with a picture from your own game files (cars for the car menu, a race for races, a crowd for players, and so on), with a light colour filter and the whole Vice Link logo on top. The pictures are made on your PC at the first start (`menuart.rgba` in the mod's data folder, like the icons); the mod ships none. Home cards have pictures too.
+- **Fonts:** Cairo (bold) for Arabic and Exo 2 Black Italic for titles, both under the SIL Open Font License ([NOTICE.md](NOTICE.md)).
+- **Language:** English or Arabic, **Settings → Screen → Language** or `language = en|ar` in `mp.ini`. Arabic menus read from the right; names, chat and typed text are never translated.
+- **Server logos:** the Server Browser shows each server's logo (PNG or animated GIF) next to its name and bigger in its details; until it arrives, the first letter of the name. Server owners set `icon = <file>` in `server.ini` (64 KB, 256x256 at most). The mod decodes the picture itself and keeps up to 36 frames.
+- **Player list:** **you** and **host** tags beside the names, the ping on the right.
 - **Events** in the main menu (free roam): two big cards, **Races** and **1v1 Duels**. Each page shows only what you can do right now.
 - **Races (Experimental)**, the mod side of the server's races:
   - Open a race on a server track (only who you invite, or anyone), with the track's laps, a sprint, or 1 to 10 laps. The track list shows each track's laps and best time.
@@ -22,6 +27,8 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
   - Players in another race are hidden, as the server's zones say.
 - **1v1 duels from the menu (Experimental):** challenge a player, answer, give up; the host's duel rules.
 - **Mods for servers (SixM resources):** the dedicated server runs folders of Luau scripts from `resources/` next to `server.ini`, with SixM's API, store and SQLite database. Their client scripts are sent to players and run in a closed box (no files, no network, 64 MiB, 100 ms a call). Five SixM examples run unchanged. Console: `resources`, `start`, `stop <name>`, `restart <name>`. Guide: [docs/MODDING.md](docs/MODDING.md). Code from SixM (GPL-3.0-or-later), used with permission.
+- **What server mods can do:** set **the time and weather for every player** (`world.set_time`, `world.set_weather`, `world.freeze`; players who join later get the time as it is then), watch **areas** (`world.area`, `world.watch("enter"/"exit")`), move players to their own **dimensions** (`set_zone`), and ship **files** with `package.toml` (fetched by SHA-256, kept in a checked cache, only after the player agrees).
+- **Calmer sync:** players far away arrive in one packet a second instead of one by one; while your camera is far from your body (the sky camera, a teleport) the server sends full detail around the camera; states that arrive mid-teleport are held back.
 
 ### Fixed
 - **1v1 score:** a bystander's hit no longer takes the kill from your opponent (the death was counted with no killer); one death sent twice gives one point; the side notice no longer shows a different count than the duel bar. The HUD now calls **YOU SCORED**, **<NAME> SCORED** and **MATCH POINT**.
@@ -32,6 +39,8 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 - **Other players' markers keep moving on the pause map.**
 
 ### Logs (send them with `/sendlogs`)
+- Server: `[content] ...` (players fetching mod files, a file the server does not have), `[refused] <player> (#N): <why>` for every refused race or duel command, `caps=0x...` on every join, the ignored `tunnel = true`, the version and protocol at start.
+- Mod: `[world_env] ...` when the server's clock, weather or freeze could not be applied (retried), `caps=0x...` on connect, `[ui] menu font: ...`, the language at start and on every save, menu pictures loaded.
 - `[duel] point: ...` on the server for every point, with who died, the killer and the time; `[duel] score now ...` in the mod.
 - `[race] ...` for every race event, claim, ready, teleport back and finish; `[markers] race checkpoint marker ...`.
 - `[ui] animation drawn N times in X s ...`: how even the on-screen animations were.
@@ -45,12 +54,17 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ### For server owners and script makers
 - **Update your server to 0.24.0** to offer races and mods to 0.24.0 players. Protocol 7 and the scripting API 2 stay: no script changes are needed.
-- New: `resources/` folder for SixM resources ([docs/MODDING.md](docs/MODDING.md)). `stop` alone still stops the server.
+- New: `resources/` folder for SixM resources ([docs/MODDING.md](docs/MODDING.md) · [العربية](docs/MODDING.ar.md)). `stop` alone still stops the server.
+- New: `icon = <file>` for your logo in the Server Browser.
+- A dedicated server is plain UDP only: `tunnel = true` is ignored with a warning (the tunnel stays for hosting from the game).
+- Docker: the container gets a small `/tmp` in memory; without it the logo upload failed. `deploy.sh` uses the new `docker-compose.yml` by itself.
+- The load test (`loadtest`) has `--resources <folder>` (run your mods during the test) and `--password`.
 
 ### Known issues
 - **Grenades and other thrown weapons are not shared** yet.
 - **Standing on a moving NPC vehicle** is not shared: you fall off on others' screens.
-- Server mods: no car spawning, weather or time, F3 pages, NUI or FiveM resources yet; a resource's client part is at most 256 KiB.
+- Server mods: no car spawning, F3 pages or NUI pages yet ([docs/MODDING.md](docs/MODDING.md) lists what is missing and why).
+- Logos: at most 128 logo squares per game run (a long GIF uses up to 36); after that, servers show their first letter. Logos are fetched again each game run.
 - **Team Deathmatch** comes next.
 
 ## 0.22.0 (Vice Link) — Experimental: fixes from the first two-player test

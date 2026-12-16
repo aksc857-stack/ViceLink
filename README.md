@@ -26,7 +26,7 @@ Play together with friends: shared world, cars, chat, voice, PvP, **1v1 duels an
 
 | | |
 |---|---|
-| [New in 0.24.0](#new-in-0230) | The highlights of this release |
+| [New in 0.24.0](#new-in-0240) | The highlights of this release |
 | [Install](#install) | First install and updates |
 | [Controls](#controls) | Keys and controller |
 | [Features](#features) | What the mod does |
@@ -46,14 +46,18 @@ Play together with friends: shared world, cars, chat, voice, PvP, **1v1 duels an
 
 The first **official** release since 0.20.0.
 
+- **New menus:** every menu opens with a picture taken from **your own game files** (a car for the car menu, a crowd for the players, and so on; nothing from the game ships with the mod) under the whole Vice Link logo. Bolder fonts: **Cairo** for Arabic, **Exo 2** for titles. The home cards have pictures too.
+- **Arabic or English:** **Settings → Screen → Language** (or `language = ar` in `mp.ini`). Arabic menus read from the right.
+- **Server logos:** each server in the **Server Browser** can show its own logo (PNG or animated GIF) next to its name, and a bigger one in its details. Server owners add `icon = logo.gif` to `server.ini` ([how](docs/HOSTING.md)).
+- **Player list:** **you** and **host** tags beside the names, the ping on the right.
 - **Events** (new card in the main menu): one place for what you play together.
   - **Races (Experimental):** open a race on a server track (only who you invite, or anyone), pick the laps, or start a **quick race to your map waypoint**. Invite players, get ready at your grid spot (done for you once you sit in a car there), 3-2-1 with your car held still, then **GO**. A race panel shows your place, lap, time, the distance to the next checkpoint and the standings; the next checkpoint has a pin on screen and a marker on the map. Missed one? You are sent back to the last checkpoint. **Make your own tracks** from the menu.
   - **1v1 Duels (Experimental):** challenge a player, answer, give up, and (for the host) the rules, all from the menu. The score is now right: a kill counts once, a death is never lost to a bystander's hit, and the HUD calls **YOU SCORED**, **KAI SCORED** and **MATCH POINT**.
   - **Team Deathmatch is coming next.**
-- **Mods for your server:** a server can now run **SixM resources** (Luau scripts) as they are, **when they use only the parts Vice Link has** (some game functions are not there yet), and send their client part to players, who install nothing. See [Make mods for your server](#make-mods-for-your-server).
+- **Mods for your server:** a server can now run **SixM resources** (Luau scripts) as they are, **when they use only the parts Vice Link has** (some game functions are not there yet), and send their client part to players, who install nothing. Mods can set **the time and weather for everyone**, watch **areas** players walk or drive into, move players to their own **dimensions**, keep data in a **database**, and ship **files** players download once (after they agree). See [Make mods for your server](#make-mods-for-your-server).
 - **Smoother on-screen animations:** the 3-2-1 and every card are drawn at an even pace (the mod asks Windows for a finer timer while they run).
 - **Fixes:** spawning a car while you drive replaces your car; the menu closes once you are connected and opens on the main page; typing in the menu or console no longer moves your character; other players' map markers keep moving on the pause map.
-- **More logs** to find faults: duel points, races, standing on a moving car, thrown weapons, the first shots of every gun.
+- **More logs** to find faults: duel points, races, standing on a moving car, thrown weapons, the first shots of every gun, and on servers the clock and weather, mod files, refused race and duel commands, and what each player's mod can do.
 
 > Works with 0.22.0 servers and players (protocol 7), but races and mods need **0.24.0** on both sides. The new parts have been tested by automated tests, not yet by two players in game: please test and send your logs with `/sendlogs`. Earlier highlights: [CHANGELOG.md](CHANGELOG.md).
 
@@ -113,6 +117,9 @@ Every key can be changed in **Settings**.
 ---
 
 ## Features
+
+### 🎨 Menus with a look of their own (new in 0.24.0)
+Each menu opens with a scene from your own copy of the game, with a light colour filter and the whole Vice Link logo on top: cars for the car menu, a race for races, and so on. Pictures are made on your PC the first time you start, from your game files; the mod ships none. Fonts are bold and clear (**Cairo** for Arabic, **Exo 2** for titles), and the whole mod can be in **Arabic** (Settings → Screen → Language).
 
 ### 🌴 Vice City, together
 Drive, fly, sail or just walk the streets with your friends. Everyone sees the same cars, outfits, weather, time of day and even the same radio station. Want quieter streets? One switch clears the traffic: random cars are stopped where the game makes them, while police, ambulances, trains, shop staff and gangs stay.
@@ -234,6 +241,8 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | **1v1 duels** in the Events menu, correct score, YOU SCORED / MATCH POINT | ⚗️ **Experimental**, fixed from two-player logs in 0.24.0, not yet played again |
 | **Mods for servers** (SixM resources: Luau server and client scripts, store, database) | 🧪 New in 0.24.0: five SixM examples run unchanged in the automated tests; client scripts not yet run in game |
 | 0.24.0: car spawn replaces the car you drive, menu after connect, no movement while typing, pause-map markers, smoother animations | 🧪 New in 0.24.0, covered by automated tests, not yet played |
+| Server mods' time and weather, areas and dimensions | ✅ Tested with 40 bots on the official server (every player got the same clock and weather; areas and dimensions counted right); not yet played in game |
+| New menus (game pictures, Cairo and Exo 2 fonts), Arabic, server logos in the Server Browser, player tags | 🧪 New in 0.24.0: checked in rendered previews and tests; the official server's animated logo uploads and downloads byte for byte; not yet seen in game by testers |
 | 0.21.0: other players posed by the game itself (also in cars), weapon kept in the hand, shared car damage (body, windows, doors, repair), new log lines | ⚗️ **Experimental**, new in 0.21.0, covered by automated tests, not yet played with two players |
 | 0.22.0: poses next to other mods, car copies no longer stuck, no frozen body after death, same look after death, fair fist fights, shared rockets, steady doors, quicker car entry, wider logs | ⚗️ **Experimental**, new in 0.22.0, covered by automated tests, not yet played with two players |
 | Grenades and other thrown weapons | 🚧 Not shared with other players yet (the log says when a player holds one) |
@@ -283,7 +292,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 
 ## Hosting
 
-Three ways, from one click to a server that never sleeps. Step by step: **[docs/HOSTING.md](docs/HOSTING.md)**.
+Three ways, from one click to a server that never sleeps. Step by step: **[docs/HOSTING.md](docs/HOSTING.md)** · [العربية](docs/HOSTING.ar.md).
 
 - **From the game:** **Online → Host a Free Roam Game** (or **Co-op Story → Host a Co-op Game**), then **Start Hosting** and **Copy Link**. With Cloudflare Tunnel on (the default), friends join with the link and your IP stays hidden. Turn on **Public** in **Host Rules** to show up in the Server Browser.
 - **On your own Windows PC:** the `server` folder from the FULL zip and `Setup-ViceLink-Server.cmd`: it writes `server.ini`, opens UDP 27460 and starts the server with Windows. Or run `vicelink-server.exe --config server.ini` by hand (the first start writes `server.ini` with the defaults; type `help` in its window).
@@ -298,6 +307,7 @@ Three ways, from one click to a server that never sleeps. Step by step: **[docs/
 - **Staff and rules:** roles (Owner, Admin, Moderator, Helper), bans with a length and a reason, `/report`, an audit log, server rules (`rules.txt`), private servers and the server's own accounts: [docs/HOSTING.md](docs/HOSTING.md). What players see with server accounts: [docs/SERVER-ACCOUNTS.md](docs/SERVER-ACCOUNTS.md).
 - **Scripts:** your own game modes in a WebAssembly sandbox (Scripting API 2): [docs/SCRIPTING.md](docs/SCRIPTING.md). An example script is in `mp-server/scripts-example`. Nothing is forced: a script for API 1 keeps running on every later server.
 - **Mods (SixM resources):** see [Make mods for your server](#make-mods-for-your-server) below.
+- **Your logo in the Server Browser (new in 0.24.0):** `icon = logo.gif` in `server.ini` (PNG or animated GIF, at most 64 KB and 256x256): [docs/HOSTING.md](docs/HOSTING.md).
 - **How many players:** measure your machine with the load test: [docs/LOADTEST.md](docs/LOADTEST.md).
 - **Log codes:** [docs/LOG_CODES.md](docs/LOG_CODES.md).
 
@@ -311,6 +321,8 @@ A Vice Link server runs **SixM resources**: folders of [Luau](https://luau.org) 
 1. Make a folder `resources` next to `server.ini`.
 2. Copy the mod's folder into it: `resources/<name>/resource.toml` and its scripts.
 3. Start the server, or type `start <name>` in its console. `resources` lists them; `restart <name>` reloads one while everyone plays.
+
+**The full guide for mod makers:** [docs/MODDING.md](docs/MODDING.md) · [العربية](docs/MODDING.ar.md): what you need, a first mod in five minutes, every function, areas, dimensions, time and weather, the database, limits, testing (with bots: `loadtest --resources`) and troubleshooting.
 
 **Make your own:** write a `resource.toml` and a `server.luau` (and a `client.luau` for what runs in the players' games). Start from the examples in [`mp-server/examples/resources`](mp-server/examples/resources) (`hello`, `notes` with a database, `lap`, `delivery`, `shop`) and [SixM's modding guide](https://github.com/traidy2222/sixm/tree/main/docs/modding).
 

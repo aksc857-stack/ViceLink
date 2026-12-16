@@ -167,6 +167,14 @@ Both players on 0.24.0, on a 0.24.0 server. Both send logs with `/sendlogs` at t
 - [ ] Spawn a car from Tools while driving: is your car replaced (not one on top)?
 - [ ] Stand on the roof of a moving car: look for `[players] we stand on something moving`.
 
+## 6h. New menus, Arabic and server logos (0.24.0, one player)
+
+1. Start the game. The first start makes the menu pictures from your game files (a few seconds). Open the menu: each page should have a picture behind the logo (cars on the car menu, a race on Events, and so on). A page with only the logo on night means the pictures did not load: send the log (look for `[ui] menu pictures`).
+2. **Settings → Screen → Language → Arabic.** Every menu should read from the right and the Arabic letters should join. Switch back to English.
+3. **Online → Server Browser:** the official server shows its animated logo next to its name and bigger in its details. A server without a logo shows its first letter.
+4. In a session, open **Players**: you should see **you** (and **host**) beside the names and the ping on the right.
+5. Send `ViceLink.log` with anything that looks wrong (a picture cut, text over text, a logo that does not move).
+
 ## 7. A good report
 
 ```

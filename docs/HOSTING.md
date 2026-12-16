@@ -12,7 +12,7 @@ The server is one small program, `vicelink-server`. It does not need the game or
 | **B. Your own Windows PC** | A server that stays on at home, or a Windows VPS | The PC is on |
 | **C. A Linux VPS** | A public server, day and night | Always |
 
-Everyone who plays needs Vice Link 0.20.0 (see the [README](../README.md#install)).
+This guide is for Vice Link **0.24.0**. Players with 0.24.0 or 0.22.0 can join a 0.24.0 server (both use protocol 7), but races, server mods and the server's own clock and weather need 0.24.0. Players with 0.21.0 or older are told to update. Install: see the [README](../README.md#install). [العربية](HOSTING.ar.md)
 
 ### A. Host from the game (one click)
 
@@ -22,14 +22,14 @@ Everyone who plays needs Vice Link 0.20.0 (see the [README](../README.md#install
 4. Press **Copy Link** and send it to your friends. They paste it on **Online → Join by Link**. If you turned on **Public**, they also find you in the **Server Browser**.
 5. While you host, **Your Server** on the home page shows the link and the status, and **Stop Hosting** ends it. The server stops when you close the game.
 
-The tunnel needs `cloudflared.exe`, which comes in the FULL zip.
+The tunnel needs `cloudflared.exe`, which comes in the FULL zip. Server mods ([MODDING.md](MODDING.md)) do not run in a game hosted this way: they need a dedicated server (B or C).
 
 ### B. An always-on server on your own Windows PC
 
 1. Take the `server` folder from the Vice Link FULL zip and put it somewhere fixed, for example `C:\ViceLink\server`. It already holds `Setup-ViceLink-Server.cmd` and `Setup-ViceLink-Server.ps1`.
 2. Double-click `Setup-ViceLink-Server.cmd` and allow administrator rights. Answer the questions: server name, most players, owner, listed or not.
 3. It writes `server.ini` (with a strong admin password, shown once), opens **UDP 27460** in Windows Firewall, and adds the task **Vice Link Server**, which starts the server with Windows.
-4. For a listed server, give your internet address and forward **UDP 27460** in your router to this PC. Or leave the address blank: the server then uses the Cloudflare tunnel, with no router change.
+4. For a listed server, give your internet address (`IP:27460`) and forward **UDP 27460** in your router to this PC. A dedicated server is plain UDP only, so a listed server needs its address: the setup stops if you leave it blank. Can't forward a port? Host from the game instead (A).
 5. Send commands by writing them into `console.cmd` beside `server.ini`. Players find you in the Server Browser, or join with the line the `invite` command prints.
 
 Details: [section 4](#4-windows-spare-computer-or-windows-vps). To start it by hand instead: `vicelink-server.exe --config server.ini` (the first start writes `server.ini` with the defaults; type `help` in the window).
@@ -46,7 +46,7 @@ Details: [section 4](#4-windows-spare-computer-or-windows-vps). To start it by h
    ```
 
 3. Put your VPS address and a name in `/opt/vicelink/src/mp-server/deploy/.env`: `PUBLIC_ADDRESS=<your VPS IP>:27460` and `SERVER_NAME=...`.
-4. Start a release: `sudo /opt/vicelink/src/mp-server/deploy/deploy.sh v0.20.0`. When it says `Deployed`, the server runs, is listed, and comes back by itself after a crash or a reboot.
+4. Start a release: `sudo /opt/vicelink/src/mp-server/deploy/deploy.sh v0.24.0`. When it says `Deployed`, the server runs, is listed, and comes back by itself after a crash or a reboot.
 5. Later updates are the same command with the new tag: players get a countdown, and a failed update rolls back.
 
 No Docker? `setup-vps.sh --no-docker` and then `install.sh` install a ready, signed program as a systemd service ([section 3.3](#33-without-docker-systemd-one-script)). Full steps: [section 3](#3-linux-vps-recommended).
@@ -88,11 +88,50 @@ With `public = true` and a server list address, the browser shows more than the 
 | `description = ...` | One line, up to 200 characters. Do not use `;` in it: everything after `;` is a comment. |
 | `tags = roleplay, events` | Up to 5 of: `roleplay`, `coop`, `pvp`, `freeroam`, `racing`, `drift`, `duel`, `chill`, `hardcore`, `events`. |
 | `website = https://...` | Your rules page or Discord invite. Only `https://` addresses with a domain name. |
-| `icon = icon.png` | PNG (a transparent background is fine) or GIF, at most 64 KB and 256x256 pixels. Put it next to `server.ini` or give a full path. It is uploaded when the server starts, and again a few seconds after you replace the file (at most once a minute). |
-| `show_address = true` | Only with `tunnel = true`: also list this machine's `IP:port` (from `--public-address`) so players can join directly. The default with a tunnel is `false`: only the tunnel link is listed and your IP stays private. Without a tunnel the `IP:port` is how players join, so it is always listed and `false` stops the server with a message. |
+| `icon = icon.png` | Your server's logo: PNG (a transparent background is fine) or GIF (animated GIFs play), at most 64 KB and 256x256 pixels. Put it next to `server.ini` or give a full path. It is uploaded when the server starts, and again a few seconds after you replace the file (at most once a minute). Since 0.24.0 the Server Browser shows it: a small logo next to your server's name, and a bigger one in the server's details. The game decodes it itself, keeps up to 36 frames of a GIF, and shows the server's first letter until the logo has arrived. A square picture looks best. |
+| `show_address` | A dedicated server is plain UDP (section 9), so its `IP:port` is how players join and is always listed. `show_address = false` stops the server with a message. |
 | `mod = name \| version \| page \| sha256` | A mod players need, one line each, up to 20. The page must be on `github.com` or `git.gtahub.st`; players download the mod from there, never from your server, and check its SHA-256. Get the SHA-256 of the file you tested with: `Get-FileHash file.asi` on Windows, `sha256sum file.asi` on Linux. |
 
 The list also shows by itself: how long the server has been up, whether it has a join password (only yes or no, never the password), and which game features it offers, so a player's mod can tell whether everything works with their version.
+
+### server.ini at a glance
+
+The first start writes `server.ini` with every setting and a comment for each. The server reads it each time it starts. The main settings:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `name` | `Vice Link Server` | The name in the Server Browser (up to 64 bytes). |
+| `port` | `27460` | The UDP port. |
+| `max_players` | `8` | 1 to 200. More than 64 needs a strong machine (section 1). |
+| `public` | `false` | `true` lists the server in the Server Browser (with a server list address). |
+| `admin_password` | empty | `/login <password>` makes a player Admin until they leave. Must be strong. |
+| `password` | empty | Join password. Change it live with `password <new>`. |
+| `private` | `false` | Nobody joins without `password`; the server does not start without one. |
+| `server_accounts`, `account_approval` | `false`, `open` | The server's own accounts (see Server accounts). |
+| `owners` | empty | Owner account ids, for example `fluxer:123`. |
+| `free_tools` | `true` | Players may give themselves weapons, spawn cars and teleport to their waypoint. |
+| `duel`, `duel_first_to`, `duel_arena_m`, `duel_minutes`, `duel_weapons`, `duel_loadout` | `true`, `10`, `60`, `30`, `own` | 1v1 duels (Experimental). |
+| `races`, `race_makers` | `true`, `all` | Races (Experimental); who may save tracks: `all`, `signed_in` or `staff`. |
+| `coop` | `false` | Co-op story mode (Experimental), 6 players at most. |
+| `teleport` | `ask` | `/tp` to a player: `off`, `ask` or `on`. |
+| `voice_range_m` | `60` | Voice range in metres (0 turns voice off). |
+| `scripts` | none | Owner WebAssembly scripts ([SCRIPTING.md](SCRIPTING.md)). |
+| `log_days` | `14` | Days of log files kept in `logs/` (0 = console only). |
+| `description`, `tags`, `website`, `icon`, `mod` | none | Your page in the server list (above). |
+| `tunnel` (in `[network]`) | `false` | Ignored on a dedicated server, with a warning (section 9). |
+
+Files next to `server.ini` that you write yourself:
+
+| File or folder | What it is |
+| --- | --- |
+| `rules.txt` | Server rules every player agrees to (see Server rules). |
+| `resources/` | Server mods: one folder per mod ([MODDING.md](MODDING.md)). The server makes none by itself. |
+| `scripts/` | Owner WebAssembly scripts ([SCRIPTING.md](SCRIPTING.md)). |
+| `icon.png` or `icon.gif` | Your logo, if `icon =` names it. |
+
+### Server mods (resources)
+
+A dedicated server runs SixM-style mods from the `resources` folder next to `server.ini`. Every folder there starts with the server. Players install nothing: their game gets each mod's client part when they join, and asks them first for bigger packages. Console: `resources`, `start <name>`, `stop <name>`, `restart <name>`. Each mod with a database keeps it in `data/db/<name>.db`. The full guide is [MODDING.md](MODDING.md).
 
 ## 3. Linux VPS (recommended)
 
@@ -101,7 +140,7 @@ A VPS gives a fixed address and plain UDP straight to the server, which is the s
 ### 3.1 First time (about 15 minutes)
 
 1. Create the VPS with Debian 12 or Ubuntu 24.04 and **add your SSH public key** when you create it.
-2. Log in as root, or as the image's own user if root login is turned off (Aruba Debian: `debian`, Ubuntu cloud images: `ubuntu`), and run the setup script once:
+2. Log in as root, or as the image's own user if root login is turned off (often `debian` on Debian images and `ubuntu` on Ubuntu cloud images), and run the setup script once:
 
    ```bash
    sudo apt-get update && sudo apt-get install -y git
@@ -136,7 +175,9 @@ A VPS gives a fixed address and plain UDP straight to the server, which is the s
 | One command without the console | `echo "say Back in 5 minutes" \| sudo tee /opt/vicelink/data/console.cmd` |
 | Stop / start | `cd /opt/vicelink/src/mp-server/deploy && sudo docker compose stop` / `sudo docker compose up -d` |
 
-Everything the server keeps is in `/opt/vicelink/data`: `server.ini` (settings), `bans.txt`, `economy.txt` (money and weapons of every player), `players.txt` (player numbers), `staff.txt` (staff roles), `audit.txt` (what the staff did), `reports.txt` (player reports), `server.id` (the server's identity in the public list), `logs/` and `backups/`. Settings in `.env` (name, players, listed, address) win over the same settings in `server.ini`.
+Everything the server keeps is in `/opt/vicelink/data`: `server.ini` (settings), `bans.txt`, `economy.txt` (money and weapons of every player), `players.txt` (player numbers), `staff.txt` (staff roles), `audit.txt` (what the staff did), `reports.txt` (player reports), `races.txt` (race tracks and best times), `rules.txt`, `server_accounts.txt`, `server.id` (the server's identity in the public list), `server.key` (its encryption key), `resources/` (server mods), `data/db/` (the mods' databases), `logs/` and `backups/`. Settings in `.env` (name, players, listed, address) win over the same settings in `server.ini`.
+
+The container is read-only except `/data`. Since 0.24.0 it also has a small `/tmp` in memory (16 MB): the server-list logo is uploaded through a temporary file, and the mods' SQLite databases may need temporary files. Without it the logo upload fails. `deploy.sh` uses the new `docker-compose.yml` by itself; if you run your own compose file, add the same `tmpfs` line.
 
 ### 3.3 Without Docker (systemd, one script)
 
@@ -191,7 +232,9 @@ Every line typed in the console (or written to `console.cmd`) runs as the owner,
 | `money <player>`, `inv <player>`, `give`/`take <player> cash\|bank <amount>`, `give`/`take <player> weapon <name>` | Economy |
 | `save` | Write bans, economy and script data to disk now |
 | `perf` | Load since the last `perf`: CPU, packets and bytes per second in and out, tick times, dropped packets |
-| `backup` | Copy `server.ini`, `bans.txt`, `economy.txt`, `players.txt`, `staff.txt`, `audit.txt`, `reports.txt`, `rules.txt`, `server_accounts.txt`, `server.id` and the scripts' `.kv` stores to `backups/<date>_<time>/` (the last 14 are kept) |
+| `backup` | Copy `server.ini`, `bans.txt`, `economy.txt`, `players.txt`, `staff.txt`, `audit.txt`, `reports.txt`, `races.txt`, `rules.txt`, `server_accounts.txt`, `server.id`, `server.key` and the scripts' `.kv` stores to `backups/<date>_<time>/` (the last 14 are kept). Not `resources/` or `data/db/` |
+| `resources`, `start <name>`, `stop <name>`, `restart <name>`, `packages` | Server mods ([MODDING.md](MODDING.md)). `stop` and `restart` with a mod's name act on that mod; alone they still act on the server |
+| `sendlogs [note]` | An encrypted log report for the Vice Link team in `reports/` ([REPORTS.md](REPORTS.md)); nothing is uploaded |
 | `restart [seconds] [reason]` | Countdown for every player ("Server restarting in 60 s: <reason>"), then save, backup and start again (see 5.1). Default 60 s, at most 3600 |
 | `shutdown [seconds] [reason]` | The same, then the server stays stopped |
 | `cancel` | Stop a restart, shutdown or update countdown |
@@ -290,7 +333,7 @@ Set `server_accounts = true` in `server.ini` to make every player sign in with a
   - `whitelist`: only names you allowed first with `accounts allow <name>` can make an account.
 - `accounts remove <name>` deletes an account and frees the name. Their money, player number and staff role stay saved under `acct:<number>` (shown by `/whoami`); a new account with the same name gets a new number.
 - Owners and staff are set by that key: `owners = acct:1` in `server.ini`, or `staff add <player> admin` once they are signed in.
-- Only encrypted connections can sign in (every 0.20.0 connection is encrypted), so passwords never cross the internet in the clear. The join `password` and `private = true` still work on top of this.
+- Only encrypted connections can sign in (every connection is encrypted since 0.20.0), so passwords never cross the internet in the clear. The join `password` and `private = true` still work on top of this.
 - Keep `server_accounts.txt` private and in your backups (`backup` copies it). Losing it means every player makes a new account; leaking it lets someone try to guess passwords offline (slowly: that is what Argon2id is for).
 
 A clean stop (`stop`, the end of a countdown, Ctrl+C, `docker stop`, `systemctl stop`) saves, tells the players and removes the server from the public list. It exits with code 0, or 75 after `restart` or an update countdown (see 5.1).
@@ -304,10 +347,10 @@ sudo /opt/vicelink/bin/vicelink-server update --config /opt/vicelink/data/server
 C:\ViceLink\server\vicelink-server.exe update --config C:\ViceLink\server\server.ini     # Windows
 ```
 
-1. It checks the current settings, then asks the release page for the newest version (`--pre` includes test versions, `--tag v0.20.0` picks one).
+1. It checks the current settings, then asks the release page for the newest version (`--pre` includes test versions, `--tag v0.24.0` picks one).
 2. It downloads `SHA256SUMS.txt` and its signature and checks the signature against the Vice Link release key built into the program. **Unsigned or changed releases are never installed.**
 3. It downloads the server program for this system and checks its SHA-256.
-4. It copies `server.ini`, every data file and the old program to `backups/update-<date>_<time>/` beside `server.ini`. Nothing is deleted.
+4. It copies `server.ini`, every data file and folder (also `resources/` and `data/db/`, but not `logs/` or `backups/`) and the old program to `backups/update-<date>_<time>/` beside `server.ini`. Nothing is deleted.
 5. It puts the new program in place and runs it with `--check-config`. If that fails, the old program is put back at once ("rolled back") and the failed one is kept as `vicelink-server.failed` for a bug report.
 6. If the server is running, every player gets a 60-second countdown (`--notice-secs`), then the server stops cleanly and systemd or the Windows task starts the new version.
 
@@ -324,17 +367,20 @@ ssh <admin user>@<your VPS IP> sudo /opt/vicelink/src/mp-server/deploy/deploy.sh
 ```
 
 1. The new version is downloaded and built **while the old server keeps running**. If the build fails, nothing changes.
-2. Every player sees a **60-second countdown with the reason** ("New version <tag>" if you give none).
+2. Every player sees a **60-second countdown with the reason** ("Vice Link <version> is out! Update yours to keep playing here" if you give none).
 3. The server stops cleanly (saved, players told, removed from the list).
-4. `data/` is backed up to `/opt/vicelink/deploy-backups/` (the last 14 are kept).
+4. The data folder (everything but `logs/` and `backups/`) is backed up to `/opt/vicelink/deploy-backups/` (the last 14 are kept).
 5. The new version starts. Within 30 seconds its log must show it listening, and it must stay up.
 6. If not, the previous version is started again automatically, and the script says so.
 
-Each step is written to `/opt/vicelink/deploy.log`. Players need the same major mod version as the server, so update the mod and the server together.
+Each step is written to `/opt/vicelink/deploy.log`. Update the mod and the server together: a 0.24.0 server takes 0.24.0 and 0.22.0 players, but only 0.24.0 players get races, server mods and the server's clock.
+
+**Going back with Docker:** run `deploy.sh` with the older tag. To bring back the data too, stop the server (`sudo docker compose stop`), unpack the backup you want from `/opt/vicelink/deploy-backups/` into `/opt/vicelink/data` (`sudo tar -xzf <file> -C /opt/vicelink/data`), then start it again.
 
 ## 7. Backups
 
-- `backup` in the console, any time. `vicelink-server update` (into `backups/update-<time>/`) and `deploy.sh` (into `/opt/vicelink/deploy-backups/`) also back up before every update.
+- `backup` in the console, any time. It copies the files listed in section 5, not `resources/` or `data/db/`: copy those yourself, with the server stopped for the databases.
+- `vicelink-server update` (into `backups/update-<time>/`) and `deploy.sh` (into `/opt/vicelink/deploy-backups/`) back up the whole data folder (but not `logs/` or `backups/`) before every update.
 - Copy the backups off the machine from time to time, for example: `scp -r <admin user>@<VPS IP>:/opt/vicelink/deploy-backups ./vicelink-backups` (the files belong to root and the server's user; copy them to your home with `sudo cp` first if needed).
 - **Keep `server.id`**: it keeps your server the same entry in the public list after restarts and moves. Losing it only means a new entry.
 
@@ -347,6 +393,7 @@ Each step is written to `/opt/vicelink/deploy.log`. Players need the same major 
 - Updates are signed: `vicelink-server update` and `install.sh` install only releases signed with the Vice Link release key.
 - Never share `server.ini`, `server.id`, `server_accounts.txt`, `bans.txt`, `economy.txt`, `players.txt`, `staff.txt`, `audit.txt` or `reports.txt`. `server.id` holds the secret that proves the list entry is yours.
 - The server never writes secrets on a command line or in its log.
+- Server mods run in a closed box (no files, no network), but a mod can kick players and run console lines (`execute`). Only add mods you trust, and read their scripts.
 - Connections are encrypted. `server.key` is the server's encryption key: keep it private, back it up with `server.id`, and keep it when you move the server. Players' games remember it, and with a new key returning players are refused (they see why and can reset it).
 - A listed server sends the public half of `server.key` to the server list with every heartbeat. A player who joins from the list checks that the server they reach has exactly that key, so a fake server between them and you is refused **on the first visit too**, with the reason "the server's key does not match the server list: possible fake server". Players who join by a typed address or link are checked from their second visit on.
 - What this does not cover: a compromised server list (it could show a wrong key); another list entry made by someone else with your address and their own key (the list does not prove who owns an address, so tell players your server's name); and the server browser's player count and name query, which is not encrypted (it carries nothing secret). Anyone who gets `server.key` can pretend to be your server: treat it like a password.
@@ -356,3 +403,33 @@ Each step is written to `/opt/vicelink/deploy.log`. Players need the same major 
 Since 0.24.0 a dedicated server (`vicelink-server`) is plain UDP only: `tunnel = true` in `server.ini` and `--tunnel` are ignored, with a warning. The tunnel carries the game over TCP, so one lost packet holds up the ones after it, and players see copies jump.
 
 If your router can't forward a port (or your internet provider shares one IP between homes), host from the game instead (**Online → Host a Free Roam Game**): that keeps the Cloudflare Tunnel link, with no router change. Or rent a small VPS.
+
+The server log then says `tunnel = true in server.ini was ignored: a dedicated server uses plain UDP`. Remove the line (or set `tunnel = false`) and forward the UDP port.
+
+## 10. Logs
+
+| Where the server runs | Live log | Log files |
+| --- | --- | --- |
+| Docker | `sudo docker logs -f vicelink-mp` | `/opt/vicelink/data/logs/` |
+| systemd (`install.sh`) | `journalctl -u vicelink-server -f` | `/opt/vicelink/data/logs/` |
+| Windows task | none (no window) | `logs\` next to `server.ini` |
+| By hand | the console window | `logs/` next to `server.ini` |
+
+- One file per day, `server-YYYY-MM-DD.log` (UTC dates), kept `log_days` days (14 by default). One run writes at most 50 MB, then warnings only.
+- Codes like `VL-NET-003` are explained in [LOG_CODES.md](LOG_CODES.md).
+- `sendlogs <what happened>` in the console makes an encrypted report for the Vice Link team ([REPORTS.md](REPORTS.md)).
+
+Useful lines since 0.24.0:
+
+| Line | Meaning |
+| --- | --- |
+| `Player '<name>' (id=N) joined from ... version=... caps=0x...` | A player joined; `caps` is what their mod can do. |
+| `Server list: icon <file> (...)` / `Server list: icon: <why>` | Your logo was read, or why not. |
+| `[res] ...` | Server mods: started, stopped, refused, errors ([MODDING.md](MODDING.md#15-troubleshooting)). |
+| `[content] ...` | Players downloading mod files. |
+| `[zone] ...` | A player moved to another dimension (races, mods). |
+| `[refused] <player> (#N): <text>` | A race or duel command was refused, with the reason the player saw. |
+
+## 11. Load testing
+
+Before you raise `max_players`, measure your machine with the bot load test: [LOADTEST.md](LOADTEST.md). It starts its own server on a free port; run it before players come, because the bots and the test server share the machine. `--resources <folder>` runs your server mods during the test, and `--password` lets the bots join a server with a join password.
