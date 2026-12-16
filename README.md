@@ -3,17 +3,17 @@
 <h1 align="center">Vice Link</h1>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.22.0-ff78aa">
+  <img alt="version" src="https://img.shields.io/badge/version-0.23.0-ff78aa">
   <img alt="loaders" src="https://img.shields.io/badge/runs%20on-LarpCity%20%7C%20VODKA-8a5cff">
-  <img alt="status" src="https://img.shields.io/badge/status-beta-ffd26e">
+  <img alt="status" src="https://img.shields.io/badge/status-official%20release-5bd68a">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0--or--later-lightgrey">
 </p>
 
 **Vice Link is an open-source multiplayer mod that runs on LarpCity and VODKA.**
-Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, and now the story in **Co-op** (experimental), on your own server or through a private link.
+Play together with friends: shared world, cars, chat, voice, PvP, **1v1 duels and races** (experimental), the story in **Co-op** (experimental), and mods made for your server, on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** beta. **0.22.0 (Experimental)** is the current release: fixes from the first two-player test of 0.21.0 (poses next to other mods, missing cars, deaths, fist fights, rockets, doors) ([what changed](CHANGELOG.md)); some features are still being tested and **Co-op is experimental** (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
+> **Status:** **0.23.0 is the current official release** ([what changed](CHANGELOG.md)): a new **Events** menu with **races** and **1v1 duels**, **mods for servers** (SixM resources run with no changes), and fixes from the two-player tests. **1v1 duels, races and Co-op are experimental**; some features are still being tested (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -26,7 +26,7 @@ Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, 
 
 | | |
 |---|---|
-| [New in 0.22.0](#new-in-0220) | The highlights of this release |
+| [New in 0.23.0](#new-in-0230) | The highlights of this release |
 | [Install](#install) | First install and updates |
 | [Controls](#controls) | Keys and controller |
 | [Features](#features) | What the mod does |
@@ -35,24 +35,27 @@ Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, 
 | [Roadmap](#roadmap) | Where Vice Link is going, on the way to 1.0 |
 | [Hosting](#hosting) | In game, your own PC, a VPS |
 | [For server makers](#for-server-makers) | Rules, staff, scripts |
+| [Make mods for your server](#make-mods-for-your-server) | Add mods to your server, SixM resources included |
 | [Reporting bugs](#reporting-bugs) | How to help us test, and which logs to send |
 | [Building from source](#building-from-source) | Rust toolchain, tests |
 | [Credits & license](#credits--license) | |
 
 ---
 
-## New in 0.22.0
+## New in 0.23.0
 
-Fixes for what two players saw in the first test of 0.21.0:
-- **Body poses work next to other mods** (another mod that hooked the game first stopped them on one PC).
-- **Other players' cars show up again** (a memory check kept new car copies waiting forever on some PCs).
-- **No frozen body after a death, and the same clothes after a death.**
-- **Fist fights:** no double hits, fair punch damage, only hard blows knock you down.
-- **Rockets are shared:** others see and hear them; the shooter's game decides who was hit.
-- **Doors stop flapping, and a copy no longer rides on the car roof** while getting in.
-- **Much wider logs** on the players' side and on the server.
+The first **official** release since 0.20.0.
 
-> **Everyone on a server needs 0.22.0** (protocol 7; 0.21.0 is told to update). These fixes have not been played with two players yet: please test and send your logs with `/sendlogs`. 0.21.0 brought other players' poses built by the game and shared car damage; earlier highlights: [CHANGELOG.md](CHANGELOG.md).
+- **Events** (new card in the main menu): one place for what you play together.
+  - **Races (Experimental):** open a race on a server track (only who you invite, or anyone), pick the laps, or start a **quick race to your map waypoint**. Invite players, get ready at your grid spot (done for you once you sit in a car there), 3-2-1 with your car held still, then **GO**. A race panel shows your place, lap, time, the distance to the next checkpoint and the standings; the next checkpoint has a pin on screen and a marker on the map. Missed one? You are sent back to the last checkpoint. **Make your own tracks** from the menu.
+  - **1v1 Duels (Experimental):** challenge a player, answer, give up, and (for the host) the rules, all from the menu. The score is now right: a kill counts once, a death is never lost to a bystander's hit, and the HUD calls **YOU SCORED**, **KAI SCORED** and **MATCH POINT**.
+  - **Team Deathmatch is coming next.**
+- **Mods for your server:** a server can now run **SixM resources** (Luau scripts) **with no changes**, and send their client part to players, who install nothing. See [Make mods for your server](#make-mods-for-your-server).
+- **Smoother on-screen animations:** the 3-2-1 and every card are drawn at an even pace (the mod asks Windows for a finer timer while they run).
+- **Fixes:** spawning a car while you drive replaces your car; the menu closes once you are connected and opens on the main page; typing in the menu or console no longer moves your character; other players' map markers keep moving on the pause map.
+- **More logs** to find faults: duel points, races, standing on a moving car, thrown weapons, the first shots of every gun.
+
+> Works with 0.22.0 servers and players (protocol 7), but races and mods need **0.23.0** on both sides. The new parts have been tested by automated tests, not yet by two players in game: please test and send your logs with `/sendlogs`. Earlier highlights: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -62,10 +65,10 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 
 | File | For |
 |---|---|
-| `ViceLink-v0.22.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
-| `ViceLink-v0.22.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
+| `ViceLink-v0.23.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
+| `ViceLink-v0.23.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
 | `SHA256SUMS.txt` | Checksums to confirm your download is the original, unmodified file. |
-| `ViceLink-v0.22.0-source.zip` | The source code of this release. |
+| `ViceLink-v0.23.0-source.zip` | The source code of this release. |
 
 ### First install (game closed)
 
@@ -87,7 +90,7 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 ### Check your download
 
 ```powershell
-Get-FileHash .\ViceLink-v0.22.0-FULL.zip   # compare with SHA256SUMS.txt
+Get-FileHash .\ViceLink-v0.23.0-FULL.zip   # compare with SHA256SUMS.txt
 ```
 
 ---
@@ -121,7 +124,10 @@ Pick your own character from about 1,400 people in the game and keep your look. 
 
 ### 🔫 Fight
 - **Free-for-all PvP** with every weapon in the game, plus a kill feed. Hits show blood and reactions, and one hit never takes more than 40% of your health, so fights stay fair.
-- **1v1 duels:** aim at a player, press `G`, and challenge them. A 3-2-1 countdown, a private arena, a live score, and a big VICTORY at the end. Both start each round at full health, and you come back facing your opponent. The host picks the kills, the time and the arena size.
+- **1v1 duels (Experimental):** aim at a player and press `G`, or **Events → 1v1 Duels**. A 3-2-1 countdown, a private arena, a live score with **YOU SCORED** and **MATCH POINT**, and a big VICTORY at the end. Both start each round at full health, and you come back facing your opponent. The host picks the kills, the time and the arena size.
+
+### 🏁 Races (Experimental)
+**Events → Races**: tracks made by the players of each server, laps or a sprint, open races anyone can join, and quick races to your map waypoint. Invitations come with a card you answer with the same keys as a duel. A race panel, checkpoint pins and map markers show the way; the server checks every checkpoint and keeps the best times. **Team Deathmatch** is next.
 
 ### 🧰 Tools: weapons, cars, waypoint
 When the host allows it (**Free Tools**, on by default), the menu has a **Tools** page:
@@ -224,10 +230,14 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Tune: every slot (more than 64 parts), slot names, Stock, Factory Look, saved cars keep every part | 🧪 New in 0.20.0: the slot list was tested in game; the newest additions are covered by automated tests |
 | 0.20.1 smoother play and sync: hit body parts and instant flinch, no snapping after lag, seats and doors when getting in together, parked cars, pause in cars, no false weapon drops | ⚗️ **Experimental**, new in 0.20.1 and 0.20.2, covered by automated tests, not yet played with two players |
 | 0.20.3: copies wait while the game's Pool memory is nearly full (crash fix), crowd limit for body updates, new log lines | ⚗️ **Experimental**, new in 0.20.3, covered by automated tests, not yet played |
-| Races (server side only: `/race`, invitations, public races, checkpoints, tracks), zones, scripting API 2 | 🚧 Groundwork in 0.20.3, not playable yet: the mod side comes later |
+| **Races** in the Events menu: tracks, invitations, open and quick races, lobby, 3-2-1, checkpoints, standings, results, track maker | ⚗️ **Experimental**, new in 0.23.0, covered by automated tests, not yet played with two players |
+| **1v1 duels** in the Events menu, correct score, YOU SCORED / MATCH POINT | ⚗️ **Experimental**, fixed from two-player logs in 0.23.0, not yet played again |
+| **Mods for servers** (SixM resources: Luau server and client scripts, store, database) | 🧪 New in 0.23.0: five SixM examples run unchanged in the automated tests; client scripts not yet run in game |
+| 0.23.0: car spawn replaces the car you drive, menu after connect, no movement while typing, pause-map markers, smoother animations | 🧪 New in 0.23.0, covered by automated tests, not yet played |
 | 0.21.0: other players posed by the game itself (also in cars), weapon kept in the hand, shared car damage (body, windows, doors, repair), new log lines | ⚗️ **Experimental**, new in 0.21.0, covered by automated tests, not yet played with two players |
 | 0.22.0: poses next to other mods, car copies no longer stuck, no frozen body after death, same look after death, fair fist fights, shared rockets, steady doors, quicker car entry, wider logs | ⚗️ **Experimental**, new in 0.22.0, covered by automated tests, not yet played with two players |
-| Grenades and other thrown weapons | 🚧 Not shared with other players yet |
+| Grenades and other thrown weapons | 🚧 Not shared with other players yet (the log says when a player holds one) |
+| Team Deathmatch | 📐 Next |
 | Staff tools, private log reports, cutscene study | 🧪 New in 0.20.0, in testing |
 
 **Known limits**
@@ -240,7 +250,8 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 - A dropped weapon is a real object only for the one who dropped it; the others see its name on the ground. The weapon's own ammo is not carried over (the game keeps ammo per type, not per weapon).
 - Weapon attachments are not shared with other players and not put back on returned weapons: the only call that reads them makes the game drop the weapon.
 - After a server update that changes the Vice Link version, players must update the mod before they can rejoin.
-- 0.22.0 does not play with older versions (protocol 7): everyone on a server needs 0.22.0.
+- 0.23.0 plays with 0.22.0 (protocol 7), but races and server mods need 0.23.0. 0.21.0 and older are told to update.
+- Server mods: only the parts of SixM's API listed in [docs/MODDING.md](docs/MODDING.md) work; the rest answers "not available" (no car spawning, weather or time, F3 pages or NUI yet). FiveM resources are refused.
 - Standing on a moving NPC vehicle is not shared, and changing seats jumps without the shuffle animation.
 - Server icons are not drawn yet (each card shows the server's first letter); the spectate tool puts you next to the player, hidden, but the camera stays on you.
 - Shared people and cars: damage to a shared car is not sent back to the area owner, and objects and pickups are not shared. Each area shares up to 24 people and 16 cars.
@@ -250,7 +261,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 
 ## Roadmap
 
-**Where we are:** `0.20.0`. Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list, and an experimental story Co-op. Every `0.x` release is a test build that fixes what the last test session showed.
+**Where we are:** `0.23.0`, the current official release. Playing together already works: players, cars, chat, voice, PvP, hosting by link, the server list, experimental duels, races and story Co-op, and mods for servers. Every `0.x` release is a test build that fixes what the last test session showed.
 
 **Version 1.0** comes when every step below works in real sessions, not only in tests.
 
@@ -263,7 +274,8 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | **4. Your things, saved online** | Money, weapons and your own cars in a garage, kept on the server so they can't be faked | 🧪 Money and weapons in `0.18.0`; saved loadout and saved cars with your account in `0.19.0`, in testing; server garage and items 📐 designed |
 | **5. Homes** | Buy a house or an apartment, see it on the map, store what you own, and come back to it every session | 📐 Designed |
 | **6. Shared trains** | The same trains for everyone, on time and in the same place | 📐 Designed |
-| **7. A home for your server's ideas** | Server owners and mod makers build their own modes on Vice Link: role play, races, homes and anything else, with a stable scripting API (things in the world, items and ownership, zones, menus) that never forces an update and never sends code to players | 🧪 Scripting API 1 in `0.20.0`; the rest 📐 being designed |
+| **7. A home for your server's ideas** | Server owners and mod makers build their own modes on Vice Link: role play, races, homes and anything else, with stable APIs that never force an update | 🧪 Scripting API 1 in `0.20.0`, API 2 (races) in `0.20.3`, SixM resources in `0.23.0`; the rest 📐 being designed |
+| **8. Team modes** | Team Deathmatch, then more modes in the Events menu | 📐 Next |
 
 **What we aim for:** a living Vice City online, where you and your friends share the same streets, keep what you earn and have a place to call home. Free, open-source and safe: when you host by link, your IP stays hidden.
 
@@ -284,9 +296,27 @@ Three ways, from one click to a server that never sleeps. Step by step: **[docs/
 ## For server makers
 
 - **Staff and rules:** roles (Owner, Admin, Moderator, Helper), bans with a length and a reason, `/report`, an audit log, server rules (`rules.txt`), private servers and the server's own accounts: [docs/HOSTING.md](docs/HOSTING.md). What players see with server accounts: [docs/SERVER-ACCOUNTS.md](docs/SERVER-ACCOUNTS.md).
-- **Scripts:** your own game modes in a WebAssembly sandbox, Scripting API 1: [docs/SCRIPTING.md](docs/SCRIPTING.md). An example script is in `mp-server/scripts-example`. Nothing is forced: a script for API 1 keeps running on every later server, and players never receive code.
+- **Scripts:** your own game modes in a WebAssembly sandbox (Scripting API 2): [docs/SCRIPTING.md](docs/SCRIPTING.md). An example script is in `mp-server/scripts-example`. Nothing is forced: a script for API 1 keeps running on every later server.
+- **Mods (SixM resources):** see [Make mods for your server](#make-mods-for-your-server) below.
 - **How many players:** measure your machine with the load test: [docs/LOADTEST.md](docs/LOADTEST.md).
 - **Log codes:** [docs/LOG_CODES.md](docs/LOG_CODES.md).
+
+---
+
+## Make mods for your server
+
+A Vice Link server runs **SixM resources**: folders of [Luau](https://luau.org) scripts. A resource made for a [SixM](https://github.com/traidy2222/sixm) server runs on Vice Link **with no changes**, as long as it uses the parts Vice Link has (listed in [docs/MODDING.md](docs/MODDING.md)). Five of SixM's own examples run unchanged in our tests.
+
+**Add a mod to your server (dedicated server, `vicelink-server`):**
+1. Make a folder `resources` next to `server.ini`.
+2. Copy the mod's folder into it: `resources/<name>/resource.toml` and its scripts.
+3. Start the server, or type `start <name>` in its console. `resources` lists them; `restart <name>` reloads one while everyone plays.
+
+**Make your own:** write a `resource.toml` and a `server.luau` (and a `client.luau` for what runs in the players' games). Start from the examples in [`mp-server/examples/resources`](mp-server/examples/resources) (`hello`, `notes` with a database, `lap`, `delivery`, `shop`) and [SixM's modding guide](https://github.com/traidy2222/sixm/tree/main/docs/modding).
+
+**For players:** nothing to install. A server's client scripts come to your game when you join and stop when you leave. They run in a closed box: no files, no internet, no other programs, limited memory and time. They can show notices, add `/commands`, move you like `/tp` and talk to their server, nothing more.
+
+For deeper game modes, Vice Link's own WebAssembly scripts are in [docs/SCRIPTING.md](docs/SCRIPTING.md).
 
 ---
 
@@ -344,6 +374,7 @@ cargo test --release --workspace -- --test-threads=1
 - **[VISE](https://github.com/letilav0/VISE)** by **letilav0**: natives research and the vehicle list of the car spawner (MIT).
 - **[Kerosene](https://github.com/ACDevkit/Kerosene)** by ACDevkit and contributors: the character list and the body-switch technique (MIT).
 - **SparkIV** by **reditec** and contributors: the readers for the game's archives and textures that build the icons are ports of its code (GPL-3.0).
+- **[SixM](https://github.com/traidy2222/sixm)** by **traidy2222**: the Luau resource sandbox and API that server mods run on, and the way to hold the game's controls while typing (GPL-3.0-or-later, used with permission).
 - **[cloudflared](https://github.com/cloudflare/cloudflared)** by **Cloudflare, Inc.**: the tunnel client in the FULL zip (Apache-2.0, unmodified and signed by Cloudflare).
 
 Vice Link is free software under the **GNU General Public License v3.0 or later**. See [LICENSE](LICENSE), [NOTICE.md](NOTICE.md) and [LICENSES/](LICENSES/).

@@ -154,6 +154,19 @@ Both players on 0.22.0. Both send logs with `/sendlogs` at the end.
 - [ ] Damage a car door with gunfire, then drive: does the door stay steady on the other screen?
 - [ ] Get in a car while the other one watches: does the copy sit down quickly, not ride on the roof?
 
+## 6g. Events, races and duels (0.23.0, two players)
+
+Both players on 0.23.0, on a 0.23.0 server. Both send logs with `/sendlogs` at the end.
+
+- [ ] Main menu: is there an **Events** card? Inside: **Races** and **1v1 Duels**.
+- [ ] **Duel:** Events → 1v1 Duels → Challenge a Player. Is the 3-2-1 smooth (no jumps)? After each kill, do both bars show the same score, with **YOU SCORED** / **<NAME> SCORED**? Look for `[duel] point:` (server) and `[ui] animation drawn` (mod).
+- [ ] **Quick race:** set a map waypoint 500 m+ away, Events → Races → Quick Race to My Map Waypoint, invite the other one. Does the invitation card come? Do both get **Ready** once in a car? Does the car stay still during 3-2-1? Are the pin and the map marker on the next checkpoint?
+- [ ] **Track race:** Races → Make a Track (name, 4+ points while driving, Save), then Open a Race on it with 2 laps. Does the lap count go up? Skip a checkpoint: are you sent back? Do both see the same results?
+- [ ] While the menu or console is open and you type: does your character stay still? Look for `[input] menu or console open`.
+- [ ] Pause the game (map open): do the other player's markers keep moving?
+- [ ] Spawn a car from Tools while driving: is your car replaced (not one on top)?
+- [ ] Stand on the roof of a moving car: look for `[players] we stand on something moving`.
+
 ## 7. A good report
 
 ```

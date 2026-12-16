@@ -4,6 +4,55 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.23.0 (Vice Link) — Official release: Events (races, 1v1 duels), mods for servers
+
+**Official release**, the first since 0.20.0. A new **Events** menu with **races** and **1v1 duels** (both **Experimental**), **mods for servers** (SixM resources run with no changes), and fixes from the two-player tests. Protocol stays 7: 0.22.0 players and servers still play with 0.23.0, but races and server mods need 0.23.0 on both sides. The new parts are covered by automated tests; they have not been played with two players yet.
+
+### New
+- **Events** in the main menu (free roam): two big cards, **Races** and **1v1 Duels**. Each page shows only what you can do right now.
+- **Races (Experimental)**, the mod side of the server's races:
+  - Open a race on a server track (only who you invite, or anyone), with the track's laps, a sprint, or 1 to 10 laps. The track list shows each track's laps and best time.
+  - **Quick race to your map waypoint.**
+  - Invitations and open races come as a card, answered with the duel keys or from the menu. Invite players, ask again who did not answer, start when two or more are ready.
+  - **Ready** is sent for you once you sit in a car at your grid spot; **Take Me to My Grid Spot** in the menu.
+  - 3-2-1 with your car held still, then **GO**.
+  - A race panel: your place, lap or checkpoint, time, distance to the next checkpoint, standings. A pin over the next checkpoint and a yellow marker on the map and minimap.
+  - The server checks every checkpoint; miss one and you are sent back to the last. Your place at the finish, then the results.
+  - **Make a track** from the menu: name, kind, points where you stand, undo, save.
+  - Players in another race are hidden, as the server's zones say.
+- **1v1 duels from the menu (Experimental):** challenge a player, answer, give up; the host's duel rules.
+- **Mods for servers (SixM resources):** the dedicated server runs folders of Luau scripts from `resources/` next to `server.ini`, with SixM's API, store and SQLite database. Their client scripts are sent to players and run in a closed box (no files, no network, 64 MiB, 100 ms a call). Five SixM examples run unchanged. Console: `resources`, `start`, `stop <name>`, `restart <name>`. Guide: [docs/MODDING.md](docs/MODDING.md). Code from SixM (GPL-3.0-or-later), used with permission.
+
+### Fixed
+- **1v1 score:** a bystander's hit no longer takes the kill from your opponent (the death was counted with no killer); one death sent twice gives one point; the side notice no longer shows a different count than the duel bar. The HUD now calls **YOU SCORED**, **<NAME> SCORED** and **MATCH POINT**.
+- **Smoother 3-2-1 and cards:** the menu thread asks Windows for a 1 ms timer while something animates, so the countdown is drawn at an even pace (it stepped by the 15.6 ms system timer).
+- **Spawning a car while you drive** replaces the car you drive instead of putting one on top; it says why when it can't (another player's car, someone inside).
+- **After connecting,** the menu closes by itself and opens on the main page next time.
+- **Typing in the menu or the console no longer moves your character** (LarpCity turns keys into a game pad inside the game; the game's own controls are now held off while you type, the way SixM does it).
+- **Other players' markers keep moving on the pause map.**
+
+### Logs (send them with `/sendlogs`)
+- `[duel] point: ...` on the server for every point, with who died, the killer and the time; `[duel] score now ...` in the mod.
+- `[race] ...` for every race event, claim, ready, teleport back and finish; `[markers] race checkpoint marker ...`.
+- `[ui] animation drawn N times in X s ...`: how even the on-screen animations were.
+- `[input] menu or console open: ...` when the controls are held off.
+- `[markers] game paused: N player blip(s) ...`.
+- `[players] we stand on something moving ...` and `'<name>' stands on something moving ...` (moving NPC cars are each game's own).
+- `[projectile] '<name>' holds thrown weapon ...` (thrown weapons are not shared yet).
+- `[players] first shots of '<name>' with <gun>: their copy holds <gun>` (to match odd gun sounds).
+- `[players] copy of '<name>' stance -> ...` (crouching).
+- `[res] ...` for every resource that starts, stops, is refused or has an error.
+
+### For server owners and script makers
+- **Update your server to 0.23.0** to offer races and mods to 0.23.0 players. Protocol 7 and the scripting API 2 stay: no script changes are needed.
+- New: `resources/` folder for SixM resources ([docs/MODDING.md](docs/MODDING.md)). `stop` alone still stops the server.
+
+### Known issues
+- **Grenades and other thrown weapons are not shared** yet.
+- **Standing on a moving NPC vehicle** is not shared: you fall off on others' screens.
+- Server mods: no car spawning, weather or time, F3 pages, NUI or FiveM resources yet; a resource's client part is at most 256 KiB.
+- **Team Deathmatch** comes next.
+
 ## 0.22.0 (Vice Link) — Experimental: fixes from the first two-player test
 
 **Experimental.** Fixes for what two players saw in the first test of 0.21.0, and much more in the logs. **Everyone on a server needs 0.22.0**: 0.21.0 is refused with a message to update (protocol 7). The scripting API stays 2. These fixes are covered by automated tests but have not been tested in game with two players yet.
