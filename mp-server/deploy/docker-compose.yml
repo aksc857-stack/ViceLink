@@ -42,6 +42,10 @@ services:
     volumes:
       - ${DATA_DIR:-/opt/vicelink/data}:/data
     read_only: true
+    # A small /tmp in memory: the server-list icon goes to curl through a temporary file, and
+    # SQLite (server mods' databases) may need temporary files. Without it the icon upload fails.
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid
     security_opt:
       - no-new-privileges:true
     logging:
