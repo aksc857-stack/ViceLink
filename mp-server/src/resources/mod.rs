@@ -10,7 +10,7 @@ mod host;
 mod tests;
 
 #[cfg(feature = "scripts")]
-pub use host::{ResAction, ResPlayer, ResourceHost};
+pub use host::{ResAction, ResPlayer, ResourceHost, ScriptWorld};
 
 /// Without the `scripts` feature (in-process hosts): no resources run.
 #[cfg(not(feature = "scripts"))]
@@ -36,6 +36,15 @@ mod off {
         Line { to: Option<u16>, text: String },
         Kick { id: u16, reason: String },
         Console(String),
+        World { hour: u8, minute: u8, weather: i32, frozen: bool },
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct ScriptWorld {
+        pub hour: u8,
+        pub minute: u8,
+        pub weather: i32,
+        pub frozen: bool,
     }
 
     pub struct ResourceHost;
@@ -48,6 +57,7 @@ mod off {
             false
         }
         pub fn set_players(&mut self, _p: Vec<ResPlayer>) {}
+        pub fn set_world(&mut self, _w: Option<ScriptWorld>) {}
         pub fn take_actions(&mut self) -> Vec<ResAction> {
             Vec::new()
         }
@@ -79,4 +89,4 @@ mod off {
     }
 }
 #[cfg(not(feature = "scripts"))]
-pub use off::{ResAction, ResPlayer, ResourceHost};
+pub use off::{ResAction, ResPlayer, ResourceHost, ScriptWorld};

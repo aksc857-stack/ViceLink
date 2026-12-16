@@ -230,6 +230,11 @@ impl Client {
 /// A teleported player has arrived when a state comes this near the spot (flat distance: the
 /// game puts them on the ground or a roof).
 pub const FENCE_ARRIVED_M: f32 = 60.0;
+/// One game minute of the scripts' clock (the game's own pace).
+pub const SCRIPT_MINUTE: Duration = Duration::from_millis(2000);
+/// How often the scripts' clock goes out again, so every game keeps the same time.
+pub const SCRIPT_WORLD_EVERY: Duration = Duration::from_secs(30);
+
 /// Players farther than this from an observer with [`caps::FAR_STATES`] reach it only in the
 /// once-a-second [`PacketType::FarStates`] (0.23.0). Beyond the mod's body range (600 m), so
 /// these players are map blips there and need nothing more.
@@ -259,6 +264,11 @@ pub struct Server {
     tunnel_url: Option<String>,
     /// Last reliable `World` event received from the session host, sent to late joiners.
     last_world: Option<(u16, WorldState)>,
+    /// The clock and weather scripts set (0.23.0, a dedicated server only), and when: it moves on
+    /// one game minute every [`SCRIPT_MINUTE`] unless frozen.
+    script_world: Option<(crate::resources::ScriptWorld, Instant)>,
+    /// When the script clock last went out to everyone.
+    script_world_sent: Option<Instant>,
     /// Latest versioned [`VehicleLooksState`] per vehicle `net_id`, keyed by `net_id` with
     /// `(owner_id, state)`, replayed to late joiners that negotiate [`caps::VEHICLE_LOOKS`].
     vehicle_looks: HashMap<u32, (u16, VehicleLooksState)>,
@@ -427,6 +437,8 @@ impl Server {
             ws_port: None,
             tunnel_url: None,
             last_world: None,
+            script_world: None,
+            script_world_sent: None,
             vehicle_looks: HashMap::new(),
             vehicle_owners: HashMap::new(),
             parked: park::ParkedCars::default(),
@@ -982,7 +994,10 @@ impl Server {
             }
             flush_new = true;
         }
-        if let Some((host_id, world)) = self.last_world
+        if let Some(world) = self.script_world_now(now) {
+            self.clients[new_idx].reliable.enqueue(0, EventPayload::World(world));
+            flush_new = true;
+        } else if let Some((host_id, world)) = self.last_world
             && host_id != id
             && self.host_player_id() == Some(host_id)
         {
@@ -1866,6 +1881,10 @@ impl Server {
                 let mut enqueued_any = false;
                 for ev in &delivered {
                     if other_zone && !dimension::crosses_dimensions(&ev.payload) {
+                        continue;
+                    }
+                    // The server's scripts own the clock and weather: a player's never goes out.
+                    if self.script_world.is_some() && matches!(ev.payload, EventPayload::World(_)) {
                         continue;
                     }
                     if let EventPayload::PlayerHit { victim_id, .. } = ev.payload

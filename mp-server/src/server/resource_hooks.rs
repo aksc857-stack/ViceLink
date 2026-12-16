@@ -51,7 +51,47 @@ impl Server {
                     out.extend(self.kick(id, Some(&reason), now));
                 }
                 ResAction::Console(line) => self.res_console_queue.push(line),
+                ResAction::World { hour, minute, weather, frozen } => {
+                    let w = crate::resources::ScriptWorld { hour, minute, weather, frozen };
+                    self.cfg.logger.info(format!("[res] the server's clock and weather now: {hour:02}:{minute:02}, weather {weather}, {}", if frozen { "frozen" } else { "moving" }));
+                    self.script_world = Some((w, now));
+                    out.extend(self.send_script_world(now));
+                }
             }
+        }
+        out
+    }
+
+    /// The script clock now: it moves one game minute every [`super::SCRIPT_MINUTE`] unless frozen.
+    pub(super) fn script_world_now(&self, now: Instant) -> Option<vicelink_mp_proto::WorldState> {
+        let (w, at) = self.script_world?;
+        let start = u32::from(w.hour) * 60 + u32::from(w.minute);
+        let moved = if w.frozen { 0 } else { (now.saturating_duration_since(at).as_millis() / super::SCRIPT_MINUTE.as_millis()) as u32 };
+        let m = (start + moved) % 1440;
+        let mut flags = vicelink_mp_proto::wflag::APPLY_TIME;
+        if w.weather >= 0 {
+            flags |= vicelink_mp_proto::wflag::APPLY_WEATHER;
+        }
+        if w.frozen {
+            flags |= vicelink_mp_proto::wflag::FREEZE_TIME;
+        }
+        if self.pvp_enabled() {
+            flags |= vicelink_mp_proto::wflag::PVP;
+        }
+        Some(vicelink_mp_proto::WorldState { hour: (m / 60) as u8, minute: (m % 60) as u8, weather: w.weather, flags })
+    }
+
+    /// The script clock to everyone (when set, and every [`super::SCRIPT_WORLD_EVERY`] so clocks agree).
+    pub(super) fn send_script_world(&mut self, now: Instant) -> Vec<Datagram> {
+        let Some(world) = self.script_world_now(now) else { return Vec::new() };
+        self.script_world_sent = Some(now);
+        if let Some((w, _)) = self.script_world {
+            self.resources.set_world(Some(crate::resources::ScriptWorld { hour: world.hour, minute: world.minute, ..w }));
+        }
+        let ids: Vec<u16> = self.clients.iter().map(|c| c.id).collect();
+        let mut out = Vec::new();
+        for id in ids {
+            out.extend(self.send_event(id, 0, EventPayload::World(world), now));
         }
         out
     }
@@ -163,6 +203,17 @@ impl Server {
 
     /// Timers, database callbacks and queued console lines (from `tick`).
     pub(super) fn res_tick(&mut self, now: Instant) -> Vec<Datagram> {
+        if self.script_world.is_some()
+            && self.script_world_sent.is_none_or(|t| now.saturating_duration_since(t) >= super::SCRIPT_WORLD_EVERY)
+        {
+            let mut out = self.send_script_world(now);
+            out.extend(self.res_tick_inner(now));
+            return out;
+        }
+        self.res_tick_inner(now)
+    }
+
+    fn res_tick_inner(&mut self, now: Instant) -> Vec<Datagram> {
         if !self.resources.is_active() && self.res_console_queue.is_empty() {
             return Vec::new();
         }
@@ -228,6 +279,45 @@ mod tests {
 
     fn resource_lines(out: &[Datagram], n: u8) -> Vec<String> {
         events_for(out, n).iter().filter_map(decode_session_event).filter_map(|e| if let SessionEvent::ResourceLine(l) = e { Some(l) } else { None }).collect()
+    }
+
+    /// A script sets the clock and weather: everyone gets them from the server (sender 0), a
+    /// late joiner too, the clock moves on, and `world.get` answers what was set.
+    #[test]
+    fn scripts_own_the_clock_and_weather_on_a_dedicated_server() {
+        use vicelink_mp_proto::wflag;
+        let dir = std::env::temp_dir().join(format!("vl_res_world_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let res = dir.join("resources").join("sky");
+        std::fs::create_dir_all(&res).unwrap();
+        std::fs::write(res.join("resource.toml"), "server_scripts = [\"s.luau\"]\n").unwrap();
+        std::fs::write(
+            res.join("s.luau"),
+            "register_command(\"night\", function() assert(world.set_time(22, 30)); assert(world.set_weather(40)); \
+             local ok, why = world.set_time(25); assert(not ok and why); \
+             local w = world.get(); assert(w.hour == 22 and w.minute == 30 and w.weather == 40 and w.cycle) end)",
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config { resources_dir: Some(dir.join("resources")), ..Config::default() }, t0);
+        let _ = srv.on_datagram(addr(1), &hello(1, "Ana", caps::ALL_V3), t0);
+        let out = srv.console_command("night", t0);
+        let worlds = |out: &[Datagram], n: u8| -> Vec<vicelink_mp_proto::WorldState> {
+            events_for(out, n).into_iter().filter(|e| e.sender_id == 0).filter_map(|e| if let EventPayload::World(w) = e.payload { Some(w) } else { None }).collect()
+        };
+        let w = worlds(&out, 1);
+        let w = &w[w.len() - 1..];
+        assert_eq!((w[0].hour, w[0].minute, w[0].weather), (22, 30, 40), "Ana got the server's world: {w:?}");
+        assert_eq!(w[0].flags & (wflag::APPLY_TIME | wflag::APPLY_WEATHER), wflag::APPLY_TIME | wflag::APPLY_WEATHER);
+        // Ten game minutes later Ben joins and gets the time as it is then.
+        let t1 = t0 + super::super::SCRIPT_MINUTE * 10;
+        let out_ben = srv.on_datagram(addr(2), &hello(2, "Ben", caps::ALL_V3), t1);
+        let w = worlds(&out_ben, 2);
+        assert_eq!((w[0].hour, w[0].minute, w[0].weather), (22, 40, 40), "{w:?}");
+        // Every SCRIPT_WORLD_EVERY it goes out again so clocks agree.
+        let out = srv.tick(t0 + super::super::SCRIPT_WORLD_EVERY + std::time::Duration::from_millis(1));
+        assert!(!worlds(&out, 1).is_empty(), "sent again");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

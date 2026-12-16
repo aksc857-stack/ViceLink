@@ -106,7 +106,7 @@ Files players may get: `.luau .lua .wasm .json .toml .txt .csv .html .css .js .p
 | | Vice Link |
 |:--|:--|
 | Shared | `resource`, `SERVER`, `CLIENT`, `print`, `now`, `on`, `emit`, `net.on`, `register_command`, `set_timeout`, `set_interval`, `clear_timer`, `json.encode`, `json.decode` |
-| Server | `players`, `player` (`id`, `name`, `key`, `dimension` (`zone` is an older name for it), `pos`, `car` is always `false`), `net.emit` (`-1` for everyone), `notice`, `kick`, `is_admin` (Admin and Owner, and the console), `commands`, `execute`, `store.get`, `store.set`, `db.run`, `db.all`, `db.one`, `db.scalar`, `db.insert`, `db.transaction`, `db.NULL`, `world.get`, `world.watch` |
+| Server | `players`, `player` (`id`, `name`, `key`, `dimension` (`zone` is an older name for it), `pos`, `car` is always `false`), `net.emit` (`-1` for everyone), `notice`, `kick`, `is_admin` (Admin and Owner, and the console), `commands`, `execute`, `store.get`, `store.set`, `db.run`, `db.all`, `db.one`, `db.scalar`, `db.insert`, `db.transaction`, `db.NULL`, `world.get`, `world.watch`, `world.set_time(hour, minute)`, `world.set_weather(id)`, `world.freeze(bool)` |
 | Client | `me`, `players`, `player`, `roster_session`, `net.emit`, `commands`, `files.read`, `ui.notify` (a Vice Link notice), `teleport.to` (through the sky camera), `waypoint` |
 | Events | `resource_started`, `resource_stopping`, `player_joined`, `player_left`, `player_died` (server), `tick` (client, every frame), `server_notice` (client) |
 
@@ -119,12 +119,21 @@ or handles `false` goes on. The log names them once per resource:
 |:--|:--|
 | `spawn_car`, `remove_held_car`, `remove_object` | Vice Link's shared cars are made by a player's game; the server can't make one yet. |
 | `set_zone`, `set_zone_ambient` | Vice Link's dimensions (separate copies of the world, called zones before 0.23.0) are for races only. |
-| `world.set_time`, `set_weather`, `set_traffic`, `set_people`, `set_minute_ms` | Each game keeps its own clock and weather. `world.get()` gives SixM's "none" values. |
+| `world.set_traffic`, `set_people`, `set_minute_ms` | Each game keeps its own traffic and people. Until a script sets the time or weather, `world.get()` gives SixM's "none" values. |
 | `give_weapon`, `moderate`, `voice.*`, `chat.*` | Vice Link has its own commands for these (`/give`, `/kick`, `/ban`, voice chat). |
 | `impact` (hit veto), `player_respawned`, `world.area` and the other logical areas | Not connected to Vice Link's PvP and position checks yet. |
 | Client: `skin`, `anim`, `car`, `god`, `health`, `map.marks`, `phone`, `text`, `input`, `ui.page`, `ui.show`, `ui.game_notice`, `race.*` | Each needs its own link into the game and a test in the game. |
 | NUI pages (`ui_page`, `SendNUIMessage`, ...) | Needs a browser inside the game. |
 | `db.thread`, `.await`, `MySQL.*` (oxmysql) | Use the callback form: `db.all(sql, args, function(rows, err) ... end)`. |
+
+### Time and weather (0.23.0)
+
+`world.set_time(hour, minute)`, `world.set_weather(id)` and `world.freeze(true/false)` make the
+server own the clock and weather. Every game follows it from then on, the first player's too, and
+a player who joins later gets the time as it is then. The clock moves one game minute every 2 s
+unless frozen, and goes out again every 30 s so all games agree. Weather ids are 17 to 167 (the
+game's weathers). Each call answers `true`, or `false` and why. Players' 0.22 mods follow it too.
+Until a script sets them, the first player's game keeps the clock, as before.
 
 ### Limits
 

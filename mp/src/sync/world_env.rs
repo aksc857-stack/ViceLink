@@ -331,6 +331,9 @@ pub struct WorldEnvModule {
     // Client receive & apply state
     keeper: WorldSyncKeeper,
     pending_world: Option<WorldState>,
+    /// The server itself owns the clock and weather (its scripts set them, 0.23.0): every game,
+    /// the session host's too, follows the server's World events (sender 0).
+    server_world: bool,
     unresolved_worlds: Vec<(u16, WorldState)>,
     weather_forced: bool,
     /// Clock and weather seen on the last tick before a respawn switch (see [`Self::undo_death_restart`]).
@@ -368,6 +371,7 @@ impl WorldEnvModule {
             last_observed_host_clock: None,
             keeper: WorldSyncKeeper::new(),
             pending_world: None,
+            server_world: false,
             unresolved_worlds: Vec::new(),
             weather_forced: false,
             pre_respawn: None,
@@ -426,7 +430,9 @@ impl WorldEnvModule {
         if let Some(hid) = self.host_player_id {
             if hid == self.local_player_id {
                 self.unresolved_worlds.clear();
-                self.pending_world = None;
+                if !self.server_world {
+                    self.pending_world = None;
+                }
             } else if !self.unresolved_worlds.is_empty() {
                 if let Some((_, world)) = self
                     .unresolved_worlds
@@ -730,6 +736,7 @@ impl SyncModule for WorldEnvModule {
         self.last_observed_host_clock = None;
         self.keeper.reset();
         self.pending_world = None;
+        self.server_world = false;
         self.unresolved_worlds.clear();
     }
 
@@ -774,6 +781,7 @@ impl SyncModule for WorldEnvModule {
         self.last_observed_host_clock = None;
         self.keeper.reset();
         self.pending_world = None;
+        self.server_world = false;
         self.unresolved_worlds.clear();
     }
 
@@ -797,7 +805,7 @@ impl SyncModule for WorldEnvModule {
     }
 
     fn on_message(&mut self, msg: &InboundMsg) {
-        if !self.active || self.is_local_host() {
+        if !self.active {
             return;
         }
         let InboundMsg::ReliableEvent(ev) = msg else {
@@ -806,7 +814,15 @@ impl SyncModule for WorldEnvModule {
         let EventPayload::World(world) = ev.payload else {
             return;
         };
+        // 0.23.0: the server's own clock and weather (its scripts set them). Only the server sends
+        // with sender 0; from then on it wins over the session host's (the server stops relaying
+        // the host's), and the host's game follows it too.
         if ev.sender_id == 0 {
+            self.server_world = true;
+            self.pending_world = Some(world);
+            return;
+        }
+        if self.is_local_host() {
             return;
         }
 
@@ -860,6 +876,9 @@ impl SyncModule for WorldEnvModule {
         self.undo_death_restart(ctx);
 
         if self.is_local_host() {
+            if self.server_world {
+                self.tick_client(ctx);
+            }
             self.tick_host(ctx);
         } else {
             self.tick_client(ctx);
@@ -1315,6 +1334,28 @@ mod tests {
         // Session end releases forced weather so the normal cycle resumes.
         module.on_session_end("Disconnected");
         assert_eq!(state.lock().unwrap().releases, 1);
+    }
+
+    /// 0.23.0: the server's own World (sender 0, its scripts) is applied by every game, the
+    /// session host's too.
+    #[test]
+    fn the_servers_world_wins_even_on_the_hosts_game() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset_host_requests();
+        let (backend, state) = FakeEnvBackend::new((9, 0), 17);
+        let mut module = WorldEnvModule::with_backend(Box::new(backend), None);
+        let queues = Arc::new(NetQueues::new());
+        let roster = vec![RosterPlayer { id: 1, name: "Host".into(), ping_ms: 1 }];
+        module.on_session_start(&make_start_info(1, "Host", "Host", true));
+        module.on_roster_change(&RosterChange::Synced, &roster);
+        let t0 = Instant::now() + Duration::from_secs(10);
+        tick_module(&mut module, &queues, &roster, t0);
+        assert!(state.lock().unwrap().clock_sets.is_empty(), "a host keeps its own clock");
+        module.on_message(&world_msg(0, 22, 30, 40));
+        tick_module(&mut module, &queues, &roster, t0 + Duration::from_secs(1));
+        let s = state.lock().unwrap();
+        assert_eq!(s.clock_sets, vec![(22, 30)]);
+        assert_eq!(s.weather_sets, vec![40]);
     }
 
     #[test]

@@ -49,7 +49,22 @@ pub enum ResAction {
     Kick { id: u16, reason: String },
     /// A console line (`execute`), run as the console after the call.
     Console(String),
+    /// `world.set_time` / `set_weather` / `freeze` (0.23.0): the server's clock and weather for
+    /// everyone (weather `-1`: unchanged).
+    World { hour: u8, minute: u8, weather: i32, frozen: bool },
 }
+
+/// The server's clock and weather as scripts set them (0.23.0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScriptWorld {
+    pub hour: u8,
+    pub minute: u8,
+    pub weather: i32,
+    pub frozen: bool,
+}
+
+/// Weather ids the game has (`world.set_weather`).
+pub const WEATHER_IDS: std::ops::RangeInclusive<i32> = 17..=167;
 
 /// How many completed messages a player may send at once, and one more every [`REFILL`].
 const BURST: f64 = 60.0;
@@ -68,6 +83,8 @@ struct Shared {
     /// Every running resource's commands: (resource, command).
     commands: Vec<(String, CommandInfo)>,
     next_msg: u32,
+    /// The clock and weather scripts set, as the server last told it (`set_world`).
+    world: Option<ScriptWorld>,
 }
 
 impl Shared {
@@ -163,6 +180,11 @@ impl ResourceHost {
 
     pub fn set_players(&mut self, players: Vec<ResPlayer>) {
         self.shared.borrow_mut().players = players;
+    }
+
+    /// The server's clock now (it moves on), for `world.get`.
+    pub fn set_world(&mut self, world: Option<ScriptWorld>) {
+        self.shared.borrow_mut().world = world;
     }
 
     /// What the resources asked for since the last call.
@@ -529,9 +551,48 @@ impl ResourceHost {
             let value: Json = if value.is_nil() { Json::Null } else { to_json(lua, Variadic::from_iter([value]))?.remove(0) };
             st.borrow_mut().set(key, value).map_err(mlua::Error::runtime)
         })?;
-        vm.function("world", "get", |lua, ()| {
-            // shortcut: Vice Link's server does not own the clock or the weather (each game keeps its own); these are SixM's "none" values, upgrade when the server owns them.
-            to_lua(lua, &json!({ "hour": 12, "minute": 0, "minute_ms": 2000, "weather": "none", "cycle": true, "traffic": 1, "people": 1 }))
+        // 0.23.0: the server owns the clock and weather once a script sets them (a dedicated server;
+        // a game hosted from the menu keeps the host's own).
+        let s = self.shared.clone();
+        vm.function("world", "get", move |lua, ()| {
+            let w = s.borrow().world;
+            let weather = w.filter(|w| w.weather >= 0).map_or(json!("none"), |w| json!(w.weather));
+            let (hour, minute, cycle) = w.map_or((12, 0, true), |w| (w.hour, w.minute, !w.frozen));
+            to_lua(lua, &json!({ "hour": hour, "minute": minute, "minute_ms": 2000, "weather": weather, "cycle": cycle, "traffic": 1, "people": 1 }))
+        })?;
+        let s = self.shared.clone();
+        vm.function("world", "set_time", move |_, (hour, minute): (i64, Option<i64>)| {
+            let minute = minute.unwrap_or(0);
+            if !(0..24).contains(&hour) || !(0..60).contains(&minute) {
+                return Ok((false, Some("hour 0-23, minute 0-59".to_owned())));
+            }
+            let mut sh = s.borrow_mut();
+            let w = sh.world.unwrap_or(ScriptWorld { hour: 12, minute: 0, weather: -1, frozen: false });
+            let w = ScriptWorld { hour: hour as u8, minute: minute as u8, ..w };
+            sh.world = Some(w);
+            sh.actions.push(ResAction::World { hour: w.hour, minute: w.minute, weather: w.weather, frozen: w.frozen });
+            Ok((true, None))
+        })?;
+        let s = self.shared.clone();
+        vm.function("world", "set_weather", move |_, id: i64| {
+            if !WEATHER_IDS.contains(&(id as i32)) {
+                return Ok((false, Some(format!("a weather id {}-{}", WEATHER_IDS.start(), WEATHER_IDS.end()))));
+            }
+            let mut sh = s.borrow_mut();
+            let w = sh.world.unwrap_or(ScriptWorld { hour: 12, minute: 0, weather: -1, frozen: false });
+            let w = ScriptWorld { weather: id as i32, ..w };
+            sh.world = Some(w);
+            sh.actions.push(ResAction::World { hour: w.hour, minute: w.minute, weather: w.weather, frozen: w.frozen });
+            Ok((true, None))
+        })?;
+        let s = self.shared.clone();
+        vm.function("world", "freeze", move |_, frozen: bool| {
+            let mut sh = s.borrow_mut();
+            let w = sh.world.unwrap_or(ScriptWorld { hour: 12, minute: 0, weather: -1, frozen: false });
+            let w = ScriptWorld { frozen, ..w };
+            sh.world = Some(w);
+            sh.actions.push(ResAction::World { hour: w.hour, minute: w.minute, weather: w.weather, frozen: w.frozen });
+            Ok(true)
         })?;
         vm.function("world", "watch", |lua, (_, _): (String, Function)| lua.create_function(|_, ()| Ok(())))?;
         self.db_api(vm, name, pending, db_path)?;
