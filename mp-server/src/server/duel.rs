@@ -23,6 +23,9 @@ pub const DUEL_INVITE_TTL: Duration = Duration::from_secs(20);
 const DUEL_GATHER_M: f32 = 60.0;
 /// The 3-2-1 the mod shows before the fight: the time limit starts after it.
 const DUEL_COUNTDOWN: Duration = Duration::from_secs(3);
+/// Two deaths of one duelist closer than this are one death sent twice (a body takes 2.5 s to
+/// come back, then has spawn protection): the second scores nothing (0.23.0).
+const DUEL_DEATH_GAP: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Duel {
@@ -35,6 +38,8 @@ pub struct Duel {
     /// The rules this duel started with (a later `/duelrules` only changes the next ones).
     pub first_to: u8,
     pub limit: Option<Duration>,
+    /// The last death that scored: who died, when.
+    pub last_death: Option<(u16, Instant)>,
 }
 
 impl Duel {
@@ -177,7 +182,7 @@ impl Server {
         };
         let first_to = self.cfg.duel_first_to;
         let limit = (self.cfg.duel_minutes > 0).then(|| Duration::from_secs(u64::from(self.cfg.duel_minutes) * 60));
-        self.duels.running.push(Duel { a: from, b: sender, a_kills: 0, b_kills: 0, center, started: now, first_to, limit });
+        self.duels.running.push(Duel { a: from, b: sender, a_kills: 0, b_kills: 0, center, started: now, first_to, limit, last_death: None });
         self.cfg.logger.info(format!(
             "[duel] {them} vs {me} started at ({:.0}, {:.0}, {:.0}), first to {first_to}, {} min, arena {:.0} m, {} weapons",
             center[0], center[1], center[2], self.cfg.duel_minutes, self.cfg.duel_arena_m, if self.cfg.duel_own_weapons { "own" } else { "duel set" }
@@ -190,13 +195,26 @@ impl Server {
         out
     }
 
-    /// A death reported by `victim` (`Death` event): a point for the other duelist.
-    pub(super) fn duel_on_death(&mut self, victim: u16, now: Instant) -> Vec<Datagram> {
-        let Some(d) = self.duels.running.iter_mut().find(|d| d.has(victim)) else { return Vec::new() };
+    /// A death reported by `victim` (`Death` event, `killer` as the server passed it on): a point
+    /// for the other duelist, whoever killed them (a fall too, so dying on purpose never helps).
+    pub(super) fn duel_on_death(&mut self, victim: u16, killer: u16, now: Instant) -> Vec<Datagram> {
+        let Some(i) = self.duels.running.iter().position(|d| d.has(victim)) else { return Vec::new() };
+        let (vn, kn) = (self.name_of(victim), if killer == 0 { "nobody (a fall or the world)".to_owned() } else { self.name_of(killer) });
+        let d = &mut self.duels.running[i];
+        let since = now.saturating_duration_since(d.started);
         // 0.19.0: a death during the 3-2-1 (a fall while landing) is no point.
-        if now.saturating_duration_since(d.started) < DUEL_COUNTDOWN {
+        if since < DUEL_COUNTDOWN {
+            self.cfg.logger.info(format!("[duel] {vn} died during the 3-2-1 (killer {kn}): no point"));
             return Vec::new();
         }
+        if let Some((who, at)) = d.last_death
+            && who == victim
+            && now.saturating_duration_since(at) < DUEL_DEATH_GAP
+        {
+            self.cfg.logger.info(format!("[duel] {vn} died again {:.1} s after the last point: the same death sent twice, no point", now.saturating_duration_since(at).as_secs_f32()));
+            return Vec::new();
+        }
+        d.last_death = Some((victim, now));
         let first_to = d.first_to;
         if d.a == victim {
             d.b_kills = d.b_kills.saturating_add(1);
@@ -204,6 +222,13 @@ impl Server {
             d.a_kills = d.a_kills.saturating_add(1);
         }
         let d = d.clone();
+        let (an, bn) = (self.name_of(d.a), self.name_of(d.b));
+        self.cfg.logger.info(format!(
+            "[duel] point: {an} {} - {} {bn} ({vn} died, killer {kn}, {:.0} s in, first to {first_to})",
+            d.a_kills,
+            d.b_kills,
+            since.saturating_sub(DUEL_COUNTDOWN).as_secs_f32()
+        ));
         let mut out = self.tell_duel_players(&encode_duel_score(d.a, d.a_kills, d.b, d.b_kills), now);
         let winner = d.other(victim);
         if d.a_kills.max(d.b_kills) >= first_to {
@@ -323,7 +348,7 @@ mod tests {
     fn only_the_two_duelists_hit_each_other() {
         let t = Instant::now();
         let mut d = Duels::default();
-        d.running.push(Duel { a: 1, b: 2, a_kills: 0, b_kills: 0, center: [0.0; 3], started: t, first_to: 10, limit: None });
+        d.running.push(Duel { a: 1, b: 2, a_kills: 0, b_kills: 0, center: [0.0; 3], started: t, first_to: 10, limit: None, last_death: None });
         assert!(d.hit_allowed(1, 2, false), "duel ignores the PvP switch");
         assert!(d.hit_allowed(2, 1, false));
         assert!(!d.hit_allowed(3, 1, true), "outsider can't hurt a duelist");

@@ -125,6 +125,8 @@ impl SyncModule for PresenceModule {
                 crate::toasts::player_event(name, what, false, now);
                 self.show_notice(text, now);
             }
+            RosterChange::Hidden { player_id } => self.log_info(&format!("[presence] player #{player_id} went to a race (another zone): hidden here, still on the list")),
+            RosterChange::Shown { player_id, name } => self.log_info(&format!("[presence] {name} (#{player_id}) is back in our part of the world")),
             RosterChange::Synced => {}
         }
     }

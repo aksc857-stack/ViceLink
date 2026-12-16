@@ -46,6 +46,7 @@ pub mod sync;
 pub mod toasts;
 pub mod voice;
 pub mod duel;
+pub mod race;
 pub mod economy;
 pub mod money_probe;
 pub mod sound;

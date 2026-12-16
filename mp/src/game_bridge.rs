@@ -77,6 +77,12 @@ pub struct GameTickContext {
     bridge: &'static SharedSessionBridge,
     /// Exclusively driven by `MainTick` (no other thread locks this during ticks).
     driver: Mutex<SessionDriver>,
+    logger: Option<LogHandle>,
+    /// The game's controls are held off this frame (menu or console open, 0.22.1).
+    controls_gated: std::sync::atomic::AtomicBool,
+    /// When the main tick last ran, and when the pause tick last moved the map blips (ms since `epoch`).
+    last_main_ms: AtomicU64,
+    pause_blips_ms: AtomicU64,
 }
 
 impl GameTickContext {
@@ -88,7 +94,7 @@ impl GameTickContext {
         logger: Option<LogHandle>,
     ) -> Self {
         let registry = SyncRegistry::with_defaults(logger.clone());
-        let driver = SessionDriver::new(registry, logger);
+        let driver = SessionDriver::new(registry, logger.clone());
         driver.register_profiler_sections(profiler);
         Self {
             title_base,
@@ -99,6 +105,10 @@ impl GameTickContext {
             profiler,
             bridge,
             driver: Mutex::new(driver),
+            logger,
+            controls_gated: std::sync::atomic::AtomicBool::new(false),
+            last_main_ms: AtomicU64::new(0),
+            pause_blips_ms: AtomicU64::new(0),
         }
     }
 
@@ -117,6 +127,8 @@ impl GameTickContext {
         // SAFETY: `on_main_tick` is invoked exclusively from HookHub's `MainTick` trampoline on
         // the game's main simulation thread.
         let game = unsafe { GameThread::assert_current_thread() };
+        self.last_main_ms.store(self.epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
+        self.gate_controls(&game);
 
         if let Ok(mut driver) = self.driver.try_lock() {
             driver.sync_from_bridge(self.bridge, Some(self.profiler));
@@ -201,11 +213,47 @@ unsafe extern "system" fn mp_pause_tick_trampoline(user_data: usize) {
     }));
 }
 
+/// `PAD::DISABLE_ALL_CONTROL_ACTIONS(int mask)` (`0xEF835089D65467A5`), handler in the 1.0.2.1
+/// exe; SixM's notes (same build): `+4BC9550 -> +4BED200 -> +37CF030` clears the enabled bits of
+/// the mask for this frame (`enabled &= 0xff ^ mask`), so it is called every frame. Next to the
+/// proven `DISABLE_CONTROL_ACTION` handler `0x04BC94F0`.
+const DISABLE_ALL_CONTROL_ACTIONS: u64 = 0x04BC_9550;
+/// Every control group.
+const ALL_CONTROLS_MASK: i32 = 0xff;
+
+impl GameTickContext {
+    /// While our menu or console is open, the game takes no control input this frame (0.22.1:
+    /// typing in the menu or console moved the player). LarpCity turns keys into a virtual
+    /// gamepad in its own process, so blocking the keys in the game process does not reach it;
+    /// the game's own gate does. Nothing is turned back on at close: the gate lasts one frame.
+    fn gate_controls(&self, game: &GameThread) {
+        let want = crate::input::MP_INPUT_STATE.hold_larp_pad.load(Ordering::Acquire);
+        let called = want
+            && vicelink_game::natives::call(
+                game,
+                self.title_base,
+                self.rvas.get("native.disable_all_control_actions").unwrap_or(DISABLE_ALL_CONTROL_ACTIONS),
+                &[vicelink_game::natives::Arg::I32(ALL_CONTROLS_MASK)],
+            )
+            .is_some();
+        if self.controls_gated.swap(want, Ordering::AcqRel) != want
+            && let Some(l) = &self.logger
+        {
+            l.info(if want {
+                format!("[input] menu or console open: the game's controls are held off each frame (call {})", if called { "made" } else { "FAILED: the player may still move" })
+            } else {
+                "[input] menu and console closed: the game's controls are free again".to_owned()
+            });
+        }
+    }
+}
+
 impl GameTickContext {
     /// Every frame, also while paused: the paused state for the others, and the end of a co-op
     /// cutscene hold (`MISC::SET_GAME_PAUSED(false)`, handler `0x3E906E0`).
     pub fn on_pause_safe_tick(&self) {
         let _step = crate::diag::pause_tick();
+        self.pause_map_blips();
         if crate::coop::on_pause_safe_tick(|| self.pause_sources()) {
             // SAFETY: the pause-safe callsite runs on the game's main thread (it calls the main tick).
             let game = unsafe { GameThread::assert_current_thread() };
@@ -215,7 +263,41 @@ impl GameTickContext {
     }
 }
 
+/// The main tick has not run this long: the game is paused.
+const PAUSED_AFTER_MS: u64 = 250;
+/// How often the pause map's player blips move while paused.
+const PAUSE_BLIPS_EVERY_MS: u64 = 100;
+
 impl GameTickContext {
+    /// While paused, the other players' blips on the pause map keep moving (0.23.0): the main
+    /// tick moves them otherwise, and it does not run while paused.
+    fn pause_map_blips(&self) {
+        let now = self.epoch.elapsed().as_millis() as u64;
+        let last_main = self.last_main_ms.load(Ordering::Relaxed);
+        let last_move = self.pause_blips_ms.load(Ordering::Relaxed);
+        if last_main == 0 || now.saturating_sub(last_main) < PAUSED_AFTER_MS {
+            if last_move != 0 {
+                self.pause_blips_ms.store(0, Ordering::Relaxed);
+                if let Some(l) = &self.logger {
+                    l.info("[markers] game running again: the main tick moves the player blips");
+                }
+            }
+            return;
+        }
+        if now.saturating_sub(last_move) < PAUSE_BLIPS_EVERY_MS {
+            return;
+        }
+        // SAFETY: the pause-safe callsite runs on the game's main thread.
+        let game = unsafe { GameThread::assert_current_thread() };
+        let moved = crate::sync::markers::move_blips_while_paused(&game, self.title_base, &self.rvas);
+        if last_move == 0
+            && let Some(l) = &self.logger
+        {
+            l.info(format!("[markers] game paused: {moved} player blip(s) on the pause map follow the network positions every {PAUSE_BLIPS_EVERY_MS} ms"));
+        }
+        self.pause_blips_ms.store(now.max(1), Ordering::Relaxed);
+    }
+
     /// What holds the game paused, read-only (build 1.0.2.1, `0xb0c990` skips the main tick when
     /// any is set): `user` = byte `0xABBE2E0` (set from request `0x744627A` by `0x2226a50`, the
     /// `SET_GAME_PAUSED` impl `0x3e96360`), `flags` = `g_is_game_paused` `0x7446278` (bit 1/2 from the

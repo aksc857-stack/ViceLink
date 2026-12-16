@@ -1050,6 +1050,7 @@ impl SyncModule for PlayerSyncModule {
     }
 
     fn on_session_end(&mut self, reason: &str) {
+        clear_remote_diagnostics();
         self.combat.reset(0);
         crate::sync::combat::set_session_pvp(false);
         crate::sync::combat::forget_remote_health(None);
@@ -1167,6 +1168,18 @@ impl SyncModule for PlayerSyncModule {
                 };
                 self.remove_remote_player(*player_id, label, None);
             }
+            RosterChange::Hidden { player_id } => {
+                crate::sync::combat::forget_remote_health(Some(*player_id));
+                self.remove_remote_player(*player_id, "went to a race (another zone)", None);
+            }
+            RosterChange::Shown { player_id, .. } => {
+                // Their looks come again from the server; ours go to them as to a newcomer.
+                if *player_id != self.local_player_id && (self.negotiated_caps & caps::PED_LOOKS) != 0 {
+                    let rx_at = self.current_rx_time();
+                    self.local_looks.on_newcomer_joined(rx_at);
+                    self.combat.resend_health_for_newcomer();
+                }
+            }
             RosterChange::Synced => {}
         }
     }
@@ -1246,8 +1259,12 @@ impl SyncModule for PlayerSyncModule {
                         if let Some(line) = self.combat.on_remote_death(ev.sender_id, killer_id, weapon_hash, now, name) {
                             crate::chat::push_line("PvP", &line, now);
                         }
-                        // "You killed X  2 - 0" as a notification (the combat notice changed).
-                        if let Some(text) = self.combat.notice(now).filter(|t| Some(*t) != before.as_deref()) {
+                        // "You killed X  2 - 0" as a notification (the combat notice changed). Not
+                        // in a 1v1 against them: its own score bar and callout say it (0.23.0: the
+                        // two different counts read as a wrong score).
+                        if crate::duel::opponent() != Some(ev.sender_id)
+                            && let Some(text) = self.combat.notice(now).filter(|t| Some(*t) != before.as_deref())
+                        {
                             crate::toasts::push(crate::toasts::ToastKind::Kill, text, now);
                         }
                         return;
@@ -1532,6 +1549,8 @@ impl SyncModule for PlayerSyncModule {
                     self.friend_id_sent = id == 0 || ctx.outbound.send_reliable_event(EventPayload::FriendId { id });
                 }
                 tick_local_combat(&mut self.combat, &self.roster_names, log, gt, &ped_ctx, &local, ctx);
+                tick_local_race(log, gt, &local, ctx);
+                note_local_carried(log, &local, ctx.now);
                 if local.weapon_hash != self.loadout.held {
                     // A weapon left our hand: read the carried list soon, not in up to 3 s.
                     if self.loadout.held != 0 && crate::economy::balance().is_some() {
@@ -2480,6 +2499,7 @@ impl SyncModule for PlayerSyncModule {
             let mut jump_log: Option<String> = None;
             let mut drive_by_log: Option<String> = None;
             let mut rocket_log: Option<String> = None;
+            let mut stance_log: Option<String> = None;
             let mut looks_log: Option<String> = None;
             let mut pose_log: Option<String> = None;
 
@@ -3334,6 +3354,16 @@ impl SyncModule for PlayerSyncModule {
                 if (disc_out.bullets_fired, disc_out.bullets_dropped + late, skipped) != (0, 0, 0) {
                     remote.smooth.on_shots(disc_out.bullets_fired, disc_out.bullets_dropped + late, skipped);
                 }
+                // The copy's gun is read only on a frame it fired.
+                let copy_weapon = if disc_out.bullets_fired > 0 { vicelink_game::ped::read_ped_weapon_hash(gt, &ped_ctx, copy.entity_id) } else { 0 };
+                for line in remote_diagnostics(player_id, &remote.name, &target, disc_out.bullets_fired, copy_weapon) {
+                    log_line(ctx.logger.or(self.logger.as_ref()), line);
+                }
+                if disc_out.stance_changed {
+                    // 0.22.1: crouching reached the other side (`[remote] ... crouching`) but
+                    // nothing said whether the copy was told to crouch.
+                    stance_log = Some(format!("[players] copy of '{}' (#{player_id}) stance -> {:?}", remote.name, copy.applied_stance));
+                }
                 if let Some(on) = disc_out.drive_by_aim {
                     drive_by_log = Some(format!(
                         "[players] copy of '{}' (#{player_id}) {} (weapon={:#x})",
@@ -3639,6 +3669,9 @@ impl SyncModule for PlayerSyncModule {
             if let Some(msg) = rocket_log {
                 self.log_info(ctx.logger, msg);
             }
+            if let Some(msg) = stance_log {
+                self.log_info(ctx.logger, msg);
+            }
             if let Some(msg) = teleport_log {
                 self.log_info(ctx.logger, msg);
             }
@@ -3891,6 +3924,135 @@ fn tick_local_combat(
         }
         log_line(log, format!("[combat] died, killer={killer_id} weapon={weapon_hash:#x}"));
     }
+}
+
+/// On foot, not falling, walking pace or less, yet moving faster than a sprint: carried by
+/// something (a moving car's roof or back, a boat, a train).
+const CARRIED_MPS: f32 = 8.5;
+
+fn carried(on_foot: bool, in_car: bool, vel: [f32; 3], mbr: f32, flags: DiscreteFlags) -> Option<f32> {
+    let speed = vel[0].hypot(vel[1]);
+    let airborne = flags.contains(DiscreteFlags::FALLING) || flags.contains(DiscreteFlags::IN_AIR) || flags.contains(DiscreteFlags::RAGDOLL);
+    (on_foot && !in_car && !airborne && mbr < 2.5 && speed.is_finite() && speed > CARRIED_MPS).then_some(speed)
+}
+
+/// Since when we ride something moving (0.23.0 log: standing on a moving NPC car).
+static LOCAL_CARRIED: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// Logs when we start and stop riding something moving: in the others' games that car is not
+/// the same one (NPC cars are each game's own), so our copy there walks or falls instead.
+fn note_local_carried(log: Option<&LogHandle>, local: &vicelink_game::ped::LocalPedState, now: Instant) {
+    let ride = carried(local.on_foot, local.vehicle_ptr != 0, local.vel, local.move_blend_ratio, local.discrete_flags);
+    let mut g = LOCAL_CARRIED.lock().unwrap_or_else(|e| e.into_inner());
+    match (ride, *g) {
+        (Some(speed), None) => {
+            *g = Some(now);
+            log_line(log, format!("[players] we stand on something moving at {speed:.1} m/s (walking pace {:.2}): a car, boat or train; the others' games do not have it under our copy, so the copy there slides or falls", local.move_blend_ratio));
+        }
+        (None, Some(since)) => {
+            *g = None;
+            log_line(log, format!("[players] off the moving thing after {:.1} s", now.saturating_duration_since(since).as_secs_f32()));
+        }
+        _ => {}
+    }
+}
+
+/// Per remote player: (carried since, thrown weapon logged, weapons whose shots were logged).
+static REMOTE_DIAG: std::sync::Mutex<Option<HashMap<u16, (bool, u32, Vec<u32>)>>> = std::sync::Mutex::new(None);
+
+/// Logs for what a copy cannot show (0.23.0): the player rides something moving; the player holds
+/// a thrown weapon (grenades are not shown here); the first shots of each gun, with what the copy
+/// holds (a different gun or none plays the game's stand-in gun and its sound).
+fn remote_diagnostics(player_id: u16, name: &str, target: &vicelink_game::ped::RemotePedTarget, fired: u16, copy_weapon: u32) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut g = REMOTE_DIAG.lock().unwrap_or_else(|e| e.into_inner());
+    let e = g.get_or_insert_with(HashMap::new).entry(player_id).or_insert((false, 0, Vec::new()));
+    let in_car = target.flags & pflag::IN_VEHICLE != 0;
+    let ride = carried(!in_car, in_car, target.vel, target.move_blend_ratio, target.discrete_flags);
+    if ride.is_some() != e.0 {
+        e.0 = ride.is_some();
+        out.push(match ride {
+            Some(speed) => format!("[players] '{name}' (#{player_id}) stands on something moving at {speed:.1} m/s; it is not under their copy here (each game has its own NPC cars), so the copy follows on foot and may fall"),
+            None => format!("[players] '{name}' (#{player_id}) is off the moving thing"),
+        });
+    }
+    let thrown = crate::weapons::class_of(target.weapon_hash) == Some(crate::weapons::WeaponClass::Thrown);
+    if thrown && e.1 != target.weapon_hash {
+        e.1 = target.weapon_hash;
+        out.push(format!("[projectile] '{name}' (#{player_id}) holds thrown weapon {:#x}: what they throw is not shown here (not synced yet); a hit on us from it is still reported", target.weapon_hash));
+    } else if !thrown {
+        e.1 = 0;
+    }
+    if fired > 0 && !e.2.contains(&target.weapon_hash) && e.2.len() < 32 {
+        e.2.push(target.weapon_hash);
+        out.push(format!(
+            "[players] first shots of '{name}' (#{player_id}) with {:#x}: their copy holds {:#x} ({}){}",
+            target.weapon_hash,
+            copy_weapon,
+            if copy_weapon == target.weapon_hash { "the same gun: its own sound" } else { "another gun or none: the game's stand-in gun and its sound" },
+            if in_car { ", from a car" } else { "" }
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+#[test]
+fn carried_means_fast_on_foot_at_walking_pace() {
+    let none = DiscreteFlags::default();
+    assert_eq!(carried(true, false, [12.0, 0.0, 0.0], 0.0, none), Some(12.0), "standing on a car at 43 km/h");
+    assert!(carried(true, false, [7.0, 0.0, 0.0], 3.0, none).is_none(), "sprinting");
+    assert!(carried(true, false, [12.0, 0.0, 0.0], 3.0, none).is_none(), "fast but running: not carried");
+    assert!(carried(true, false, [12.0, 0.0, 0.0], 0.0, DiscreteFlags(DiscreteFlags::FALLING)).is_none(), "falling");
+    assert!(carried(false, true, [30.0, 0.0, 0.0], 0.0, none).is_none(), "driving");
+}
+
+/// Forget the per-player notes (a session ended).
+fn clear_remote_diagnostics() {
+    *REMOTE_DIAG.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *LOCAL_CARRIED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// The car we hold still during a race countdown (0 = none).
+static RACE_HELD_CAR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Races (0.23.0): checkpoint claims and "ready" go out; the car is held still during the count.
+fn tick_local_race(log: Option<&LogHandle>, gt: &GameThread, local: &vicelink_game::ped::LocalPedState, ctx: &mut TickCtx<'_>) {
+    use std::sync::atomic::Ordering;
+    let in_car = local.vehicle_ptr != 0;
+    let (cmds, lines) = crate::race::tick_local(local.pos, in_car, ctx.now);
+    for line in lines {
+        log_line(log, line);
+    }
+    for text in cmds {
+        if !ctx.outbound.send_reliable_event(EventPayload::Chat { text: text.clone() }) {
+            log_line(log, format!("[race] could not send '{text}' (the send queue is full)"));
+        }
+    }
+    let freeze = |car: u64, on: bool| {
+        vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, car).and_then(|h| {
+            vicelink_game::natives::call(
+                gt,
+                ctx.title_base,
+                ctx.rvas.get("native.freeze_entity_position").unwrap_or(vicelink_game::natives::rva::FREEZE_ENTITY_POSITION),
+                &[vicelink_game::natives::Arg::Handle(h), vicelink_game::natives::Arg::Bool(on)],
+            )
+        })
+    };
+    let held = RACE_HELD_CAR.load(Ordering::Relaxed);
+    let want = if crate::race::hold_still(ctx.now) { local.vehicle_ptr } else { 0 };
+    if want != 0 {
+        // Every frame while it counts: a teleport letting go must not free the car early.
+        let ok = freeze(want, true).is_some();
+        if held != want {
+            log_line(log, format!("[race] countdown: our car {want:#x} held still ({})", if ok { "done" } else { "FAILED: it can roll before GO" }));
+        }
+    } else if held != 0 {
+        // Only the car we still sit in: an old pointer may be gone.
+        let ok = held == local.vehicle_ptr && freeze(held, false).is_some();
+        log_line(log, format!("[race] GO: our car {held:#x} {}", if ok { "let go" } else { "not ours any more: nothing to let go" }));
+    }
+    RACE_HELD_CAR.store(want, Ordering::Relaxed);
 }
 
 /// Game speed, read for 0.13.0: `SET_TIME_SCALE` (`0x3E91720` -> `0x3E957B0`) keeps one scale per

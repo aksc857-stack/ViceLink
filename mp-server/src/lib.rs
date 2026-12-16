@@ -57,7 +57,7 @@ pub use server::{Client, Datagram, EXIT_RESTART, ExitKind, Server, ServerInfo, S
 pub use session_events::{
     MAX_LINE_KEYS, MAX_SPAWN_POINTS, MORE_KEYS_PER_LINE, hex_list, parse_hex_list, RosterAssembler, RosterEntry, SessionEvent, decode_session_event, encode_emote, encode_info,
     encode_nearby, encode_player_joined, encode_player_left, encode_roster_events, encode_duel_draw, encode_duel_end, encode_duel_invite, encode_duel_score, encode_duel_start, encode_spawn_points, encode_teleport, encode_teleport_ask, encode_update_notice, encode_whisper,
-    parse_spawn_points, encode_role, perm, role, coop_role,
+    parse_spawn_points, encode_role, perm, role, coop_role, race_kind, race_status, RaceTrackRow,
 };
 pub use tunnel::{TunnelOptions, TunnelState, TunnelStatus};
 pub use upnp::{UpnpState, UpnpStatus};

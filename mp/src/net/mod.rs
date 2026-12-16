@@ -461,7 +461,8 @@ impl Default for NetConfig {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             lost_timeout: DEFAULT_LOST_TIMEOUT,
             ping_interval: DEFAULT_PING_INTERVAL,
-            caps: caps::ALL_V3,
+            // Races (0.23.0): the mod side ships, so we take part in them and their zones.
+            caps: caps::ALL_V3 | caps::RACE,
             mp_version: MP_VERSION.to_owned(),
             password: String::new(),
             queues: None,
@@ -1374,6 +1375,7 @@ fn run_net_thread(
                     } = phase
                     {
                         *last_rx = rx_time;
+                        crate::sync::markers::note_live_pos(msg.player_id, msg.state.pos);
                         queues.inbound_states.push_drop_oldest(InboundMsg::PlayerState {
                             seq: pkt.header.seq,
                             timestamp_ms: pkt.header.timestamp_ms,

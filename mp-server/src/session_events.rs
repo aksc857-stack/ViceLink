@@ -100,6 +100,9 @@ pub enum SessionEvent {
     RaceFinish { race: u32, player: u16, place: u8, ms: u32 },
     /// The race ended for you (finished, left, called off): why.
     RaceEnd { race: u32, reason: String },
+    /// The server's tracks (0.23.0, an answer to `/race tracks`): track `part` of `parts`, one
+    /// line each; `parts` 0 = no tracks. `best_ms` 0 = no best time yet.
+    RaceTrackInfo { part: u8, parts: u8, track: Option<RaceTrackRow> },
     /// A duel between `a` and `b` starts (sent to every duel-capable player, so others know
     /// not to hit them). Arena: `center`, `radius` m; `loadout`: weapon hashes, same for both.
     /// `limit_secs`: time limit after the 3-2-1 (0 = none).
@@ -498,6 +501,33 @@ pub fn encode_race_standings(race: u32, rows: &[(u16, u8, u16)]) -> Vec<EventPay
 
 pub fn encode_race_finish(race: u32, player: u16, place: u8, ms: u32) -> EventPayload {
     EventPayload::Chat { text: format!("{PREFIX}RF:{race}:{player}:{place}:{ms}") }
+}
+
+/// One saved track as the menu lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RaceTrackRow {
+    pub name: String,
+    /// 0 = a sprint.
+    pub laps: u8,
+    pub points: u16,
+    pub best_ms: u32,
+    pub best_by: String,
+}
+
+/// The track list, one line per track (at most [`u8::MAX`]); one `0/0` line when there is none.
+pub fn encode_race_tracks(rows: &[RaceTrackRow]) -> Vec<EventPayload> {
+    if rows.is_empty() {
+        return vec![EventPayload::Chat { text: format!("{PREFIX}RK:0/0") }];
+    }
+    let n = rows.len().min(usize::from(u8::MAX));
+    rows.iter()
+        .take(n)
+        .enumerate()
+        .map(|(i, r)| {
+            // The name goes last: truncated there if a line is ever too long.
+            text_event(format!("{PREFIX}RK:{i}/{n}:{}:{}:{}:{}:", r.laps, r.points, r.best_ms, escape_field(&r.best_by)), &r.name)
+        })
+        .collect()
 }
 
 pub fn encode_race_end(race: u32, reason: &str) -> EventPayload {
@@ -908,6 +938,26 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
             let [race, player, place, ms] = f[..] else { return None };
             Some(SessionEvent::RaceFinish { race: race.parse().ok()?, player: player.parse().ok()?, place: place.parse().ok()?, ms: ms.parse().ok()? })
         }
+        "RK" => {
+            if body == "0/0" {
+                return Some(SessionEvent::RaceTrackInfo { part: 0, parts: 0, track: None });
+            }
+            let f: Vec<&str> = body.splitn(6, ':').collect();
+            let [spec, laps, points, best_ms, best_by, name] = f[..] else { return None };
+            let (part, parts) = spec.split_once('/')?;
+            let (part, parts) = (part.parse::<u8>().ok()?, parts.parse::<u8>().ok()?);
+            if parts == 0 || part >= parts {
+                return None;
+            }
+            let track = RaceTrackRow {
+                name: unescape_field(name)?,
+                laps: laps.parse().ok()?,
+                points: points.parse().ok()?,
+                best_ms: best_ms.parse().ok()?,
+                best_by: unescape_field(best_by)?,
+            };
+            Some(SessionEvent::RaceTrackInfo { part, parts, track: Some(track) })
+        }
         "RE" => {
             let (race, reason) = body.split_once(':')?;
             Some(SessionEvent::RaceEnd { race: race.parse().ok()?, reason: unescape_field(reason)? })
@@ -1305,6 +1355,16 @@ mod tests {
         assert_eq!(back, rows);
         assert_eq!(d(encode_race_finish(3, 7, 1, 83_456)), Some(SessionEvent::RaceFinish { race: 3, player: 7, place: 1, ms: 83_456 }));
         assert_eq!(d(encode_race_end(3, "Time is up: 20 min")), Some(SessionEvent::RaceEnd { race: 3, reason: "Time is up: 20 min".into() }));
+        assert_eq!(encode_race_tracks(&[]).iter().map(|l| d(l.clone())).collect::<Vec<_>>(), [Some(SessionEvent::RaceTrackInfo { part: 0, parts: 0, track: None })]);
+        let rows = [
+            RaceTrackRow { name: "Airport: night;1".into(), laps: 2, points: 9, best_ms: 83_456, best_by: "Kai:1".into() },
+            RaceTrackRow { name: "dock".into(), laps: 0, points: 4, best_ms: 0, best_by: String::new() },
+        ];
+        let got: Vec<_> = encode_race_tracks(&rows).into_iter().map(d).collect();
+        assert_eq!(got, [
+            Some(SessionEvent::RaceTrackInfo { part: 0, parts: 2, track: Some(rows[0].clone()) }),
+            Some(SessionEvent::RaceTrackInfo { part: 1, parts: 2, track: Some(rows[1].clone()) }),
+        ]);
     }
 
     #[test]

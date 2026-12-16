@@ -445,6 +445,7 @@ mod tests {
                 big: None,
                 reason: String::new(),
                 warning: Some("RETURN TO THE ARENA  7".into()),
+                callout: Some(("YOU SCORED".into(), DuelTone::Good, 300)),
             }),
             None,
         ));
@@ -452,7 +453,7 @@ mod tests {
 
         let mut win = UiState::new();
         win.set_hud(Hud::new("", "Vice Link 0.17.1").with_duel(
-            Some(DuelHud { invite: None, score: None, big: Some(DuelBig { text: "VICTORY".into(), sub: "Nova  10 - 7  Remy".into(), tone: DuelTone::Good, phase_permille: 400 }), reason: "first to 10".into(), warning: None }),
+            Some(DuelHud { invite: None, score: None, big: Some(DuelBig { text: "VICTORY".into(), sub: "Nova  10 - 7  Remy".into(), tone: DuelTone::Good, phase_permille: 400 }), reason: "first to 10".into(), warning: None, callout: None }),
             None,
         ));
         v.push(("11-duel-victory", win, vec![]));
@@ -460,6 +461,36 @@ mod tests {
         let mut fight = UiState::new();
         fight.set_hud(Hud::new("", "").with_duel(Some(DuelHud { big: Some(DuelBig { text: "3".into(), sub: String::new(), tone: DuelTone::Pink, phase_permille: 300 }), ..DuelHud::default() }), None));
         v.push(("12-duel-countdown", fight, vec![]));
+
+        // Races (0.23.0): invitation, lobby, the count, racing, our finish, the results.
+        let row = |place: u8, name: &str, detail: &str, me: bool, tone: u8| RaceRow { place, name: name.into(), detail: detail.into(), me, tone };
+        let race = |h: RaceHud| {
+            let mut st = UiState::new();
+            st.set_hud(Hud::new("", "").with_race(Some(h)));
+            st
+        };
+        v.push(("30-race-invite", race(RaceHud {
+            invite: Some(RaceInviteCard { title: "RACE INVITE".into(), line: "Kai invites you to race".into(), sub: "Harbor Loop  ·  2 laps  ·  3 of 16 racers".into(), accept_key: "Y".into(), decline_key: "N".into(), accept_label: "Race".into(), left_permille: 640, seconds_left: 19 }),
+            ..RaceHud::default()
+        }), vec![]));
+        v.push(("31-race-lobby", race(RaceHud {
+            card: Some(RaceCard { title: "LOBBY".into(), track: "Harbor Loop  ·  2 laps".into(), right: "38s".into(), rows: vec![row(0, "Tide", "On the way", true, 2), row(0, "Kai", "Ready", false, 1), row(0, "Lumi", "Invited", false, 2), row(0, "Remy", "Not coming", false, 3)], hint: "Drive to your grid spot: 240 m".into(), hint_tone: 2 }),
+            ..RaceHud::default()
+        }), vec![]));
+        let standings = vec![row(1, "Kai", "5/18", false, 0), row(2, "Tide", "4/18", true, 0), row(3, "Lumi", "4/18", false, 0), row(4, "Nova", "2/18", false, 0)];
+        let panel = |time: &str| RacePanel { place: 2, racers: 4, progress: "LAP 1/2".into(), progress_permille: 222, time: time.into(), next: "NEXT  320 m".into(), rows: standings.clone() };
+        v.push(("32-race-countdown", race(RaceHud { panel: Some(panel("0:00.0")), big: Some(DuelBig { text: "3".into(), sub: String::new(), tone: DuelTone::Pink, phase_permille: 250 }), ..RaceHud::default() }), vec![]));
+        v.push(("33-race-on", race(RaceHud { panel: Some(panel("1:04.7")), warning: Some("BACK TO CHECKPOINT 4".into()), ..RaceHud::default() }),
+            vec![NameplateEntry { label: "5/18  ·  320 m".into(), x_by_aspect: 0.2, ndc_y: 0.05, dist_m: 320.0, waypoint: true, ..Default::default() }]));
+        v.push(("34-race-finish", race(RaceHud {
+            panel: Some(RacePanel { place: 1, racers: 4, progress: "LAP 2/2".into(), progress_permille: 1000, time: "2:41.3".into(), next: "FINISHED  ·  1ST".into(), rows: vec![row(1, "Tide", "2:41.3", true, 1), row(2, "Kai", "9/18", false, 0)] }),
+            big: Some(DuelBig { text: "1ST".into(), sub: "Harbor Loop  ·  2:41.3".into(), tone: DuelTone::Good, phase_permille: 350 }),
+            ..RaceHud::default()
+        }), vec![]));
+        v.push(("35-race-results", race(RaceHud {
+            card: Some(RaceCard { title: "RESULTS".into(), track: "Harbor Loop".into(), right: String::new(), rows: vec![row(1, "Tide", "2:41.3", true, 1), row(2, "Kai", "2:44.0", false, 0), row(3, "Lumi", "2:58.9", false, 0)], hint: "Everyone finished".into(), hint_tone: 0 }),
+            ..RaceHud::default()
+        }), vec![]));
 
         let mut join_card = UiState::new();
         join_card.set_hud(hud_base().with_people(vec![], Some(PlayerBanner { name: "Kai".into(), what: "joined the game".into(), joined: true, alpha: 255, slide: 0 })));

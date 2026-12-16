@@ -69,6 +69,37 @@ fn plan_spawn(cars: &[OwnCar], current: u64) -> Option<SpawnPlan> {
     (evict.len() == need).then_some(SpawnPlan { replace, evict })
 }
 
+/// What a spawn does with the car we are in (0.22.1: before, only a car spawned with the Tools
+/// was replaced; in any other car the new one came on top of it and both jumped).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InCar {
+    /// On foot: the new car comes where we stand.
+    OnFoot,
+    /// The car we drive goes once we sit in the new one (`own`: one we spawned with the Tools).
+    Replace { own: bool },
+}
+
+/// The verdict for the car we sit in: replaced, or the reason the spawn is refused.
+fn in_car_verdict(veh: u64, seat: Option<u8>, player_copy: bool, others_inside: bool, own: bool, coop: bool) -> Result<InCar, &'static str> {
+    if veh == 0 {
+        return Ok(InCar::OnFoot);
+    }
+    if seat != Some(0) {
+        return Err("You are not driving this car: get out first, or take the wheel");
+    }
+    if player_copy {
+        return Err("This car belongs to another player: get out first");
+    }
+    if others_inside {
+        return Err("Someone else is in this car: get out first");
+    }
+    if coop && !own {
+        // A story car may belong to a mission.
+        return Err("In Co-op Story only a car you spawned is replaced: get out first");
+    }
+    Ok(InCar::Replace { own })
+}
+
 /// The car Delete This Car takes: the one we sit in, or on foot our last spawned one when it is
 /// `last_dist_m` (unknown: too far) within [`DELETE_NEAR_M`]. Only our own spawned cars, and
 /// never one with someone else inside.
@@ -95,6 +126,8 @@ struct Deleting {
     eject_at: Option<Instant>,
     /// Delete This Car (a toast says how it went); `false`: the car a spawn replaced.
     asked: bool,
+    /// One we spawned with the Tools (a street car we drove is not in that list).
+    own: bool,
 }
 
 /// Spawner tag of our own car (copies use net ids below 2^32).
@@ -187,8 +220,10 @@ pub(super) struct Garage {
     seat: Option<(u64, u64, Option<VehicleLooks>, u8)>,
     /// Our spawned cars, oldest first: entity and its engine id (a reused slot is not ours).
     spawned: Vec<(u64, u32)>,
-    /// The car we sat in when the pending spawn was asked: deleted once we are in the new one.
-    replace: Option<u64>,
+    /// The car we sat in when the pending spawn was asked: deleted once we are in the new one
+    /// (`own`: spawned with the Tools). Hidden, without collision and frozen until then, so the
+    /// new car can come in its place (0.22.1).
+    replace: Option<(u64, bool)>,
     /// A car of ours waiting for us to get out before it is deleted.
     deleting: Option<Deleting>,
     /// The car first read for tuning, and its parts then (what Stock puts back).
@@ -211,7 +246,7 @@ impl VehiclesModule {
             && now.saturating_duration_since(since) > SPAWN_TIMEOUT
         {
             self.garage.pending = None;
-            self.garage.replace = None;
+            self.give_back_replaced(gt, base, rvas, "the new car did not come", logger);
             self.log_info(logger, format!("[free_tools] car {model:#x}: no car after {SPAWN_TIMEOUT:?}"));
             push(ToastKind::Warn, "The car did not come: try again", now);
         }
@@ -265,7 +300,7 @@ impl VehiclesModule {
                         let anim = crate::sync::players::seat::task_leave_vehicle(gt, &ctx, input.local_ped);
                         self.log_info(logger, format!("[free_tools] delete {e:#x}: we sit in it, getting out first (get-out asked: {anim})"));
                         let eject_at = now + crate::sync::players::seat::EXIT_TASK_MAX;
-                        self.garage.deleting = Some(Deleting { entity: e, until: now + DELETE_WAIT, eject_at: Some(eject_at), asked: true });
+                        self.garage.deleting = Some(Deleting { entity: e, until: now + DELETE_WAIT, eject_at: Some(eject_at), asked: true, own: true });
                     }
                     Ok(e) => {
                         self.delete_own_car(e, outbound, "Delete This Car", logger);
@@ -344,7 +379,23 @@ impl VehiclesModule {
             return;
         }
         let cars = self.own_cars(gt, base, rvas, input.local_ped);
-        let Some(plan) = plan_spawn(&cars, input.vehicle_entity) else {
+        let veh = input.vehicle_entity;
+        let own = cars.iter().any(|c| c.entity == veh);
+        let others_inside = veh != 0 && {
+            let veh_slab = self.pools.vehicles.as_ref().map(|p| p.slab);
+            let ped_slab = self.pools.peds.as_ref().map(|p| p.slab);
+            read_vehicle_seats(gt, base, rvas, veh_slab.as_ref(), ped_slab.as_ref(), veh).occupants.iter().flatten().any(|&p| p != input.local_ped)
+        };
+        let player_copy = veh != 0 && self.remote_copy_net_id_for_entity(veh).is_some();
+        let in_car = match in_car_verdict(veh, input.seat, player_copy, others_inside, own, crate::coop::active()) {
+            Ok(v) => v,
+            Err(why) => {
+                self.log_info(logger, format!("[free_tools] spawn refused in car {veh:#x} (seat {:?}, player car {player_copy}, others inside {others_inside}, ours {own}): {why}", input.seat));
+                push(ToastKind::Warn, why, now);
+                return;
+            }
+        };
+        let Some(plan) = plan_spawn(&cars, veh) else {
             self.log_info(logger, format!("[free_tools] cap: {} spawned cars, someone in each: spawn refused", cars.len()));
             push(ToastKind::Warn, format!("You have {MAX_SPAWNED_CARS} spawned cars with someone in each: delete one first"), now);
             return;
@@ -354,10 +405,18 @@ impl VehiclesModule {
             self.log_info(logger, format!("[free_tools] cap: {MAX_SPAWNED_CARS} spawned cars kept, the oldest empty one {e:#x} goes"));
             self.delete_own_car(e, outbound, "over the spawned-car cap", logger);
         }
-        if let Some(r) = plan.replace {
-            self.log_info(logger, format!("[free_tools] replace: we sit in our car {r:#x}, it goes once we are in the new one"));
-        }
-        self.garage.replace = plan.replace;
+        self.garage.replace = match in_car {
+            InCar::OnFoot => None,
+            InCar::Replace { own } => {
+                // Out of the way at once: the new car is made where this one stands.
+                let veh_slab = self.pools.vehicles.as_ref().map(|p| p.slab);
+                let ped_slab = self.pools.peds.as_ref().map(|p| p.slab);
+                let ctx = PedContext::new(base, rvas, ped_slab.as_ref(), veh_slab.as_ref());
+                crate::sync::players::seat::hide_ped_copy(gt, &ctx, veh);
+                self.log_info(logger, format!("[free_tools] replace: we drive {} car {veh:#x}; hidden, no collision, frozen; it goes once we are in the new one", if own { "our spawned" } else { "a street" }));
+                Some((veh, own))
+            }
+        };
         let heading = get_script_handle(gt, base, rvas, input.local_ped)
             .and_then(|h| natives::call(gt, base, rvas.get("native.get_entity_heading").unwrap_or(rva::GET_ENTITY_HEADING), &[Arg::Handle(h)]))
             .map_or(0.0, |r| f32::from_bits(r[0] as u32));
@@ -377,7 +436,10 @@ impl VehiclesModule {
         self.log_info(logger, format!("[free_tools] spawn {name} ({model:#x}) at {:.2} m from the player's height: {r:?}", z - p[2]));
         match r {
             SpawnResult::SpawnedImmediate { entity, .. } => self.garage.seat = Some((entity, model, looks, 0)),
-            SpawnResult::Failed { .. } => push(ToastKind::Warn, format!("{name} can't be spawned now"), now),
+            SpawnResult::Failed { .. } => {
+                self.give_back_replaced(gt, base, rvas, "the spawn failed", logger);
+                push(ToastKind::Warn, format!("{name} can't be spawned now"), now);
+            }
             _ => self.garage.pending = Some((model, looks, now)),
         }
     }
@@ -426,8 +488,8 @@ impl VehiclesModule {
         if input.vehicle_entity == entity || crate::sync::players::seat::warp_ped_into_vehicle_seat(gt, &ctx, input.local_ped, entity, 0) {
             // 0.21.0: the old car was kept before (we still sat in it this frame, so the check
             // skipped it) and the new one came on top of it. It goes once we are out of it.
-            if let Some(old) = self.garage.replace.take().filter(|&o| o != entity) {
-                self.garage.deleting = Some(Deleting { entity: old, until: now + DELETE_WAIT, eject_at: None, asked: false });
+            if let Some((old, own)) = self.garage.replace.take().filter(|&(o, _)| o != entity) {
+                self.garage.deleting = Some(Deleting { entity: old, until: now + DELETE_WAIT, eject_at: Some(now), asked: false, own });
             }
             if let Some(l) = looks {
                 self.garage.settle = Some((entity, model, l, 0, now + SETTLE_EVERY));
@@ -444,9 +506,21 @@ impl VehiclesModule {
         } else if tries < 30 {
             self.garage.seat = Some((entity, model, looks, tries + 1));
         } else {
-            self.garage.replace = None;
+            self.give_back_replaced(gt, base, rvas, "we could not be seated in the new car", logger);
             self.log_info(logger, format!("[free_tools] could not seat us in {entity:#x}; it stays parked"));
         }
+    }
+
+    /// A spawn that replaced the car we drove failed: that car is shown, solid and free again.
+    fn give_back_replaced(&mut self, gt: &GameThread, base: u64, rvas: &RvaTable, why: &str, logger: Option<&LogHandle>) {
+        let Some((old, _)) = self.garage.replace.take() else { return };
+        let veh_slab = self.pools.vehicles.as_ref().map(|p| p.slab);
+        let ped_slab = self.pools.peds.as_ref().map(|p| p.slab);
+        if super::veh_entity_id(veh_slab.as_ref(), rvas, old) != 0 {
+            let ctx = PedContext::new(base, rvas, ped_slab.as_ref(), veh_slab.as_ref());
+            crate::sync::players::seat::unhide_ped_copy(gt, &ctx, old);
+        }
+        self.log_info(logger, format!("[free_tools] replace undone ({why}): car {old:#x} shown and free again"));
     }
 
     /// Our spawned cars as they are now; ones gone, in a reused slot, or now another player's car
@@ -489,10 +563,22 @@ impl VehiclesModule {
     #[allow(clippy::too_many_arguments)]
     fn garage_deleting(&mut self, gt: &GameThread, base: u64, rvas: &RvaTable, input: &LocalVehicleInput, outbound: &OutboundSender, now: Instant, logger: Option<&LogHandle>) {
         let Some(mut d) = self.garage.deleting.take() else { return };
-        let cars = self.own_cars(gt, base, rvas, input.local_ped);
-        let Some(car) = cars.iter().find(|c| c.entity == d.entity) else {
-            self.log_info(logger, format!("[free_tools] delete {:#x}: gone or no longer ours, nothing to delete", d.entity));
-            return;
+        let car = if d.own {
+            let cars = self.own_cars(gt, base, rvas, input.local_ped);
+            let Some(car) = cars.iter().find(|c| c.entity == d.entity).copied() else {
+                self.log_info(logger, format!("[free_tools] delete {:#x}: gone or no longer ours, nothing to delete", d.entity));
+                return;
+            };
+            car
+        } else {
+            let veh_slab = self.pools.vehicles.as_ref().map(|p| p.slab);
+            let ped_slab = self.pools.peds.as_ref().map(|p| p.slab);
+            if super::veh_entity_id(veh_slab.as_ref(), rvas, d.entity) == 0 {
+                self.log_info(logger, format!("[free_tools] replaced street car {:#x}: already gone", d.entity));
+                return;
+            }
+            let seats = read_vehicle_seats(gt, base, rvas, veh_slab.as_ref(), ped_slab.as_ref(), d.entity);
+            OwnCar { entity: d.entity, others_inside: seats.occupants.iter().flatten().any(|&p| p != input.local_ped) }
         };
         if input.vehicle_entity == d.entity {
             if now >= d.until {
@@ -515,6 +601,12 @@ impl VehiclesModule {
         }
         if car.others_inside {
             // Never deleted with someone else inside: it stays one of our cars.
+            if !d.asked {
+                let veh_slab = self.pools.vehicles.as_ref().map(|p| p.slab);
+                let ped_slab = self.pools.peds.as_ref().map(|p| p.slab);
+                let ctx = PedContext::new(base, rvas, ped_slab.as_ref(), veh_slab.as_ref());
+                crate::sync::players::seat::unhide_ped_copy(gt, &ctx, d.entity);
+            }
             self.log_info(logger, format!("[free_tools] delete {:#x}: someone else is inside, the car is kept", d.entity));
             if d.asked {
                 push(ToastKind::Warn, SOMEONE_INSIDE, now);
@@ -641,6 +733,18 @@ mod spawn_height_tests {
 #[cfg(test)]
 mod tune_learn_tests {
     use super::*;
+
+    #[test]
+    fn spawning_in_a_car_replaces_the_one_we_drive_or_says_why_not() {
+        assert_eq!(in_car_verdict(0, None, false, false, false, false), Ok(InCar::OnFoot));
+        assert_eq!(in_car_verdict(7, Some(0), false, false, false, false), Ok(InCar::Replace { own: false }), "a street car is replaced");
+        assert_eq!(in_car_verdict(7, Some(0), false, false, true, false), Ok(InCar::Replace { own: true }));
+        assert!(in_car_verdict(7, Some(1), false, false, true, false).is_err(), "passenger");
+        assert!(in_car_verdict(7, Some(0), true, false, false, false).is_err(), "another player's car");
+        assert!(in_car_verdict(7, Some(0), false, true, true, false).is_err(), "someone inside");
+        assert!(in_car_verdict(7, Some(0), false, false, false, true).is_err(), "story car in co-op");
+        assert_eq!(in_car_verdict(7, Some(0), false, false, true, true), Ok(InCar::Replace { own: true }), "our car in co-op");
+    }
 
     #[test]
     fn parts_seen_on_same_model_cars_become_choices() {

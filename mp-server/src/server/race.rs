@@ -1202,6 +1202,30 @@ impl Server {
     }
 
     fn race_tracks(&mut self, sender: u16, now: Instant) -> Vec<Datagram> {
+        // A race-capable mod gets the list as data for its menu (0.23.0).
+        if self.race_capable(sender) {
+            let rows: Vec<crate::session_events::RaceTrackRow> = self
+                .races
+                .book
+                .tracks
+                .values()
+                .map(|t| {
+                    let best = self.races.book.best.get(&t.name.to_lowercase());
+                    crate::session_events::RaceTrackRow {
+                        name: t.name.clone(),
+                        laps: t.laps,
+                        points: t.points.len() as u16,
+                        best_ms: best.map_or(0, |(ms, _)| *ms),
+                        best_by: best.map_or(String::new(), |(_, who)| who.clone()),
+                    }
+                })
+                .collect();
+            let mut out = Vec::new();
+            for ev in crate::session_events::encode_race_tracks(&rows) {
+                out.extend(self.send_race(sender, ev, now));
+            }
+            return out;
+        }
         let lines: Vec<String> = self
             .races
             .book

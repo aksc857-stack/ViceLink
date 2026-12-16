@@ -634,6 +634,7 @@ fn run_ui_input_loop(
     // PgUp, PgDn, Tab on the console's terminal (edges; the menu input has no such keys).
     let mut term_keys_were_down = [false; 3];
     let mut overlays_were_animating = false;
+    let mut anim_timer = AnimTimer::default();
     let mut key_capture = input::KeyCapture::default();
 
     while !SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
@@ -776,7 +777,7 @@ fn run_ui_input_loop(
             edge
         };
         let now_duel = Instant::now();
-        let mut duel_cmd: Option<&'static str> = None;
+        let mut duel_cmd: Option<String> = None;
         for (accept, hit) in [
             (true, pressed(ctrl.config.duel_accept_key, &mut accept_was)),
             (false, pressed(ctrl.config.duel_decline_key, &mut decline_was)),
@@ -788,9 +789,18 @@ fn run_ui_input_loop(
                         // log: a teleport `/accept` was logged as a duel answer).
                         let what = if cmd.starts_with("/duel") { "[duel] answered the 1v1 invite" } else { "[teleport] answered the teleport request" };
                         logger.info(format!("{what}: {cmd}"));
-                        duel_cmd = Some(cmd);
+                        duel_cmd = Some(cmd.to_owned());
                     }
                     Err(why) => crate::toasts::push(crate::toasts::ToastKind::Warn, why, now_duel),
+                }
+            } else if hit && duel_cmd.is_none() && crate::race::pending_answer(now_duel) {
+                // No 1v1 or teleport waiting: the same keys answer a race invitation or open race.
+                match crate::race::answer(accept, now_duel) {
+                    Some(cmd) => {
+                        logger.info(format!("[race] answered with the keys: {cmd}"));
+                        duel_cmd = Some(cmd);
+                    }
+                    None => logger.info("[race] passed on the open race (not now)"),
                 }
             }
         }
@@ -805,7 +815,7 @@ fn run_ui_input_loop(
         // blocked it stays blocked until let go, so the game never sees half a press.
         {
             let keys = [ctrl.config.interact_key, ctrl.config.duel_accept_key, ctrl.config.duel_decline_key];
-            let inviting = free_keys && crate::duel::pending_answer(now_duel);
+            let inviting = free_keys && (crate::duel::pending_answer(now_duel) || crate::race::pending_answer(now_duel));
             let want = [free_keys && aimed_now.is_some(), inviting, inviting];
             let mut vks = [0u32; 3];
             for i in 0..3 {
@@ -834,11 +844,14 @@ fn run_ui_input_loop(
         }
 
         // One more redraw after the last one ends, so it leaves the screen.
-        let animating = crate::toasts::animating() || crate::duel::animating(now_duel);
+        let animating = crate::toasts::animating() || crate::duel::animating(now_duel) || crate::race::animating(now_duel);
         if animating || overlays_were_animating {
             ctrl.refresh_hud();
         }
         overlays_were_animating = animating;
+        if let Some(line) = anim_timer.step(animating, Instant::now()) {
+            logger.info(line);
+        }
 
         let typing = ctrl.ui.is_typing_text();
         let mut fx = if ctrl.is_binding() {
@@ -941,6 +954,9 @@ fn run_ui_input_loop(
         }
         if fx.menu_closed {
             arm_close_latch(0);
+        }
+        for line in ctrl.take_notes() {
+            logger.info(line);
         }
         if fx.keybinds_changed {
             input::set_open_bindings(ctrl.config.menu_key, ctrl.config.pad_combo);
@@ -1441,6 +1457,7 @@ fn run_ui_input_loop(
     bridge.clear_connection();
     host_mgr.stop();
 
+    let _ = anim_timer.step(false, Instant::now());
     // Clear suppression and overlay on clean shutdown.
     sync_suppression_flags(false, false);
     input::set_chat_key_block(0);
@@ -1524,5 +1541,57 @@ fn shutdown_inner(join_threads: bool) {
         } else {
             log.flush();
         }
+    }
+}
+
+/// While a HUD animation runs (the 1v1 3-2-1, the race countdown, cards sliding), the menu loop
+/// asks Windows for a 1 ms timer (0.23.0): its 8 ms sleep otherwise rounds up to the system timer
+/// step (often 15.6 ms), so the countdown redrew in uneven steps. Measures every animation.
+#[derive(Default)]
+struct AnimTimer {
+    on: bool,
+    since: Option<Instant>,
+    last: Option<Instant>,
+    frames: u32,
+    worst_ms: f32,
+}
+
+impl AnimTimer {
+    /// One loop pass; returns a log line when an animation ends.
+    fn step(&mut self, animating: bool, now: Instant) -> Option<String> {
+        if animating != self.on {
+            self.on = animating;
+            #[cfg(windows)]
+            // SAFETY: plain calls, paired: begin when an animation starts, end when it stops.
+            unsafe {
+                if animating {
+                    windows_sys::Win32::Media::timeBeginPeriod(1);
+                } else {
+                    windows_sys::Win32::Media::timeEndPeriod(1);
+                }
+            }
+            if !animating {
+                let line = self.since.map(|s| {
+                    let secs = now.saturating_duration_since(s).as_secs_f32();
+                    format!(
+                        "[ui] animation drawn {} times in {secs:.1} s: every {:.1} ms on average, slowest step {:.1} ms (smooth needs about 16)",
+                        self.frames,
+                        if self.frames > 0 { secs * 1000.0 / self.frames as f32 } else { 0.0 },
+                        self.worst_ms
+                    )
+                });
+                *self = Self::default();
+                return line;
+            }
+            self.since = Some(now);
+        }
+        if self.on {
+            if let Some(l) = self.last {
+                self.worst_ms = self.worst_ms.max(now.saturating_duration_since(l).as_secs_f32() * 1000.0);
+            }
+            self.last = Some(now);
+            self.frames += 1;
+        }
+        None
     }
 }

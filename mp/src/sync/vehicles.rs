@@ -5217,7 +5217,12 @@ impl SyncModule for VehiclesModule {
                     self.local_looks_tracker.on_newcomer_joined(Instant::now());
                 }
             }
-            RosterChange::Left { player_id, .. } => {
+            RosterChange::Shown { player_id, .. } => {
+                if self.looks_enabled && player_id != 0 && player_id != self.local_player_id {
+                    self.local_looks_tracker.on_newcomer_joined(Instant::now());
+                }
+            }
+            RosterChange::Left { player_id, .. } | RosterChange::Hidden { player_id } => {
                 self.remote_player_driving.remove(&player_id);
                 self.pending_vehicle_looks
                     .retain(|_, (owner, _)| *owner != player_id);

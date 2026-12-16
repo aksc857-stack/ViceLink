@@ -556,7 +556,13 @@ impl CombatState {
         self.counters.hits_received += 1;
         self.counters.damage_taken += u32::from(damage);
         self.pending_damage += f32::from(damage);
-        self.last_attacker = Some((attacker, now, weapon_hash));
+        // 0.23.0: a hit with no player behind it (a person in the zone owner's game, attacker 0)
+        // no longer wipes a player's recent hit: the 0.22.0 test had deaths with killer=0 right
+        // after a player's punches, so the kill went to nobody.
+        let keep = attacker == 0 && self.last_attacker.is_some_and(|(a, at, _)| a != 0 && now.saturating_duration_since(at) <= KILL_CREDIT_WINDOW);
+        if !keep {
+            self.last_attacker = Some((attacker, now, weapon_hash));
+        }
         self.last_hit_bone = bone;
     }
 
@@ -1017,12 +1023,20 @@ mod tests {
         assert_eq!(c.notice(t0), Some("Killed by P3   0 - 1"));
         assert_eq!(c.notice(t0 + NOTICE_DURATION), None);
 
+        // A hit from a person in the zone owner's game keeps the player's credit.
+        assert_eq!(c.on_local_state(false, t0, name), None);
+        let t1 = t0 + SPAWN_PROTECTION + Duration::from_secs(1);
+        c.on_hit(3, 1, 10, 9, 0, t1, true);
+        c.on_hit(0, 1, 10, 4, 0, t1, true);
+        assert_eq!(c.on_local_state(true, t1, name), Some((3, 9)), "the player who hit last gets the kill");
+        assert_eq!(c.score(3).deaths, 2);
+
         // Respawn, then die with no recent attacker: no credit.
         assert_eq!(c.on_local_state(false, t0, name), None);
         c.on_hit(3, 1, 10, 9, 0, t0, true);
         let later = t0 + KILL_CREDIT_WINDOW + Duration::from_secs(1);
         assert_eq!(c.on_local_state(true, later, name), Some((0, 0)));
-        assert_eq!(c.score(3).deaths, 1);
+        assert_eq!(c.score(3).deaths, 2);
     }
 
     #[test]

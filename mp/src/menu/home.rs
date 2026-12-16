@@ -21,6 +21,8 @@ pub(super) struct HomeView {
     signed_in: bool,
     me: String,
     picks: Vec<StoryPick>,
+    /// The Events card (free roam on a server with races or duels) and its chip.
+    events: Option<Option<(String, u8)>>,
 }
 
 pub(super) const STORY_NAMES: [&str; 3] = ["Jason", "Lucia", "My Character"];
@@ -78,6 +80,9 @@ impl HomeView {
                 items.push(tile("tools", ui::RACING, "Tools", "tools", "Weapons, cars, waypoint, teleport"));
             }
             items.push(chip(tile("players", ui::GANGS, "Players", "players", "Who is here, chat, scores"), here));
+            if let Some(c) = &self.events {
+                items.push(chip(tile("events", ui::STAR, "Events", "events", "Races and 1v1 duels"), c.clone()));
+            }
             items.push(me);
             items.push(browser);
             items.push(action_tile("switch_coop", ui::ARROW, "Switch to Co-op", "Leave and pick a story game"));
@@ -211,6 +216,7 @@ impl MpMenuController {
             signed_in: crate::account::status().name.is_some(),
             me: self.config.player_name.clone(),
             picks: crate::coop::story_picks(),
+            events: self.events.shown().then(|| self.events.chip()),
         }
     }
 
@@ -321,6 +327,9 @@ mod tests {
         assert_eq!(ids(&v.root().1), ["tools", "players", "me", "browser", "switch_coop", "settings", "leave"]);
         v.hosting = true;
         assert_eq!(ids(&v.root().1), ["tools", "players", "me", "browser", "switch_coop", "host", "settings", "leave"]);
+        v.events = Some(Some(("Invited".into(), 3)));
+        assert_eq!(ids(&v.root().1), ["tools", "players", "events", "me", "browser", "switch_coop", "host", "settings", "leave"]);
+        v.events = None;
 
         v.coop = true;
         v.hosting = false;

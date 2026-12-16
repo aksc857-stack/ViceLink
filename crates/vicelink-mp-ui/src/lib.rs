@@ -16,6 +16,7 @@ pub mod layout;
 pub mod model;
 pub mod nameplates;
 mod duel_overlay;
+mod race_overlay;
 mod overlays;
 mod theme;
 /// CPU previews of the menus (tests, and the `preview` feature for the mod's tests).
@@ -34,7 +35,7 @@ pub use layout::{
     pointer_quads, pointer_step, resolution_scale,
 };
 pub use model::{
-    Announcement, MoneyView, money_text, ConfirmDialog, DeathCard, NoticePhase, NoticeView, ServerNotice, format_countdown, NOTICE_RECONNECTING_MS, NOTICE_RESTARTING_MS, DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone, Hud, ScoreRow, Scoreboard, Toast, ToastTone, StatusPill, PillState, format_elapsed, MAX_OFFSET_PCT, MIN_OFFSET_PCT, Menu, MenuAnchor, MenuItem,
+    Announcement, MoneyView, money_text, ConfirmDialog, DeathCard, NoticePhase, NoticeView, ServerNotice, format_countdown, NOTICE_RECONNECTING_MS, NOTICE_RESTARTING_MS, DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone, RaceCard, RaceHud, RaceInviteCard, RacePanel, RaceRow, Hud, ScoreRow, Scoreboard, Toast, ToastTone, StatusPill, PillState, format_elapsed, MAX_OFFSET_PCT, MIN_OFFSET_PCT, Menu, MenuAnchor, MenuItem,
     MenuItemKind, MenuPage, MenuPlacement, TerminalView, NewsFeed, NewsItem, ServerDetails, ServerEntry, TextInputField, UiAction, UiState, PlayerBanner, VoiceRow,
 };
 pub use nameplates::{

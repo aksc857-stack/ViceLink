@@ -1135,6 +1135,8 @@ impl MpMenuController {
                 // Recent: the address only, never the password.
                 self.config.note_recent(&row.address);
                 fx.save_config = true;
+                // Only closed: a join that fails opens again on this list, where the row says
+                // why; a join that works lands on the main menu (`land_after_connect`).
                 self.ui.with_menu_mut(Menu::close_menu);
                 fx.menu_closed = true;
             }

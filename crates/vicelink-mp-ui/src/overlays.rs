@@ -33,6 +33,9 @@ pub(crate) fn draw(b: &mut QuadBuilder<'_>, hud: &Hud, vw: f32, vh: f32, scale: 
     if let Some(d) = &hud.duel {
         crate::duel_overlay::draw(b, d, vw, vh, scale);
     }
+    if let Some(r) = &hud.race {
+        crate::race_overlay::draw(b, r, vw, vh, scale);
+    }
     if let Some(p) = &hud.prompt {
         crate::duel_overlay::prompt(b, p, vw, vh, scale);
     }
@@ -459,6 +462,7 @@ mod tests {
                 big: Some(crate::model::DuelBig { text: text.into(), sub: sub.into(), tone: crate::model::DuelTone::Good, phase_permille: phase }),
                 reason: "first to 10".into(),
                 warning: Some("RETURN TO THE ARENA  7".into()),
+                callout: Some(("ALEXANDRIA THE GREAT SCORED".into(), crate::model::DuelTone::Bad, phase)),
             };
             st.set_hud(Hud::default().with_duel(Some(duel), Some("[G]  Alex".into())));
             for (w, h) in [(1920, 1080), (3840, 2160), (1280, 720)] {

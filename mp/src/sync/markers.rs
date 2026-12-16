@@ -55,6 +55,14 @@ pub const WAYPOINT_MARKER_M: f32 = 120.0;
 pub const WAYPOINT_PLATE_ID: u16 = u16::MAX;
 
 /// Text and place of the waypoint marker seen from `cam` (`None` within 15 m of it).
+/// Our map waypoint as last read (twice a second while players are around), for the menu's
+/// "quick race to my waypoint".
+static LAST_WAYPOINT: std::sync::Mutex<Option<[f32; 3]>> = std::sync::Mutex::new(None);
+
+pub fn last_waypoint() -> Option<[f32; 3]> {
+    *LAST_WAYPOINT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn waypoint_marker(cam: [f32; 3], wp: [f32; 3]) -> Option<(String, [f32; 3])> {
     // A map waypoint often has no height: treat it as level with us, a little above.
     let target = [wp[0], wp[1], if wp[2] == 0.0 { cam[2] } else { wp[2] + 2.0 }];
@@ -101,6 +109,40 @@ pub fn set_nameplates_enabled(enabled: bool) {
 #[inline]
 pub fn nameplates_enabled() -> bool {
     NAMEPLATES_ENABLED.load(Ordering::Acquire)
+}
+
+/// Latest position of each remote player as the network thread received it (0.23.0). The pause
+/// map: the main tick (and so every copy and blip) stops while the game is paused, so the pause
+/// tick moves the position blips from these.
+static LIVE_POS: std::sync::Mutex<Option<HashMap<u16, [f32; 3]>>> = std::sync::Mutex::new(None);
+/// The position blips the main tick keeps: (player, blip handle).
+static PAUSE_BLIPS: std::sync::Mutex<Vec<(u16, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// The network thread got `player`'s state at `pos`.
+pub fn note_live_pos(player: u16, pos: [f32; 3]) {
+    if pos.iter().all(|v| v.is_finite()) {
+        LIVE_POS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(player, pos);
+    }
+}
+
+/// While the game is paused (from the pause-safe tick, game thread): moves each position blip
+/// to the player's latest network position. Returns how many moved.
+pub fn move_blips_while_paused(gt: &GameThread, base: u64, rvas: &RvaTable) -> usize {
+    let blips = PAUSE_BLIPS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if blips.is_empty() {
+        return 0;
+    }
+    let pos: Vec<(u32, [f32; 3])> = {
+        let g = LIVE_POS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(map) = g.as_ref() else { return 0 };
+        blips.iter().filter_map(|(id, h)| map.get(id).map(|p| (*h, *p))).collect()
+    };
+    pos.into_iter().filter(|(h, p)| is_blip_live(gt, base, rvas, *h) && set_blip_coords(gt, base, rvas, *h, *p)).count()
+}
+
+fn clear_pause_blips() {
+    PAUSE_BLIPS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    *LIVE_POS.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Enables or disables map/radar player blips (default `true`).
@@ -722,6 +764,9 @@ pub struct MarkersModule {
     aim_los: Option<(u16, std::time::Instant, bool)>,
     /// Last logged line-of-sight result (logged only on a change, for in-game checks).
     aim_los_logged: Option<(u16, bool)>,
+    /// Races (0.23.0): the map marker on the next checkpoint (or our grid spot) and where it is.
+    race_blip: Option<(OwnedBlip, [f32; 3])>,
+    race_blip_failed: bool,
 }
 
 impl MarkersModule {
@@ -740,6 +785,8 @@ impl MarkersModule {
             published_any_nameplates: false,
             waypoint: None,
             waypoint_read: None,
+            race_blip: None,
+            race_blip_failed: false,
             logged_blip_created: HashSet::new(),
             logged_blip_failed: HashSet::new(),
             logged_missing_blip_rvas: false,
@@ -812,9 +859,70 @@ impl MarkersModule {
         self.book.note_removed(player_id);
     }
 
+    /// The position blips for the pause tick (entity blips follow a copy, which stands still
+    /// while paused anyway).
+    fn publish_pause_blips(&self) {
+        let list: Vec<(u16, u32)> = self.live_blips.iter().filter(|b| !b.blip.is_entity()).map(|b| (b.player_id, b.blip.handle())).collect();
+        let mut g = PAUSE_BLIPS.lock().unwrap_or_else(|e| e.into_inner());
+        if *g != list {
+            *g = list;
+        }
+    }
+
+    /// One map marker on the next race checkpoint: made once, moved as the race goes on, gone
+    /// when we finish or leave. One failed creation is logged and not tried again this session.
+    fn step_race_blip(&mut self, gt: &GameThread, base: u64, rvas: &RvaTable) {
+        let want = crate::race::marker();
+        match (&self.race_blip, want) {
+            (Some((b, at)), Some((pos, _))) if *at != pos => {
+                let handle = b.handle();
+                let moved = set_blip_coords(gt, base, rvas, handle, pos);
+                if let Some((_, at)) = self.race_blip.as_mut() {
+                    *at = pos;
+                }
+                if !moved {
+                    self.log_info(None, format!("[markers] race checkpoint marker could not move to ({:.0}, {:.0})", pos[0], pos[1]));
+                }
+            }
+            (Some(_), None) => {
+                if let Some((b, _)) = self.race_blip.take() {
+                    with_world(|w| {
+                        w.marker_blips.remove(&b.handle());
+                    });
+                    destroy_blip(gt, base, rvas, b);
+                    self.log_info(None, "[markers] race checkpoint marker removed");
+                }
+            }
+            (None, Some((pos, label))) if !self.race_blip_failed => {
+                let style = if rvas.blip_style_coop_player != 0 { rvas.blip_style_coop_player as u32 } else { rvas.blip_style_coop_fallback as u32 };
+                match create_coords_blip(gt, base, rvas, pos, style) {
+                    Some(b) => {
+                        let handle = b.handle();
+                        with_world(|w| {
+                            w.marker_blips.insert(handle);
+                        });
+                        let _ = set_blip_text(gt, base, rvas, handle, "Race checkpoint");
+                        let _ = set_blip_color(gt, base, rvas, &b, vicelink_game::blips::PEER_BLIP_COLOR_HASHES[2]);
+                        self.log_info(None, format!("[markers] race checkpoint marker made at ({:.0}, {:.0}) for '{label}'", pos[0], pos[1]));
+                        self.race_blip = Some((b, pos));
+                    }
+                    None => {
+                        self.race_blip_failed = true;
+                        self.log_info(None, "[markers] race checkpoint marker could not be made: the on-screen pin still shows the way");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn destroy_all_blips_on_game_thread(&mut self, gt: &GameThread, base: u64, rvas: &RvaTable) {
         self.drain_deferred_destroys(gt, base, rvas);
         let live = std::mem::take(&mut self.live_blips);
+        if let Some((b, _)) = self.race_blip.take() {
+            destroy_blip(gt, base, rvas, b);
+        }
+        PAUSE_BLIPS.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.book.clear();
         with_world(|w| w.marker_blips.clear());
         for entry in live {
@@ -1132,6 +1240,7 @@ impl SyncModule for MarkersModule {
     }
 
     fn on_session_end(&mut self, _reason: &str) {
+        clear_pause_blips();
         self.session_active = false;
         self.local_player_id = 0;
         self.roster_names.clear();
@@ -1157,6 +1266,7 @@ impl SyncModule for MarkersModule {
             let live = std::mem::take(&mut self.live_blips);
             self.deferred_destroys
                 .extend(live.into_iter().map(|e| e.blip));
+            self.deferred_destroys.extend(self.race_blip.take().map(|(b, _)| b));
             self.book.clear();
             with_world(|w| w.marker_blips.clear());
         }
@@ -1177,6 +1287,8 @@ impl SyncModule for MarkersModule {
             RosterChange::Left { player_id, .. } => {
                 self.roster_names.remove(player_id);
             }
+            // The blip goes with the position (the players module drops it) and comes back with it.
+            RosterChange::Hidden { .. } | RosterChange::Shown { .. } => {}
             RosterChange::Synced => {}
         }
     }
@@ -1199,6 +1311,7 @@ impl SyncModule for MarkersModule {
             && ctx.title_base != 0
         {
             self.drain_deferred_destroys(gt, ctx.title_base, ctx.rvas);
+            self.step_race_blip(gt, ctx.title_base, ctx.rvas);
         }
 
         // Snapshot remote players from `SyncWorld` (written by `players` earlier this frame).
@@ -1231,6 +1344,7 @@ impl SyncModule for MarkersModule {
             {
                 self.step_blips(gt, ctx.title_base, ctx.rvas, &[], ctx.logger);
             }
+            self.publish_pause_blips();
             if self.published_any_nameplates {
                 clear_nameplates();
                 self.published_any_nameplates = false;
@@ -1311,6 +1425,7 @@ impl SyncModule for MarkersModule {
             })
             .collect();
         self.step_blips(gt, ctx.title_base, ctx.rvas, &blip_targets, ctx.logger);
+        self.publish_pause_blips();
 
         // Who the crosshair is on (interact key), whatever the nameplate setting.
         let paused = is_game_paused(ctx.title_base, ctx.rvas);
@@ -1375,8 +1490,13 @@ impl SyncModule for MarkersModule {
         if self.waypoint_read.is_none_or(|t| ctx.now.saturating_duration_since(t) >= std::time::Duration::from_millis(500)) {
             self.waypoint_read = Some(ctx.now);
             self.waypoint = crate::sync::sky_camera::read_waypoint(ctx, gt);
+            *LAST_WAYPOINT.lock().unwrap_or_else(|e| e.into_inner()) = self.waypoint;
         }
-        let wp = self.waypoint.and_then(|w| waypoint_marker(cam.pos, w));
+        // A race (0.23.0): the next checkpoint (or our grid spot) takes the waypoint's place.
+        let wp = match crate::race::marker() {
+            Some((at, label)) => waypoint_marker(cam.pos, at).map(|(d, p)| (format!("{label}  ·  {d}"), p)),
+            None => self.waypoint.and_then(|w| waypoint_marker(cam.pos, w)),
+        };
         let candidates: Vec<(u16, &str, [f32; 3])> = resolved
             .iter()
             .filter_map(|p| p.head_pos.map(|h| (p.player_id, p.name.as_str(), h)))

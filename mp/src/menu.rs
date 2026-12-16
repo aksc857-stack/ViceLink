@@ -11,6 +11,7 @@ use vicelink_mp_proto::MP_VERSION;
 mod browser; // Server Browser filters, pages, ping and the server page (0.20.0)
 mod console;
 mod gate; // server rules and account prompt (0.20.0)
+mod events; // Events: Races and 1v1 Duels (0.23.0)
 mod home; // root, Online, Co-op Story, Me and "Who do you play?" (0.20.0)
 #[cfg(test)]
 mod previews; // the menus as built, drawn to PNG
@@ -213,6 +214,8 @@ pub struct MpMenuController {
     /// Chat box opened with the chat key: close the menu again once the message is sent or
     /// cancelled.
     quick_chat: bool,
+    /// Log lines from the menu (0.22.1), written by the runtime.
+    notes: Vec<String>,
     /// "Move menu" mode (0.9.0): arrows move the menu live; holds the offsets to restore on Esc.
     moving: Option<(i8, i8)>,
     /// Waiting for a key press to rebind the menu or chat key.
@@ -243,6 +246,7 @@ pub struct MpMenuController {
     console: console::ConsoleState,
     /// What the home pages show now (0.20.0).
     home: home::HomeView,
+    events: events::EventsView,
 }
 
 impl MpMenuController {
@@ -266,6 +270,7 @@ impl MpMenuController {
             selected_player_id: None,
             player_action_for: None,
             quick_chat: false,
+            notes: Vec::new(),
             moving: None,
             binding: None,
             browser: Default::default(),
@@ -283,6 +288,7 @@ impl MpMenuController {
             rejoin_tried_ms: None,
             console: console::ConsoleState::default(),
             home: Default::default(),
+            events: Default::default(),
         };
         // This version's own news until the feed answers.
         ctrl.ui.menu.news = vicelink_mp_ui::NewsFeed { installed: MP_VERSION.into(), items: crate::news::builtin(), ..Default::default() };
@@ -371,6 +377,7 @@ impl MpMenuController {
             self.refresh_hud(); // the staff badge
         }
         self.console_tick();
+        self.sync_event_pages();
 
         if !session_changed && !host_changed && !notice_changed && !board_changed {
             self.sync_home_pages(); // co-op, story picks and free tools change on their own
@@ -400,6 +407,7 @@ impl MpMenuController {
                 self.selected_player_id = None;
             }
             if now_connected {
+                self.land_after_connect();
                 self.force_picker_if_needed();
             }
             self.sync_browser_page(); // "You are here" follows the session
@@ -689,6 +697,42 @@ impl MpMenuController {
                 *selected = 0;
             }
         });
+    }
+
+    /// Log lines the menu left since the last call.
+    pub fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
+
+    /// Closes the menu after an action that leaves it (join, teleport, duel invite); the next open
+    /// starts on the main menu, not on the page the action was on (0.22.1).
+    fn close_to_root(&mut self, why: &str) {
+        let from = self.ui.menu.page_stack.join(" > ");
+        self.ui.with_menu_mut(|m| {
+            m.close_menu();
+            m.page_stack = vec!["root".to_owned()];
+        });
+        self.notes.push(format!("[menu] closed after {why} (was on {from}); next open: main menu"));
+    }
+
+    /// A connect went through (0.22.1, test: the menu stayed open on the connect page). Joining:
+    /// the menu closes and opens next on the main menu. Hosting: it stays on Your Server (the
+    /// link to copy). A missing character opens the picker right after this.
+    fn land_after_connect(&mut self) {
+        let from = self.ui.menu.page_stack.join(" > ");
+        let was_open = self.ui.menu.is_open();
+        if self.session.is_hosting {
+            self.ui.with_menu_mut(|m| {
+                m.page_stack = if m.page("host").is_some() && was_open { vec!["root".to_owned(), "host".to_owned()] } else { vec!["root".to_owned()] };
+            });
+            self.notes.push(format!("[menu] hosting: menu {} on {}, was on {from}", if was_open { "stays open" } else { "closed" }, self.ui.menu.page_stack.join(" > ")));
+        } else {
+            self.ui.with_menu_mut(|m| {
+                m.close_menu();
+                m.page_stack = vec!["root".to_owned()];
+            });
+            self.notes.push(format!("[menu] connected: menu {} (was on {from}); next open: main menu", if was_open { "closed" } else { "already closed" }));
+        }
     }
 
     /// Opens the menu straight onto the Chat box, ready to type (the chat key). Only while
@@ -1063,6 +1107,9 @@ impl MpMenuController {
                 .with_overlays(crate::toasts::visible(now), crate::toasts::card(now), board)
                 .with_people(self.voice_rows(now), crate::toasts::player_banner(now))
                 .with_duel(duel, prompt)
+                .with_race(crate::race::hud(now, (&accept, &decline), &|id| {
+                    self.session.roster.iter().find(|p| p.id == id).map_or_else(|| format!("Player {id}"), |p| p.name.clone())
+                }))
                 .with_money(crate::economy::money_view(now))
                 .with_announcement(crate::toasts::announcement(now));
             let hud = hud.with_server_notice(notice, notice_ms);
@@ -1096,6 +1143,7 @@ impl MpMenuController {
             || self.tools_action(&action)
             || self.console_action(&action, fx)
             || self.browser_action(&action, fx)
+            || self.events_action(&action, fx)
             || self.home_action(&action, fx)
             || self.saves_action(&action)
         {
@@ -1333,7 +1381,8 @@ impl MpMenuController {
                     {
                         // The server answers (off / ask / on); the reply shows as a toast or chat line.
                         fx.session_action = Some(MenuSessionAction::SendChat(format!("/tp #{target_id}")));
-                        self.ui.with_menu_mut(Menu::close_menu);
+                        self.close_to_root("a teleport request");
+                        fx.menu_closed = true;
                     }
                 }
                 "player_duel" => {
@@ -1344,7 +1393,8 @@ impl MpMenuController {
                             Ok(cmd) => {
                                 // The server answers (invite sent / refused) as a chat line.
                                 fx.session_action = Some(MenuSessionAction::SendChat(cmd));
-                                self.ui.with_menu_mut(Menu::close_menu);
+                                self.close_to_root("a duel invite");
+                                fx.menu_closed = true;
                             }
                             Err(why) => {
                                 crate::toasts::push(crate::toasts::ToastKind::Warn, why, std::time::Instant::now());
@@ -2750,6 +2800,7 @@ fn build_mp_menu(
         about_page,
     ]);
     pages.extend(tools::tools_pages());
+    pages.extend(events::event_pages());
     pages.extend(saves::saves_pages());
     pages.extend(browser::browser_pages());
     pages.push(console::detail_page());
@@ -3836,9 +3887,19 @@ mod tests {
             roster: vec![RosterPlayer { id: 1, name: "Tide".into(), ping_ms: 1 }],
             ..SessionSnapshot::default()
         };
+        ctrl.ui.with_menu_mut(|m| {
+            m.open_menu();
+            m.page_stack = vec!["root".into(), "online".into(), "browser".into()];
+        });
         ctrl.sync_session(&connected, &HostStatusSnapshot::idle(true), None);
+        assert!(!ctrl.ui.menu.is_open(), "a join that works closes the menu");
+        assert_eq!(ctrl.ui.menu.page_stack, ["root"], "and it opens next on the main menu");
+        assert!(ctrl.take_notes().iter().any(|n| n.starts_with("[menu] connected: menu closed")));
         assert_eq!(item(&ctrl, "root", "players").chip, Some(("1 here".into(), 4)));
-        ctrl.ui.with_menu_mut(|m| m.page_stack = vec!["root".into()]);
+        ctrl.ui.with_menu_mut(|m| {
+            m.page_stack = vec!["root".into()];
+            m.open_menu();
+        });
         select_row(&mut ctrl, "switch_coop");
         let fx = ctrl.handle_event(InputEvent::Select);
         assert_eq!(fx.session_action, Some(MenuSessionAction::Leave));

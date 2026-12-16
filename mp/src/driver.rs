@@ -384,6 +384,11 @@ impl SessionDriver {
                             welcome.player_id,
                             welcome.negotiated_caps & vicelink_mp_proto::caps::DUEL != 0,
                         );
+                        let races = welcome.negotiated_caps & vicelink_mp_proto::caps::RACE != 0;
+                        crate::race::on_connected(welcome.player_id, races);
+                        if let Some(l) = self.logger.as_ref() {
+                            l.info(format!("[race] races on this server: {}", if races { "yes" } else { "no (an older server or races off)" }));
+                        }
                         let start_info = SessionStartInfo::from_welcome(
                             &welcome,
                             self.session.local_player_name.clone(),
@@ -406,6 +411,7 @@ impl SessionDriver {
                         crate::free_tools::set_allowed(false);
                         crate::sync::character::set_spawn_points(Vec::new());
                         crate::duel::reset();
+                        crate::race::reset();
                         crate::economy::reset();
                         crate::staff::reset();
                         crate::gate::reset();
@@ -500,6 +506,20 @@ impl SessionDriver {
                             other => format!("{other:?}"),
                         };
                         l.coop(format!("[coop] server event: {what}"));
+                    }
+                    // Race zones (0.23.0): a player went to another part of the world, or came back.
+                    match notice {
+                        Sev::ZoneHidden { player } if player != self.session.local_player_id => {
+                            self.registry.on_roster_change(&crate::session::RosterChange::Hidden { player_id: player }, &self.session.roster);
+                            continue;
+                        }
+                        Sev::ZoneShown { player } if player != self.session.local_player_id => {
+                            let change = crate::session::RosterChange::Shown { player_id: player, name: name(player) };
+                            self.registry.on_roster_change(&change, &self.session.roster);
+                            continue;
+                        }
+                        Sev::ZoneHidden { .. } | Sev::ZoneShown { .. } => continue,
+                        _ => {}
                     }
                     // Join gate (0.20.0): the rules or the account form; never logs what is typed.
                     if crate::gate::on_notice(&notice) {
@@ -609,6 +629,30 @@ impl SessionDriver {
                             }
                             let _ = crate::sound::invite();
                         }
+                        ev @ (Sev::RaceInvite { .. }
+                        | Sev::RacePublic { .. }
+                        | Sev::RaceLobby { .. }
+                        | Sev::RaceTrack { .. }
+                        | Sev::RaceGrid { .. }
+                        | Sev::RaceCountdown { .. }
+                        | Sev::RaceProgress { .. }
+                        | Sev::RaceBack { .. }
+                        | Sev::RaceStandings { .. }
+                        | Sev::RaceFinish { .. }
+                        | Sev::RaceEnd { .. }
+                        | Sev::RaceTrackInfo { .. }) => {
+                            if matches!(ev, Sev::RaceInvite { .. }) && !crate::sound::invite()
+                                && let Some(l) = self.logger.as_ref()
+                            {
+                                l.info("[race] invite chime could not play (no sound device or Windows refused it)");
+                            }
+                            if let Sev::RaceEnd { ref reason, .. } = ev {
+                                crate::chat::push_line("Race", reason, now);
+                            }
+                            if let (Some(line), Some(l)) = (crate::race::on_event(&ev, &name, now), self.logger.as_ref()) {
+                                l.info(line);
+                            }
+                        }
                         ev @ (Sev::DuelInvite { .. } | Sev::DuelStart { .. } | Sev::DuelScore { .. } | Sev::DuelEnd { .. } | Sev::DuelDraw { .. }) => {
                             let fb = crate::duel::on_event(&ev, &name, now);
                             let log = |m: String| {
@@ -639,6 +683,14 @@ impl SessionDriver {
                                     crate::stats::on_duel(Some(won));
                                     if let Sev::DuelEnd { winner_kills, loser_kills, ref reason, .. } = ev {
                                         log(format!("[duel] over: we {} {winner_kills}-{loser_kills} ({reason})", if won { "won" } else { "lost" }));
+                                    }
+                                }
+                                crate::duel::Feedback::Scored { mine, my_kills, their_kills } => {
+                                    log(format!("[duel] score now {my_kills}-{their_kills} (us first): {}", if mine { "we scored" } else { "they scored" }));
+                                }
+                                crate::duel::Feedback::ScoreSame => {
+                                    if let Sev::DuelScore { a_kills, b_kills, .. } = ev {
+                                        log(format!("[duel] score {a_kills}-{b_kills} came again: nothing changed"));
                                     }
                                 }
                                 crate::duel::Feedback::Draw => {

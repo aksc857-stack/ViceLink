@@ -1700,7 +1700,7 @@ impl Server {
         delivered.retain(|ev| self.world_event_accept(sender_id, &ev.payload));
         delivered.retain(|ev| !matches!(&ev.payload, EventPayload::VehicleParked(s) if !self.park_accept(sender_id, s, now)));
         let (delivered, script_out) = self.scripts_on_events(sender_id, delivered, now);
-        let died = delivered.iter().any(|ev| matches!(ev.payload, EventPayload::Death { .. }));
+        let died = delivered.iter().find_map(|ev| if let EventPayload::Death { killer_id, .. } = ev.payload { Some(killer_id) } else { None });
         self.count_deaths(sender_id, &delivered);
         // Chat commands are answered by the server, never relayed (0.5.0).
         let (commands, mut delivered): (Vec<_>, Vec<_>) = delivered.into_iter().partition(|ev| {
@@ -1851,8 +1851,8 @@ impl Server {
             }
             self.clients[idx].needs_reliable_ack = false;
         }
-        if died {
-            out.extend(self.duel_on_death(sender_id, now));
+        if let Some(killer) = died {
+            out.extend(self.duel_on_death(sender_id, killer, now));
         }
         // Last: a command may kick someone and shift client indices.
         for ev in commands {
@@ -3445,10 +3445,17 @@ mod tests {
         let (ann, bob, cal) = (srv.clients[0].id, srv.clients[1].id, srv.clients[2].id);
         let mut seq = [10u16; 4];
         let mut eseq = [0u16; 4];
-        // Deaths count only after the 3-2-1: they come 4 s after the start.
+        // Deaths count only after the 3-2-1: they come 4 s after the start, then 5 s apart (two
+        // deaths closer than 3 s are one death sent twice).
+        let mut deaths = 0u64;
         let mut send = |srv: &mut Server, who: u8, payload: EventPayload| {
             let i = usize::from(who);
-            let at = if matches!(payload, EventPayload::Death { .. }) { t0 + Duration::from_secs(4) } else { t0 };
+            let at = if matches!(payload, EventPayload::Death { .. }) {
+                deaths += 1;
+                t0 + Duration::from_secs(4 + 5 * (deaths - 1))
+            } else {
+                t0
+            };
             seq[i] += 1;
             let p = ev_pkt(seq[i], eseq[i], payload);
             eseq[i] += 1;
@@ -3504,7 +3511,9 @@ mod tests {
         let out = srv.run_command(bob, "/accept", t0);
         // Default: own weapons, so no weapon list is sent.
         assert!(evs(&out, addr(1)).iter().any(|e| matches!(e, SessionEvent::DuelStart { limit_secs: 60, loadout, .. } if loadout.is_empty())));
-        let _ = srv.duel_on_death(bob, t0 + Duration::from_secs(4));
+        let _ = srv.duel_on_death(bob, ann, t0 + Duration::from_secs(4));
+        // The same death sent twice scores once.
+        let _ = srv.duel_on_death(bob, ann, t0 + Duration::from_secs(5));
         // Not yet: the minute starts after the 3-2-1.
         let ended = |out: &[Datagram]| evs(out, addr(1)).iter().any(|e| matches!(e, SessionEvent::DuelEnd { .. } | SessionEvent::DuelDraw { .. }));
         assert!(!ended(&srv.tick(t0 + Duration::from_secs(62))));

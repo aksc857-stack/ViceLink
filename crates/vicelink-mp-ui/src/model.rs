@@ -23,6 +23,8 @@ pub struct Hud {
     pub scoreboard: Option<Scoreboard>,
     /// 1v1 duel: invite card, score bar, countdown / end card (0.7.0).
     pub duel: Option<DuelHud>,
+    /// Races (0.23.0): invitation, lobby, the race panel, the countdown and the results.
+    pub race: Option<RaceHud>,
     /// Interact hint while aiming at a player: `"key\tlabel"`, drawn bottom right like the
     /// game's own button hints (0.13.0; was "[G]  Name" under the crosshair).
     pub prompt: Option<String>,
@@ -289,6 +291,78 @@ pub struct DuelHud {
     pub reason: String,
     /// Red line under the score bar (outside the arena).
     pub warning: Option<String>,
+    /// A short call under the score bar: text, tone, how far through it is (0..1000; 0 = steady).
+    pub callout: Option<(String, DuelTone, u16)>,
+}
+
+/// A race invitation or an open race anyone may join (0.23.0), top centre.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RaceInviteCard {
+    /// "RACE INVITE" or "OPEN RACE".
+    pub title: String,
+    /// "Kai invites you to race".
+    pub line: String,
+    /// "Airport  ·  3 laps  ·  4 of 16 racers".
+    pub sub: String,
+    pub accept_key: String,
+    pub decline_key: String,
+    pub accept_label: String,
+    pub left_permille: u16,
+    pub seconds_left: u16,
+}
+
+/// One line of a race list: place (0 = none), name, what is on the right.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RaceRow {
+    pub place: u8,
+    pub name: String,
+    pub detail: String,
+    pub me: bool,
+    /// 0 plain, 1 good (ready, finished), 2 waiting, 3 out.
+    pub tone: u8,
+}
+
+/// The lobby before the start, or the results after it: a card on the right.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RaceCard {
+    /// "LOBBY" / "RESULTS".
+    pub title: String,
+    /// The track and its kind.
+    pub track: String,
+    /// Seconds or reason on the right of the title.
+    pub right: String,
+    pub rows: Vec<RaceRow>,
+    /// What to do now ("Drive to your grid spot: 120 m").
+    pub hint: String,
+    /// 0 plain, 1 good, 2 warning.
+    pub hint_tone: u8,
+}
+
+/// The race panel while racing, on the right.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RacePanel {
+    pub place: u8,
+    pub racers: u8,
+    /// "LAP 2/3" or "CHECKPOINT 4/9".
+    pub progress: String,
+    /// 0..1000 of the whole race.
+    pub progress_permille: u16,
+    /// "1:23.4".
+    pub time: String,
+    /// "NEXT  240 m".
+    pub next: String,
+    pub rows: Vec<RaceRow>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RaceHud {
+    pub invite: Option<RaceInviteCard>,
+    pub card: Option<RaceCard>,
+    pub panel: Option<RacePanel>,
+    /// 3, 2, 1, GO and the finish, drawn like the duel's big text.
+    pub big: Option<DuelBig>,
+    /// A red pill at the top centre ("BACK TO CHECKPOINT 3").
+    pub warning: Option<String>,
 }
 
 /// Meaning of a notification; one color each across the UI.
@@ -460,8 +534,15 @@ impl Hud {
         self
     }
 
+    /// Same HUD with the race overlay (0.23.0).
+    pub fn with_race(mut self, race: Option<RaceHud>) -> Self {
+        self.race = race;
+        self
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.status.is_none()
+        self.race.is_none()
+            && self.status.is_none()
             && self.notice.is_none()
             && self.top_left.is_empty()
             && self.bottom_right.is_empty()

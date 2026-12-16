@@ -21,7 +21,7 @@ const TEXT: Rgba = crate::theme::TEXT;
 const MUTED: Rgba = crate::theme::MUTED;
 const PIP_OFF: Rgba = Rgba::new(255, 255, 255, 34);
 
-fn tone(t: DuelTone) -> Rgba {
+pub(crate) fn tone(t: DuelTone) -> Rgba {
     match t {
         DuelTone::Pink => PINK,
         DuelTone::Cyan => CYAN,
@@ -51,6 +51,13 @@ fn glyph(c: char) -> Option<[&'static str; 7]> {
         'G' => [".###.", "#...#", "#....", "#.###", "#...#", "#...#", ".###."],
         'H' => ["#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
         'I' => [".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."],
+        'K' => ["#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"],
+        'L' => ["#....", "#....", "#....", "#....", "#....", "#....", "#####"],
+        'M' => ["#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"],
+        'N' => ["#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"],
+        'P' => ["####.", "#...#", "#...#", "####.", "#....", "#....", "#...."],
+        'U' => ["#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
+        '/' => ["....#", "....#", "...#.", "..#..", ".#...", "#....", "#...."],
         'O' => [".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
         'R' => ["####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"],
         'S' => [".####", "#....", "#....", ".###.", "....#", "....#", "####."],
@@ -104,6 +111,9 @@ pub(crate) fn block_text(b: &mut QuadBuilder<'_>, x: f32, y: f32, cell: f32, tex
 pub(crate) fn draw(b: &mut QuadBuilder<'_>, d: &DuelHud, vw: f32, vh: f32, scale: f32) {
     if let Some(s) = &d.score {
         score_bar(b, s, d.warning.as_deref(), vw, scale);
+        if let Some((text, t, phase)) = &d.callout {
+            callout(b, text, *t, *phase, d.warning.is_some(), vw, scale);
+        }
     }
     if let Some(i) = &d.invite {
         invite(b, i, vw, scale);
@@ -113,7 +123,7 @@ pub(crate) fn draw(b: &mut QuadBuilder<'_>, d: &DuelHud, vw: f32, vh: f32, scale
     }
 }
 
-fn centered(b: &mut QuadBuilder<'_>, cx: f32, y: f32, px: f32, text: &str, color: Rgba) {
+pub(crate) fn centered(b: &mut QuadBuilder<'_>, cx: f32, y: f32, px: f32, text: &str, color: Rgba) {
     let w = b.atlas().measure_text(px, text).width;
     b.push_text((cx - w / 2.0).round(), y, px, text, color, true);
 }
@@ -222,7 +232,30 @@ fn score_bar(b: &mut QuadBuilder<'_>, s: &DuelScoreBar, warning: Option<&str>, v
     }
 }
 
-fn big_text(b: &mut QuadBuilder<'_>, big: &DuelBig, reason: &str, vw: f32, vh: f32, scale: f32) {
+/// A pill under the score bar (under the warning when one shows): a point just scored pops in
+/// and fades; a steady one (`phase` 0, match point) stays.
+fn callout(b: &mut QuadBuilder<'_>, text: &str, t: DuelTone, phase: u16, below_warning: bool, vw: f32, scale: f32) {
+    let p = f32::from(phase.min(1000)) / 1000.0;
+    let a = if phase == 0 { 255 } else { ((p / 0.08).min(1.0) * ((1.0 - p) / 0.25).min(1.0) * 255.0) as u8 };
+    let pop = if phase == 0 { 1.0 } else { 1.0 + 0.25 * (1.0 - (p * 6.0).min(1.0)).powi(2) };
+    let px = (15.0 * scale * pop).round();
+    let ext = b.atlas().measure_text(px, text);
+    let pad = (18.0 * scale).round();
+    let ph = (30.0 * scale * pop).round();
+    let w = ext.width + pad * 2.0;
+    let cx = vw / 2.0;
+    // Score bar: y 12, height 92; the warning pill: 10 under it, 32 high.
+    let y = ((12.0 + 92.0 + 10.0 + if below_warning { 42.0 } else { 0.0 }) * scale).round();
+    let x = (cx - w / 2.0).round();
+    let c = tone(t);
+    b.push_shadow(x, y, w, ph, ph * 0.5, (14.0 * scale).round(), (3.0 * scale).round(), t::alpha(c, (f32::from(a) * 0.35) as u8));
+    b.push_round_rect(x, y, w, ph, ph * 0.5, fade(t::SURFACE_SOLID, a));
+    let edge = (2.0 * scale).round().max(2.0);
+    b.push_round_rect(x + ph * 0.5, y + ph - edge, w - ph, edge, edge * 0.5, fade(c, a));
+    b.push_text((cx - ext.width / 2.0).round(), y + ((ph - ext.height) * 0.5).round(), px, text, fade(c, a), true);
+}
+
+pub(crate) fn big_text(b: &mut QuadBuilder<'_>, big: &DuelBig, reason: &str, vw: f32, vh: f32, scale: f32) {
     let p = f32::from(big.phase_permille.min(1000)) / 1000.0;
     let end_card = !big.sub.is_empty();
     // Pop: starts 35% bigger and settles in the first quarter; fades at the very end.

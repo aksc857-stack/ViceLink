@@ -23,6 +23,8 @@ pub const FIGHT_FLASH: Duration = Duration::from_millis(900);
 /// Outside the arena (or in a vehicle) this long and the duel is lost.
 pub const LEAVE_GRACE: Duration = Duration::from_secs(10);
 pub const END_CARD: Duration = Duration::from_secs(6);
+/// "YOU SCORED" / "<them> SCORED" under the score bar after a point (0.23.0).
+pub const CALLOUT: Duration = Duration::from_millis(2200);
 /// Respawn at least this far from the opponent when a spot allows it.
 const MIN_SPAWN_FROM_OPP_M: f32 = 15.0;
 const SPOT_EVERY: Duration = Duration::from_secs(1);
@@ -61,6 +63,8 @@ pub struct Active {
     /// Places someone stood during the duel: respawns go there (always ground).
     spots: Vec<[f32; 3]>,
     last_spot: Option<Instant>,
+    /// The last point: ours (`true`) or theirs, and when.
+    scored: Option<(bool, Instant)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -154,6 +158,10 @@ pub enum Feedback {
     Ended { won: bool },
     /// Our duel ended level (time up).
     Draw,
+    /// A point in our duel: ours (`mine`) or theirs, and the score after it.
+    Scored { mine: bool, my_kills: u8, their_kills: u8 },
+    /// A score for our duel that changed nothing (sent twice, or out of order).
+    ScoreSame,
 }
 
 /// A `$VLMP:D*` session event. `name_of` gives a player's name.
@@ -201,18 +209,27 @@ pub fn on_event(ev: &SessionEvent, name_of: &dyn Fn(u16) -> String, now: Instant
                     left_sent: false,
                     spots: Vec::new(),
                     last_spot: None,
+                    scored: None,
                 });
                 Feedback::Started
             }
             SessionEvent::DuelScore { a, a_kills, b, b_kills } => {
-                if let Some(d) = s.active.as_mut() {
-                    if me == *a && d.opp == *b {
-                        (d.my_kills, d.their_kills) = (*a_kills, *b_kills);
-                    } else if me == *b && d.opp == *a {
-                        (d.my_kills, d.their_kills) = (*b_kills, *a_kills);
-                    }
+                let Some(d) = s.active.as_mut() else { return Feedback::None };
+                let (my, their) = if me == *a && d.opp == *b {
+                    (*a_kills, *b_kills)
+                } else if me == *b && d.opp == *a {
+                    (*b_kills, *a_kills)
+                } else {
+                    return Feedback::None;
+                };
+                let mine = my > d.my_kills;
+                let changed = (my, their) != (d.my_kills, d.their_kills);
+                (d.my_kills, d.their_kills) = (my, their);
+                if !changed {
+                    return Feedback::ScoreSame;
                 }
-                Feedback::None
+                d.scored = Some((mine, now));
+                Feedback::Scored { mine, my_kills: my, their_kills: their }
             }
             SessionEvent::DuelEnd { winner, loser, winner_kills, loser_kills, reason } => {
                 s.pairs.remove(winner);
@@ -437,6 +454,19 @@ pub fn hud(now: Instant, my_name: &str, keys: (&str, &str)) -> Option<vicelink_m
             if let Some(n) = d.outside_secs {
                 h.warning = Some(if d.outside_in_vehicle { format!("NO VEHICLES IN A DUEL  {n}") } else { format!("RETURN TO THE ARENA  {n}") });
             }
+            // The last point for a moment, else match point while someone needs one more.
+            h.callout = match d.scored {
+                Some((mine, at)) if now.saturating_duration_since(at) < CALLOUT => {
+                    let p = (now.saturating_duration_since(at).as_secs_f32() / CALLOUT.as_secs_f32() * 1000.0) as u16;
+                    Some(if mine {
+                        ("YOU SCORED".to_owned(), DuelTone::Good, p)
+                    } else {
+                        (format!("{} SCORED", d.opp_name.to_uppercase()), DuelTone::Bad, p)
+                    })
+                }
+                _ if d.first_to > 1 && d.my_kills.max(d.their_kills) + 1 == d.first_to => Some(("MATCH POINT".to_owned(), DuelTone::Pink, 0)),
+                _ => None,
+            };
         } else if let Some(e) = s.ended.as_ref() {
             let t = now.saturating_duration_since(e.at);
             if t < END_CARD {
@@ -561,9 +591,17 @@ mod tests {
         assert!(frozen(t + Duration::from_secs(2)) && !frozen(t + COUNTDOWN));
         assert_eq!(hud(t + Duration::from_millis(1500), "Me", ("Y", "X")).unwrap().big.unwrap().text, "2");
         assert_eq!(hud(t + Duration::from_millis(3200), "Me", ("Y", "X")).unwrap().big.unwrap().text, "FIGHT");
-        let _ = on_event(&SessionEvent::DuelScore { a: 1, a_kills: 3, b: 2, b_kills: 1 }, &name, t);
-        let s = hud(t, "Me", ("Y", "X")).unwrap().score.unwrap();
+        assert_eq!(on_event(&SessionEvent::DuelScore { a: 1, a_kills: 3, b: 2, b_kills: 1 }, &name, t), Feedback::Scored { mine: true, my_kills: 3, their_kills: 1 });
+        assert_eq!(on_event(&SessionEvent::DuelScore { a: 1, a_kills: 3, b: 2, b_kills: 1 }, &name, t), Feedback::ScoreSame);
+        let h = hud(t, "Me", ("Y", "X")).unwrap();
+        let s = h.score.unwrap();
         assert_eq!((s.my_kills, s.their_kills, s.them.as_str()), (3, 1, "P2"));
+        assert_eq!(h.callout.map(|c| c.0), Some("YOU SCORED".to_owned()));
+        assert_eq!(on_event(&SessionEvent::DuelScore { a: 1, a_kills: 3, b: 2, b_kills: 9 }, &name, t), Feedback::Scored { mine: false, my_kills: 3, their_kills: 9 });
+        assert_eq!(hud(t, "Me", ("Y", "X")).unwrap().callout.map(|c| c.0), Some("P2 SCORED".to_owned()));
+        assert_eq!(hud(t + CALLOUT, "Me", ("Y", "X")).unwrap().callout.map(|c| c.0), Some("MATCH POINT".to_owned()), "9 of 10");
+        // A score for another pair changes nothing here.
+        assert_eq!(on_event(&SessionEvent::DuelScore { a: 5, a_kills: 1, b: 6, b_kills: 0 }, &name, t), Feedback::None);
         // Spots: walk around inside, then leave.
         let f = t + COUNTDOWN;
         for i in 0..5u64 {

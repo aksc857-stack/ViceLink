@@ -398,6 +398,35 @@ fn screens() -> Vec<(&'static str, MpMenuController)> {
         with_list(&mut c);
         c
     };
+    // Events (0.23.0): the root card, the two big cards, and each page in a live state.
+    let events = |race: crate::race::MenuView, stack: &[&str], sel: &str| {
+        super::events::PREVIEW.with(|p| *p.borrow_mut() = Some((race, true)));
+        let mut c = controller();
+        c.sync_session(&connected("Sunset Drive Free Roam", 6, true), &HostStatusSnapshot::idle(true), None);
+        c.sync_event_pages();
+        open(&mut c, stack);
+        select(&mut c, sel);
+        super::events::PREVIEW.with(|p| *p.borrow_mut() = None);
+        c
+    };
+    let base = crate::race::MenuView { available: true, offers: vec![(3, "Kai".into(), "Harbor Loop (2/16 racers)".into())], ..Default::default() };
+    v.push(("v25-root-events", events(base.clone(), &["root"], "events")));
+    v.push(("v26-events", events(base.clone(), &["root", "events"], "ev_races")));
+    v.push(("v27-races", events(base.clone(), &["root", "events", "races"], "race_open")));
+    let tracks = crate::race::MenuView {
+        tracks: Some(vec![
+            vicelink_mp_server::RaceTrackRow { name: "Harbor Loop".into(), laps: 2, points: 9, best_ms: 83_456, best_by: "Kai".into() },
+            vicelink_mp_server::RaceTrackRow { name: "Ocean Sprint".into(), laps: 0, points: 14, best_ms: 0, best_by: String::new() },
+        ]),
+        ..base.clone()
+    };
+    v.push(("v28-race-tracks", events(tracks, &["root", "events", "races", "race_tracks"], "race_track_0")));
+    let lobby = crate::race::MenuView {
+        race: Some(crate::race::RaceView { id: 3, track: "Harbor Loop".into(), kind: "2 laps".into(), stage: "Lobby", organizer: true, lobby: vec![(1, 1), (2, 2), (3, 0)], ..Default::default() }),
+        ..crate::race::MenuView { available: true, ..Default::default() }
+    };
+    v.push(("v29-race-lobby", events(lobby, &["root", "events", "races"], "race_invite")));
+    v.push(("v30-duels", events(base, &["root", "events", "duels"], "duel_pick")));
     let mut c = in_session();
     select_server(&mut c, "Sunset Drive Free Roam");
     v.push(("v23-browser-in-session-here", c));
