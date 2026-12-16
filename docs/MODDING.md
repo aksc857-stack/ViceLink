@@ -132,7 +132,7 @@ or handles `false` goes on. The log names them once per resource:
 server own the clock and weather. Every game follows it from then on, the first player's too, and
 a player who joins later gets the time as it is then. The clock moves one game minute every 2 s
 unless frozen, and goes out again every 30 s so all games agree. Weather ids are 17 to 167 (the
-game's weathers). Each call answers `true`, or `false` and why. Players' 0.22 mods follow it too.
+game's weathers). Each call answers `true`, or `false` and why. A 0.22 mod does not follow it: that player keeps their own clock and weather.
 Until a script sets them, the first player's game keeps the clock, as before.
 
 ### Limits
