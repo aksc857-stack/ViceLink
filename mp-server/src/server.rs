@@ -182,13 +182,49 @@ pub struct Client {
     pub tools: moderation::ClientTools,
     /// Part of the world this player is in ([`zone::WORLD`] unless racing, 0.21.0).
     pub zone: u32,
+    /// Sent to a spot by the server (0.23.0, the plan's sync context): until a state arrives near
+    /// it, or the time runs out, the states still on their way from the old spot are dropped (not
+    /// kept, not relayed), so nobody sees the player jump back.
+    pub fence: Option<([f32; 3], Instant)>,
+    /// The `seq` and `timestamp_ms` of the state in `last_state` (for [`PacketType::FarStates`]).
+    pub last_state_stamp: (u16, u32),
+    /// Far players (0.23.0): when they last went out to this player, and the `seq` of each one sent.
+    pub far_sent: (Option<Instant>, HashMap<u16, u16>),
 }
+
+/// Street car states go only to players this near the car (0.23.0).
+pub const TRAFFIC_RELAY_M: f32 = 500.0;
 
 impl Client {
     pub fn pos(&self) -> Option<[f32; 3]> {
         self.last_state.map(|s| s.pos)
     }
+
+    /// A state at `pos` from this player: false while a teleport fence drops it. Arriving near
+    /// the spot (or the fence running out) lifts the fence.
+    pub fn past_fence(&mut self, pos: [f32; 3], now: Instant) -> bool {
+        let Some((to, until)) = self.fence else { return true };
+        let near = ((pos[0] - to[0]).powi(2) + (pos[1] - to[1]).powi(2)).sqrt() <= FENCE_ARRIVED_M;
+        if near || now >= until {
+            self.fence = None;
+            return true;
+        }
+        false
+    }
 }
+
+/// A teleported player has arrived when a state comes this near the spot (flat distance: the
+/// game puts them on the ground or a roof).
+pub const FENCE_ARRIVED_M: f32 = 60.0;
+/// Players farther than this from an observer with [`caps::FAR_STATES`] reach it only in the
+/// once-a-second [`PacketType::FarStates`] (0.23.0). Beyond the mod's body range (600 m), so
+/// these players are map blips there and need nothing more.
+pub const FAR_BATCH_M: f32 = 650.0;
+/// How often each observer gets its far players.
+pub const FAR_BATCH_EVERY: Duration = Duration::from_millis(1000);
+
+/// The longest the old spot's states are dropped after a teleport (a teleport the game refused).
+pub const FENCE_FOR: Duration = Duration::from_secs(3);
 
 /// Deterministic GotTwoApples MP v3 session server.
 pub struct Server {
@@ -602,7 +638,8 @@ impl Server {
             | Payload::InfoResponse(_)
             | Payload::EntityAdmitted(_)
             | Payload::EntityOwnerChange(_)
-            | Payload::EntityListDigest(_) => Vec::new(),
+            | Payload::EntityListDigest(_)
+            | Payload::FarStates(_) => Vec::new(),
         }
     }
 
@@ -882,6 +919,9 @@ impl Server {
             econ: economy::PlayerEcon::default(),
             tools: moderation::ClientTools::default(),
             zone: zone::WORLD,
+            fence: None,
+            last_state_stamp: (0, 0),
+            far_sent: (None, HashMap::new()),
         });
         let new_idx = self.clients.len() - 1;
 
@@ -1146,12 +1186,16 @@ impl Server {
                 return Vec::new();
             }
             c.last_player_seq = Some(header.seq);
+            if !c.past_fence(msg.state.pos, now) {
+                return Vec::new();
+            }
             // A new action (state, car, seat, model) reaches far observers at once, not on their next slot.
             urgent = c.last_state.is_none_or(|p| {
                 (p.state_id, p.vehicle_net_id, p.seat, p.model_hash)
                     != (msg.state.state_id, msg.state.vehicle_net_id, msg.state.seat, msg.state.model_hash)
             });
             c.last_state = Some(msg.state);
+            c.last_state_stamp = (header.seq, header.timestamp_ms);
             if STORY_MODELS.contains(&msg.state.model_hash) {
                 c.story_since.get_or_insert(now);
             } else if msg.state.model_hash != 0 {
@@ -1475,6 +1519,9 @@ impl Server {
                 return Vec::new();
             }
             c.last_vehicle_seq.insert(vstate.net_id, (header.seq, header.timestamp_ms));
+            if !c.past_fence(vstate.pos, now) {
+                return Vec::new();
+            }
             c.id
         };
 
@@ -1646,6 +1693,10 @@ impl Server {
                 continue;
             }
             if !cfg.should_relay(sender_id, other.id, subject_pos, other.pos()) {
+                continue;
+            }
+            // Far, for a client that takes them in one packet: [`Self::far_states_tick`] sends them.
+            if other.caps & caps::FAR_STATES != 0 && other.pos().is_some_and(|p| vec3_dist(subject_pos, p) > FAR_BATCH_M) {
                 continue;
             }
             // Recipients with no position yet get everything.
@@ -1946,26 +1997,81 @@ impl Server {
         if accepted.is_empty() {
             return ped_out;
         }
-        let relay = EntityStateMsg { entries: accepted };
-        let base_pkt = Packet {
-            header: Header::new(PacketType::EntityState, header.seq, 0, 0, header.timestamp_ms),
-            payload: Payload::EntityState(relay),
+        // Only to players in the sender's zone (race zones hold no street cars), and of each
+        // car only to players near it (0.23.0): nobody far away has a copy to move.
+        let sender_zone = self.zone_of(sender_id);
+        let encode = |entries: Vec<vicelink_mp_proto::EntityStateEntry>| {
+            Packet {
+                header: Header::new(PacketType::EntityState, header.seq, 0, 0, header.timestamp_ms),
+                payload: Payload::EntityState(EntityStateMsg { entries }),
+            }
+            .encode()
+            .ok()
         };
-        let Ok(base_bytes) = base_pkt.encode() else {
-            return Vec::new();
+        let Some(all_bytes) = encode(accepted.clone()) else {
+            return ped_out;
         };
         let mut out = Vec::with_capacity(self.clients.len().saturating_sub(1));
         for other in &self.clients {
-            if other.id == sender_id {
+            if other.id == sender_id || other.zone != sender_zone {
                 continue;
             }
-            let mut bytes = base_bytes.clone();
+            let near: Vec<vicelink_mp_proto::EntityStateEntry> = match other.pos() {
+                Some(p) => accepted.iter().filter(|e| vec3_dist(e.state.pos(), p) <= TRAFFIC_RELAY_M).copied().collect(),
+                None => accepted.clone(),
+            };
+            if near.is_empty() {
+                continue;
+            }
+            let Some(mut bytes) = (if near.len() == accepted.len() { Some(all_bytes.clone()) } else { encode(near) }) else {
+                continue;
+            };
             let (ack, ack_bits) = other.reliable.ack_state();
             bytes[8..10].copy_from_slice(&ack.to_le_bytes());
             bytes[10..14].copy_from_slice(&ack_bits.to_le_bytes());
             out.push((other.addr, bytes));
         }
         out.extend(ped_out);
+        out
+    }
+
+    /// Once a second, each client with [`caps::FAR_STATES`] gets the latest state of every player
+    /// in its zone farther than [`FAR_BATCH_M`] that sent a new one since (0.23.0).
+    fn far_states_tick(&mut self, now: Instant) -> Vec<Datagram> {
+        let senders: Vec<(u16, u32, [f32; 3], vicelink_mp_proto::FarState)> = self
+            .clients
+            .iter()
+            .filter(|c| !self.is_invisible(c.id))
+            .filter_map(|c| {
+                let st = c.last_state?;
+                let (seq, timestamp_ms) = c.last_state_stamp;
+                Some((c.id, c.zone, st.pos, vicelink_mp_proto::FarState { seq, timestamp_ms, msg: PlayerStateMsg { player_id: c.id, state: st } }))
+            })
+            .collect();
+        let now_ms = self.server_time_ms_u64(now);
+        let mut out = Vec::new();
+        for c in &mut self.clients {
+            if c.caps & caps::FAR_STATES == 0 || c.far_sent.0.is_some_and(|t| now.saturating_duration_since(t) < FAR_BATCH_EVERY) {
+                continue;
+            }
+            let Some(me) = c.pos() else { continue };
+            c.far_sent.0 = Some(now);
+            let mut batch = Vec::new();
+            for (id, zone, pos, st) in &senders {
+                if *id == c.id || *zone != c.zone || vec3_dist(*pos, me) <= FAR_BATCH_M || c.far_sent.1.get(id) == Some(&st.seq) {
+                    continue;
+                }
+                c.far_sent.1.insert(*id, st.seq);
+                batch.push(*st);
+            }
+            c.far_sent.1.retain(|id, _| senders.iter().any(|s| s.0 == *id));
+            for msg in vicelink_mp_proto::FarStatesMsg::split(&batch) {
+                let header = c.reliable.build_header(PacketType::FarStates, now_ms);
+                if let Ok(bytes) = (Packet { header, payload: Payload::FarStates(msg) }).encode() {
+                    out.push((c.addr, bytes));
+                }
+            }
+        }
         out
     }
 
@@ -2139,6 +2245,7 @@ impl Server {
         out.extend({ let _s = D.step("srv.scripts"); self.scripts_tick(now) });
         out.extend({ let _s = D.step("srv.resources"); self.res_tick(now) });
         out.extend({ let _s = D.step("srv.park"); self.park_tick(now) });
+        out.extend({ let _s = D.step("srv.far"); self.far_states_tick(now) });
         let now_ms = self.server_time_ms_u64(now);
 
         // 1. Check client timeouts.
@@ -2261,6 +2368,25 @@ mod tests {
             .filter(|(a, _)| *a == target)
             .filter_map(|(_, b)| Packet::decode(b).ok())
             .collect()
+    }
+
+    fn hello_caps(nonce: u32, name: &str, caps: u32) -> Vec<u8> {
+        Packet::new(
+            1,
+            0,
+            0,
+            10,
+            Payload::Hello(Hello {
+                nonce,
+                mp_version: MP_VERSION.into(),
+                player_name: name.into(),
+                caps,
+                password: String::new(),
+                host_key: None,
+            }),
+        )
+        .encode()
+        .unwrap()
     }
 
     fn hello_bytes(nonce: u32, name: &str) -> Vec<u8> {
@@ -2852,11 +2978,95 @@ mod tests {
     }
 
     #[test]
+    fn far_players_come_once_a_second_in_one_packet() {
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config::default(), t0);
+        for (n, x) in [(1u8, 0.0f32), (2, 2_000.0), (3, 2_010.0), (4, 30.0)] {
+            let _ = srv.on_datagram(addr(n), &hello_bytes(u32::from(n), &format!("P{n}")), t0);
+            let _ = srv.on_datagram(addr(n), &pos_pkt(1, x), t0);
+        }
+        let _ = srv.tick(t0); // the first batch goes out at once
+        let mut single = 0;
+        for i in 0..30u16 {
+            let at = t0 + Duration::from_millis(100 + u64::from(i) * 33);
+            let out = srv.on_datagram(addr(2), &pos_pkt(2 + i, 2_000.0 + f32::from(i)), at);
+            single += decode_for(&out, addr(1)).len();
+            assert!(!decode_for(&out, addr(3)).is_empty(), "near players still get every state");
+        }
+        assert_eq!(single, 0, "a far player's states do not go one by one");
+        let out = srv.tick(t0 + Duration::from_millis(1_200));
+        let far: Vec<_> = decode_for(&out, addr(1))
+            .into_iter()
+            .filter_map(|p| if let Payload::FarStates(m) = p.payload { Some(m) } else { None })
+            .collect();
+        assert_eq!(far.len(), 1, "one packet");
+        let ids: Vec<u16> = far[0].states.iter().map(|s| s.msg.player_id).collect();
+        assert_eq!(ids, vec![srv.clients[1].id], "only P2: P3's one state went in the first batch");
+        let p2 = far[0].states.iter().find(|s| s.msg.player_id == srv.clients[1].id).unwrap();
+        assert_eq!(p2.msg.state.pos[0], 2_029.0, "the latest state");
+        let out = srv.tick(t0 + Duration::from_millis(2_300));
+        let again = decode_for(&out, addr(1)).iter().filter(|p| matches!(p.payload, Payload::FarStates(_))).count();
+        assert_eq!(again, 0, "nothing new: nothing sent");
+    }
+
+    #[test]
+    fn states_from_before_a_teleport_are_dropped_until_the_player_arrives() {
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config::default(), t0);
+        for n in [1u8, 2] {
+            let _ = srv.on_datagram(addr(n), &hello_bytes(u32::from(n), &format!("P{n}")), t0);
+            let _ = srv.on_datagram(addr(n), &pos_pkt(1, 0.0), t0);
+        }
+        let p1 = srv.clients[0].id;
+        let _ = srv.send_teleport(p1, 0, [500.0, 0.0, 0.0], t0);
+        let relayed = |out: &[Datagram]| decode_for(out, addr(2)).iter().any(|p| matches!(p.payload, Payload::PlayerState(_)));
+        let out = srv.on_datagram(addr(1), &pos_pkt(2, 1.0), t0 + Duration::from_millis(40));
+        assert!(!relayed(&out), "a state from the old spot is dropped");
+        assert_eq!(srv.clients[0].pos(), Some([0.0, 0.0, 0.0]), "and not kept");
+        let out = srv.on_datagram(addr(1), &pos_pkt(3, 510.0), t0 + Duration::from_millis(400));
+        assert!(relayed(&out), "arrived: relayed again");
+        let out = srv.on_datagram(addr(1), &pos_pkt(4, 2.0), t0 + Duration::from_millis(440));
+        assert!(relayed(&out), "the fence is gone once they arrived (they may drive back)");
+        // A teleport the game never made: the fence runs out.
+        let _ = srv.send_teleport(p1, 0, [-400.0, 0.0, 0.0], t0 + Duration::from_secs(1));
+        let out = srv.on_datagram(addr(1), &pos_pkt(5, 3.0), t0 + Duration::from_secs(1) + FENCE_FOR);
+        assert!(relayed(&out), "after FENCE_FOR states pass wherever they are");
+    }
+
+    #[test]
+    fn street_car_states_stay_in_the_zone_and_near_the_car() {
+        use vicelink_mp_proto::{CompactCarState, CompactEntityState, EntityAdmitRequest, EntityStateEntry, EntityStateMsg};
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config::default(), t0);
+        for (n, x) in [(1u8, 0.0f32), (2, 10.0), (3, 2_000.0), (4, 20.0)] {
+            let _ = srv.on_datagram(addr(n), &hello_bytes(u32::from(n), &format!("P{n}")), t0);
+            let _ = srv.on_datagram(addr(n), &pos_pkt(1, x), t0);
+        }
+        let car_state = CompactEntityState::Vehicle(CompactCarState { pos: [5.0, 0.0, 0.0], ..CompactCarState::default() });
+        let admit = Packet::new(2, 0, 0, 0, Payload::EntityAdmitRequest(EntityAdmitRequest { local_token: 1, model: 7, state: car_state }));
+        let out = srv.on_datagram(addr(1), &admit.encode().unwrap(), t0);
+        let net_id = decode_for(&out, addr(1))
+            .into_iter()
+            .find_map(|p| if let Payload::EntityAdmitted(a) = p.payload { Some(a.net_id) } else { None })
+            .expect("the car is admitted");
+        let p4 = srv.clients[3].id;
+        let _ = srv.set_zone(p4, 9, t0);
+        let st = Packet::new(3, 0, 0, 0, Payload::EntityState(EntityStateMsg { entries: vec![EntityStateEntry { net_id, state: car_state }] }));
+        let out = srv.on_datagram(addr(1), &st.encode().unwrap(), t0 + Duration::from_millis(50));
+        let got = |n: u8| decode_for(&out, addr(n)).iter().any(|p| matches!(p.payload, Payload::EntityState(_)));
+        assert!(got(2), "a player beside the car gets it");
+        assert!(!got(3), "a player 2 km away does not");
+        assert!(!got(4), "a player in a race zone does not");
+    }
+
+    #[test]
     fn far_observers_get_states_thinned_by_distance_but_never_cut() {
         let t0 = Instant::now();
         let mut srv = Server::new(Config::default(), t0);
         for (n, x) in [(1u8, 0.0f32), (2, 10.0), (3, 100.0), (4, 250.0), (5, 1_000.0)] {
-            let _ = srv.on_datagram(addr(n), &hello_bytes(u32::from(n), &format!("P{n}")), t0);
+            // P5 is an older mod (no far batch): it still gets far states one by one, thinned.
+            let hello = if n == 5 { hello_caps(u32::from(n), "P5", caps::ALL_V3 & !caps::FAR_STATES) } else { hello_bytes(u32::from(n), &format!("P{n}")) };
+            let _ = srv.on_datagram(addr(n), &hello, t0);
             let _ = srv.on_datagram(addr(n), &pos_pkt(1, x), t0);
         }
         let car = (u32::from(srv.clients[0].id) << 16) | 7;

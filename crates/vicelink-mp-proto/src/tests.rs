@@ -2367,3 +2367,20 @@ fn vehicle_damage_section_roundtrips_and_rejects_bad_values() {
         assert!(p.encode().is_err());
     }
 }
+
+#[test]
+fn far_states_roundtrip_and_fit_one_datagram() {
+    let one = FarState {
+        seq: 65_000,
+        timestamp_ms: 123_456,
+        msg: PlayerStateMsg { player_id: 9, state: PlayerState { pos: [1_500.0, -2_000.0, 30.0], heading_deg: 90.0, ..PlayerState::default() } },
+    };
+    let full = FarStatesMsg { states: vec![one; FarStatesMsg::MAX_PER_PACKET] };
+    let bytes = Packet::new(1, 0, 0, 0, Payload::FarStates(full.clone())).encode().expect("a full batch fits");
+    assert!(bytes.len() <= MAX_PACKET_SIZE);
+    assert_eq!(Packet::decode(&bytes).unwrap().payload, Payload::FarStates(full));
+    let too_many = FarStatesMsg { states: vec![one; FarStatesMsg::MAX_PER_PACKET + 1] };
+    assert!(Packet::new(1, 0, 0, 0, Payload::FarStates(too_many)).encode().is_err());
+    let parts = FarStatesMsg::split(&vec![one; 40]);
+    assert_eq!(parts.iter().map(|m| m.states.len()).collect::<Vec<_>>(), vec![18, 18, 4]);
+}

@@ -239,3 +239,54 @@ impl PlayerStateMsg {
         Ok(Self { player_id, state })
     }
 }
+
+/// One far player's latest state as its sender stamped it (its packet `seq` and `timestamp_ms`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FarState {
+    pub seq: u16,
+    pub timestamp_ms: u32,
+    pub msg: PlayerStateMsg,
+}
+
+/// `FarStates` (0.23.0): several far players' latest states in one packet. A count byte, then each
+/// state; the server splits a long list over several packets (see [`FarStatesMsg::split`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FarStatesMsg {
+    pub states: Vec<FarState>,
+}
+
+impl FarStatesMsg {
+    /// The most states one packet carries (each is well under 60 bytes; 18 fit with room).
+    pub const MAX_PER_PACKET: usize = 18;
+
+    pub(crate) fn write(&self, w: &mut Writer) -> Result<(), EncodeError> {
+        if self.states.len() > Self::MAX_PER_PACKET {
+            return Err(EncodeError::TooManyItems { count: self.states.len(), max: Self::MAX_PER_PACKET });
+        }
+        w.u8(self.states.len() as u8);
+        for s in &self.states {
+            w.u16(s.seq).u32(s.timestamp_ms);
+            s.msg.write(w)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let n = usize::from(r.u8()?);
+        if n > Self::MAX_PER_PACKET {
+            return Err(DecodeError::Malformed("too many far states"));
+        }
+        let mut states = Vec::with_capacity(n);
+        for _ in 0..n {
+            let seq = r.u16()?;
+            let timestamp_ms = r.u32()?;
+            states.push(FarState { seq, timestamp_ms, msg: PlayerStateMsg::read(r)? });
+        }
+        Ok(Self { states })
+    }
+
+    /// Splits `states` into messages of at most [`Self::MAX_PER_PACKET`].
+    pub fn split(states: &[FarState]) -> Vec<Self> {
+        states.chunks(Self::MAX_PER_PACKET).map(|c| Self { states: c.to_vec() }).collect()
+    }
+}

@@ -71,7 +71,7 @@ pub use math::{
     projective_velocity_blend_accel, quat_angle_deg, quat_from_heading, snap_threshold,
     snap_threshold_from_vel, vec3_dist, vec3_len,
 };
-pub use player::{MAX_MOVE_BLEND_RATIO, PlayerDiscreteState, PlayerState, PlayerStateMsg, pflag};
+pub use player::{FarState, FarStatesMsg, MAX_MOVE_BLEND_RATIO, PlayerDiscreteState, PlayerState, PlayerStateMsg, pflag};
 pub use pose::{
     BonePosition, BoneRotation, ClothingPartPose, MAX_BONE_POSITION_M, MAX_BONE_POSITIONS, DEFAULT_BONE_DELTA_THRESHOLD_DEG, MAX_BONES_PER_PACKET,
     MAX_CLOTHING_BONES_PER_PART, MAX_CLOTHING_PARTS, MAX_PELVIS_DELTA_M, MAX_POSE_BONE_INDEX,
@@ -226,6 +226,10 @@ pub mod caps {
     /// those lines only to clients with this (an older client would show them as chat). Bit 30, far
     /// from the next race/sync bits, so parallel work does not collide.
     pub const RESOURCES: u32 = 1 << 30;
+    /// Far players in one packet (0.23.0, the plan's batched far sync): a player farther than the
+    /// server's far line gets [`crate::PacketType::FarStates`] about once a second, holding the
+    /// latest state of every far player, instead of each far player's states one by one.
+    pub const FAR_STATES: u32 = 1 << 25;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY
@@ -251,7 +255,8 @@ pub mod caps {
         | SERVER_GATE
         | HIT_BONE
         | VEHICLE_PARK
-        | RESOURCES;
+        | RESOURCES
+        | FAR_STATES;
 }
 
 /// Returns `true` if wrapping 16-bit sequence `a` is strictly newer than `b`.
@@ -315,6 +320,8 @@ pub enum PacketType {
     AckOnly = 18,
     PlayerPose = 19,
     Voice = 20,
+    /// Server -> client: the latest states of far players ([`caps::FAR_STATES`], 0.23.0).
+    FarStates = 21,
 }
 
 impl PacketType {
@@ -341,6 +348,7 @@ impl PacketType {
             18 => Self::AckOnly,
             19 => Self::PlayerPose,
             20 => Self::Voice,
+            21 => Self::FarStates,
             _ => return None,
         })
     }
@@ -512,6 +520,7 @@ pub enum Payload {
     AckOnly,
     PlayerPose(PlayerPoseMsg),
     Voice(voice::VoiceMsg),
+    FarStates(FarStatesMsg),
 }
 
 impl Payload {
@@ -538,6 +547,7 @@ impl Payload {
             Self::AckOnly => PacketType::AckOnly,
             Self::PlayerPose(_) => PacketType::PlayerPose,
             Self::Voice(_) => PacketType::Voice,
+            Self::FarStates(_) => PacketType::FarStates,
         }
     }
 }
@@ -601,6 +611,7 @@ impl Packet {
             Payload::AckOnly => {}
             Payload::PlayerPose(m) => m.write(&mut w)?,
             Payload::Voice(m) => m.write(&mut w)?,
+            Payload::FarStates(m) => m.write(&mut w)?,
         }
         w.into_bytes()
     }
@@ -636,6 +647,7 @@ impl Packet {
             PacketType::AckOnly => Payload::AckOnly,
             PacketType::PlayerPose => Payload::PlayerPose(PlayerPoseMsg::read(&mut r)?),
             PacketType::Voice => Payload::Voice(voice::VoiceMsg::read(&mut r)?),
+            PacketType::FarStates => Payload::FarStates(FarStatesMsg::read(&mut r)?),
         };
         r.finish()?;
         Ok(Self { header, payload })

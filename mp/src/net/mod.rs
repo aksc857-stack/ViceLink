@@ -1383,6 +1383,18 @@ fn run_net_thread(
                         });
                     }
                 }
+                // Far players in one packet (0.23.0): the server's own packet (its header goes to
+                // the reliable channel like `AckOnly`), each state as if relayed on its own.
+                Payload::FarStates(far) => {
+                    if let Phase::Connected { ref mut last_rx, .. } = phase {
+                        *last_rx = rx_time;
+                        reliable.process_header(&pkt.header, rx_ms);
+                        for st in far.states {
+                            crate::sync::markers::note_live_pos(st.msg.player_id, st.msg.state.pos);
+                            queues.inbound_states.push_drop_oldest(InboundMsg::PlayerState { seq: st.seq, timestamp_ms: st.timestamp_ms, msg: st.msg });
+                        }
+                    }
+                }
                 Payload::Voice(msg) => {
                     if let Phase::Connected { ref mut last_rx, .. } = phase {
                         *last_rx = rx_time;

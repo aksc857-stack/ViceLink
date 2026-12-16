@@ -9,7 +9,6 @@ use vicelink_mp_proto::{EventPayload, ReliableEvent, caps};
 
 use super::{CONSOLE_ID, Datagram, Server};
 use crate::scripts::{Action, Event, PlayerInfo, World};
-use crate::session_events::encode_teleport;
 
 impl Server {
     fn script_world(&self) -> World {
@@ -56,7 +55,7 @@ impl Server {
                         out.extend(self.send_balance(id, now));
                     }
                 }
-                Action::Teleport { id, pos } => out.extend(self.send_event(id, 0, encode_teleport(0, pos), now)),
+                Action::Teleport { id, pos } => out.extend(self.send_teleport(id, 0, pos, now)),
                 Action::Kick { id, reason } => out.extend(self.kick(id, Some(&reason), now)),
             }
         }

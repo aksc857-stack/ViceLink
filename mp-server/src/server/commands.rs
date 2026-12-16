@@ -383,13 +383,22 @@ impl Server {
         self.flush_reliable_for(i, now)
     }
 
+    /// Sends player `id` to `pos` (next to player `to`, 0 for a spot) and fences off the states
+    /// still coming from where they were ([`super::Client::fence`]).
+    pub(super) fn send_teleport(&mut self, id: u16, to: u16, pos: [f32; 3], now: Instant) -> Vec<Datagram> {
+        if let Some(c) = self.clients.iter_mut().find(|c| c.id == id) {
+            c.fence = Some((pos, now + super::FENCE_FOR));
+        }
+        self.send_event(id, 0, encode_teleport(to, pos), now)
+    }
+
     /// Sends `who` the place next to `to`, if `to` has been seen somewhere.
     pub(super) fn grant_teleport(&mut self, who: u16, to: u16, now: Instant) -> Vec<Datagram> {
         let Some(pos) = self.clients.iter().find(|c| c.id == to).and_then(|c| c.pos()) else {
             return self.tell(who, "Their position isn't known yet; try again in a moment", now);
         };
         self.cfg.logger.info(format!("[teleport] {} -> {}", self.name_of(who), self.name_of(to)));
-        self.send_event(who, 0, encode_teleport(to, pos), now)
+        self.send_teleport(who, to, pos, now)
     }
 
     /// Applies finished `/auth` checks (called from `tick`).
@@ -706,7 +715,7 @@ impl Server {
         let mut out = Vec::new();
         for (id, to, pos) in moves {
             self.cfg.logger.info(format!("[coop] bringing {} next to {} after the cutscene", self.name_of(id), self.name_of(to)));
-            out.extend(self.send_event(id, 0, crate::session_events::encode_teleport(to, pos), now));
+            out.extend(self.send_teleport(id, to, pos, now));
         }
         out
     }

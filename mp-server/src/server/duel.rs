@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use vicelink_mp_proto::caps;
 
 use super::{Datagram, Server};
-use crate::session_events::{encode_duel_draw, encode_duel_end, encode_duel_invite, encode_duel_score, encode_duel_start, encode_teleport};
+use crate::session_events::{encode_duel_draw, encode_duel_end, encode_duel_invite, encode_duel_score, encode_duel_start};
 
 pub const DUEL_INVITE_TTL: Duration = Duration::from_secs(20);
 /// Farther apart than this when accepted: the invited player is brought to the inviter.
@@ -175,7 +175,7 @@ impl Server {
         let mut out = Vec::new();
         // Far apart: start at the inviter's place and bring the invited player there.
         let center = if dist(pa, pb) > DUEL_GATHER_M {
-            out.extend(self.send_event(sender, 0, encode_teleport(from, pa), now));
+            out.extend(self.send_teleport(sender, from, pa, now));
             pa
         } else {
             mid(pa, pb)
