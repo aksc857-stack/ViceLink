@@ -14,13 +14,21 @@ so a script behaves the same on both.
 
 - You don't install anything. When you join a server with resources, your game gets their
   **client scripts** and runs them. They stop when you leave.
+- Since 0.23.0 the first time a server sends packages, a **Server Content** page asks first:
+  how many packages, their size, and what they will do (run scripts, show menus or web pages,
+  play sounds, ...). **Allow and Join** downloads them; **Leave Server** takes nothing. You are
+  asked again only when the same server wants to do more than before.
+- Files are kept in `cache\objects` in your Vice Link data folder, shared by every server, and
+  checked (SHA-256) when they arrive and again before they run. The cache keeps at most 2 GB;
+  the oldest files go first.
 - They run in a closed box: no files, no internet, no other programs, 64 MiB of memory and 100 ms
   for each call. A script can show you notices, run its own `/commands`, ask to move you (a
   teleport, like `/tp`) and talk to its server. It cannot read or change anything on your PC.
 - Your log (`ViceLink.log`) has a `[res]` line for every resource that starts, stops, is
   refused, or has an error, and names what a script used that Vice Link doesn't have yet.
 - An older Vice Link mod gets no client scripts (the server sees it can't run them). You can still
-  play; what the resource does in your game is missing.
+  play; what the resource does in your game is missing. A 0.22 mod still gets small text-only
+  resources the old way (chat lines); packages over 256 KiB or with pictures or sounds need 0.23.
 
 ## For server makers
 
@@ -45,7 +53,8 @@ Five of SixM's own examples are in [`mp-server/examples/resources`](../mp-server
 | `resources` (or `refresh`) | Every folder: running, stopped, or why it can't start. |
 | `start <name>` (or `ensure <name>`) | Starts it (again, if it ran: players get the new scripts at once). |
 | `stop <name>` | Stops it. `stop` alone still stops the server. |
-| `restart <name>` | Reads it again and starts it; nobody has to rejoin. `restart` alone or with a number is still the server's countdown. |
+| `restart <name>` | Reads it again and starts it; nobody has to rejoin. Players fetch only the files that changed. `restart` alone or with a number is still the server's countdown. |
+| `packages [list \| start \| stop \| restart <name>]` | The same commands under one name. |
 | `<command>` | A resource's own command (`register_command`), run as the console (source 0). |
 
 ### The manifest
@@ -63,6 +72,34 @@ autostart = true
 
 Paths are relative, inside the folder, with `/`. Scripts load in list order.
 `fxmanifest.lua` (FiveM resources) is not read yet: such a folder is refused with that reason.
+
+### package.toml (0.23.0)
+
+A folder with `package.toml` instead of `resource.toml` is a **package**: up to 32 MiB and 4,096
+files for players, pictures, sounds and fonts allowed, file lists by pattern, and what it needs
+shown to the player before they agree. Unknown keys refuse it.
+
+```toml
+name        = "shop"                  # the folder's name
+version     = "1.2.0"
+title       = "Corner Shop"           # shown to players
+description = "Buy food and tools"
+authors     = ["Someone"]
+server_scripts = ["server/main.luau"]
+client_scripts = ["client/main.luau"]
+files          = ["assets/*", "data/*.json", "**/*.ogg"]   # * and ? in a name, ** for folders
+ui_page        = "ui/index.html"      # sent; pages are not shown in the game yet
+
+[client]                              # shown on the player's Server Content page
+ui    = ["hud"]                       # "hud", "web"
+audio = true
+input = []                            # "capture": takes the mouse and keys while its page is open
+natives = "none"                      # "standard" / "extended": read, not used yet
+```
+
+Files players may get: `.luau .lua .wasm .json .toml .txt .csv .html .css .js .png .jpg .webp
+.ogg .wav .ttf .otf`. Anything else (an `.exe`, a `.dll`) refuses the package. `depends`, `exports`,
+`[permissions]` and `[settings]` are read but do nothing yet; `stream` (game assets) is refused.
 
 ### What runs, and where
 
@@ -96,7 +133,8 @@ or handles `false` goes on. The log names them once per resource:
 | Server call | 256 MiB, 500 ms (SixM's) |
 | Client call | 64 MiB, 100 ms (SixM's) |
 | Timers | 1,024 at once per resource |
-| A resource's client part | 256 KiB (SixM allows 6 MiB; Vice Link sends it as 200-byte lines for now) |
+| A resource's client part | `resource.toml`: 256 KiB of text. `package.toml`: 32 MiB, 4,096 files, any allowed type |
+| Downloads | 1 MiB/s for each player, in order, never more than 48 chunks waiting, so the game's own messages always get through. No new byte for 30 s: the player's game gives that package up and says why. |
 | Events from a player | 60 at once, then 20 a second; each up to 16 KiB. More are dropped (logged). |
 | `store.json` | 4 MiB, in the resource's folder (never sent to players) |
 | Database | `data/db/<name>.db` next to `server.ini`; 1,000 rows, 16 KiB of SQL, 250 values, 2 s a request; no ATTACH, no extensions; the resource name must be lowercase |
@@ -116,6 +154,8 @@ logged, then counted in `resources`.
 - Back up `data/db` with the server stopped (the console `backup` does not copy it).
 
 ### For script makers
+
+Start one with `vicelink-server pkg new <folder>` (a `package.toml` and two small scripts) and check it with `vicelink-server pkg check <folder>`: it reads the folder the way the server will and says what is wrong.
 
 Write for SixM's [reference](https://github.com/traidy2222/sixm/blob/main/docs/modding/reference.md).
 To be sure a resource runs on Vice Link too, use only the parts in "What runs" above, or check what

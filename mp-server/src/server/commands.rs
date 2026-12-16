@@ -1353,7 +1353,7 @@ impl Server {
             }
             "money" => self.run_command(CONSOLE_ID, &format!("/inv {rest}"), now),
             "scripts" => self.scripts_console(&rest, now),
-            "resources" | "refresh" | "start" | "stop" | "ensure" => self.res_console(&cmd, &rest, now).unwrap_or_default(),
+            "resources" | "refresh" | "start" | "stop" | "ensure" | "packages" => self.res_console(&cmd, &rest, now).unwrap_or_default(),
             "restart" if rest.split_whitespace().next().is_some_and(|n| self.resources.folders().iter().any(|f| f == n)) => self.res_console(&cmd, &rest, now).unwrap_or_default(),
             "player" => {
                 let line = match rest.trim().trim_start_matches("No.").parse::<u32>().ok().and_then(|n| self.players.find(n)) {

@@ -37,6 +37,8 @@ Usage:
   vicelink-server new-config <FILE> [key=value ...]
                                      write a new settings file (the default one with these
                                      settings filled in); never overwrites
+  vicelink-server pkg new <FOLDER>   make a starter package (package.toml and two scripts)
+  vicelink-server pkg check <FOLDER> read a package the way the server will, and say what is wrong
 
 Options:
   --config, -c <FILE>        Path to INI config file (default: vicelink-mp-server.ini next to exe;
@@ -148,6 +150,7 @@ fn main() {
             return;
         }
         Some("new-config") => std::process::exit(new_config(&argv[1..])),
+        Some("pkg") => std::process::exit(pkg(&argv[1..])),
         _ => {}
     }
     let mut check_only = false;
@@ -531,6 +534,88 @@ fn gen_password() -> String {
 }
 
 /// `new-config <FILE> [key=value ...]`: the setup scripts' way to write server.ini.
+/// `pkg new <folder>` / `pkg check <folder>` (0.23.0, the plan's C10 `vicelink-pkg`).
+fn pkg(args: &[String]) -> i32 {
+    let (Some(verb), Some(dir)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: vicelink-server pkg new <FOLDER> | pkg check <FOLDER>");
+        return 2;
+    };
+    let dir = Path::new(dir);
+    match verb.as_str() {
+        "new" => match pkg_new(dir) {
+            Ok(()) => {
+                println!("Made {}: edit package.toml, then: vicelink-server pkg check {}", dir.display(), dir.display());
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
+        "check" => pkg_check(dir),
+        _ => {
+            eprintln!("usage: vicelink-server pkg new <FOLDER> | pkg check <FOLDER>");
+            2
+        }
+    }
+}
+
+fn pkg_new(dir: &Path) -> Result<(), String> {
+    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if !(1..=48).contains(&name.len()) || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err(format!("'{name}' is not a package name: 1-48 letters, digits, - or _"));
+    }
+    if dir.exists() {
+        return Err(format!("{} is already there: nothing changed", dir.display()));
+    }
+    let files = [
+        (
+            "package.toml",
+            format!(
+                "name = \"{name}\"\nversion = \"0.1.0\"\ntitle = \"{name}\"\ndescription = \"\"\nserver_scripts = [\"server/main.luau\"]\nclient_scripts = [\"client/main.luau\"]\nfiles = []\n\n[client]\nui = [\"hud\"]\n"
+            ),
+        ),
+        ("server/main.luau", format!("-- Runs on the server.\nregister_command(\"{name}\", function(src, args)\n    net.emit(src, \"{name}:hello\", \"hello from the server\")\nend)\n")),
+        ("client/main.luau", format!("-- Runs in each player's game.\nnet.on(\"{name}:hello\", function(text)\n    ui.notify(text)\nend)\n")),
+    ];
+    for (path, text) in files {
+        let p = dir.join(path);
+        std::fs::create_dir_all(p.parent().unwrap_or(dir)).map_err(|e| format!("{}: {e}", p.display()))?;
+        std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "scripts")]
+fn pkg_check(dir: &Path) -> i32 {
+    match vicelink_luau::manifest::read(dir) {
+        Ok(r) => {
+            println!(
+                "OK: {} {} ({}), {} server scripts, {} client scripts, {} files for players ({} KiB){}",
+                r.name,
+                r.manifest.version,
+                if r.is_package { "package.toml" } else { "resource.toml" },
+                r.server.len(),
+                r.client_scripts.len(),
+                r.client_files.len(),
+                r.client_bytes().div_ceil(1024),
+                if r.fits_chat_lines() { "" } else { "; older mods (0.22) will not get it" }
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("Not loadable: {e}");
+            1
+        }
+    }
+}
+
+#[cfg(not(feature = "scripts"))]
+fn pkg_check(_dir: &Path) -> i32 {
+    eprintln!("this build has no script support");
+    2
+}
+
 fn new_config(args: &[String]) -> i32 {
     let Some((file, settings)) = args.split_first() else {
         eprintln!("usage: vicelink-server new-config <FILE> [key=value ...]");

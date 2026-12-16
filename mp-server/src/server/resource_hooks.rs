@@ -125,6 +125,15 @@ impl Server {
     /// Console `resources`, `refresh`, `start`, `stop`, `ensure`, `restart <resource>`; and a
     /// resource's own command typed at the console. `None` when it is none of those.
     pub(super) fn res_console(&mut self, cmd: &str, rest: &str, now: Instant) -> Option<Vec<Datagram>> {
+        // `packages [list|start|stop|restart <name>]` (the plan's C4.4 console): the same commands.
+        if cmd == "packages" {
+            let (sub, name) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
+            return match sub {
+                "" | "list" => self.res_console("resources", "", now),
+                "start" | "stop" | "restart" => self.res_console(sub, name, now),
+                _ => Some(self.tell(CONSOLE_ID, "packages [list | start <name> | stop <name> | restart <name>]", now)),
+            };
+        }
         let name = rest.split_whitespace().next().unwrap_or_default();
         let is_folder = !name.is_empty() && self.resources.folders().iter().any(|f| f == name);
         self.res_sync();
