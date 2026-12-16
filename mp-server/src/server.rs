@@ -68,6 +68,12 @@ pub type Datagram = (SocketAddr, Vec<u8>);
 const REFUSAL_COOLDOWN: Duration = Duration::from_millis(250);
 /// How often the diagnostics summaries (refused hits, pose crowd limit) are logged.
 const DIAG_EVERY: Duration = Duration::from_secs(60);
+
+/// The event's kind for the log ("PlayerHit", "Chat", ...): the name `Debug` prints first.
+fn event_kind(p: &EventPayload) -> String {
+    let d = format!("{p:?}");
+    d.split([' ', '{', '(']).next().unwrap_or("?").to_owned()
+}
 /// Hard cap on cached [`VehicleLooksState`] entries kept by the server for late joiners.
 const MAX_CACHED_VEHICLE_LOOKS: usize = 2 * crate::config::MAX_PLAYERS_LIMIT as usize; // Phase 5: two cars per player at 200
 
@@ -245,6 +251,9 @@ pub struct Server {
     /// Diagnostics (0.20.3): refused PvP hits since `.0` by (attacker, victim, why), logged every
     /// [`DIAG_EVERY`] (one-way damage reports).
     hit_refusals: (Option<Instant>, BTreeMap<(u16, u16, &'static str), u32>),
+    /// Events each player sent, by kind, over [`DIAG_EVERY`] (0.22.0: a two-player report could
+    /// not be read from the server log before).
+    event_counts: (Option<Instant>, BTreeMap<(u16, String), u32>),
     /// Diagnostics (0.20.3): pose relays the crowd limit slowed, and the most posers one viewer
     /// had in its nearest list, since `.0`.
     pose_crowd: (Option<Instant>, u64, usize),
@@ -334,6 +343,7 @@ impl Server {
             rules,
             economy,
             hit_refusals: (None, BTreeMap::new()),
+            event_counts: (None, BTreeMap::new()),
             pose_crowd: (None, 0, 0),
             players,
             bans,
@@ -1552,6 +1562,16 @@ impl Server {
             let more = if map.len() > 12 { format!(" and {} more pairs", map.len() - 12) } else { String::new() };
             self.cfg.logger.info(format!("[pvp] hits refused in the last {} s: {}{more}", DIAG_EVERY.as_secs(), parts.join("; ")));
         }
+        if self.event_counts.0.is_some_and(|t| now.saturating_duration_since(t) >= DIAG_EVERY) {
+            let (_, map) = std::mem::take(&mut self.event_counts);
+            let mut by_player: BTreeMap<u16, Vec<String>> = BTreeMap::new();
+            for ((id, kind), n) in map {
+                by_player.entry(id).or_default().push(format!("{kind} {n}"));
+            }
+            for (id, kinds) in by_player {
+                self.cfg.logger.info(format!("[events] {} sent in the last {} s: {}", self.name_of(id), DIAG_EVERY.as_secs(), kinds.join(", ")));
+            }
+        }
         if self.pose_crowd.0.is_some_and(|t| now.saturating_duration_since(t) >= DIAG_EVERY) {
             let (_, slowed, busiest) = std::mem::replace(&mut self.pose_crowd, (None, 0, 0));
             if slowed > 0 {
@@ -1660,6 +1680,13 @@ impl Server {
         }
         let mut refused = Vec::new();
         let mut delivered = self.police_pvp_events(sender_id, delivered, &mut refused);
+        if !delivered.is_empty() {
+            let c = &mut self.event_counts;
+            c.0.get_or_insert(now);
+            for ev in &delivered {
+                *c.1.entry((sender_id, event_kind(&ev.payload))).or_insert(0) += 1;
+            }
+        }
         if !refused.is_empty() {
             let r = &mut self.hit_refusals;
             r.0.get_or_insert(now);

@@ -254,6 +254,10 @@ pub const ENTER_TASK_MAX_DIST_M: f32 = 10.0;
 /// entry hit the old 3 s limit and was warped mid-animation (door + climb in takes longer), so
 /// players saw a teleport. The copy is now seated as soon as the game has it in the seat.
 pub const ENTER_TASK_MAX: Duration = Duration::from_secs(6);
+
+/// How long the copy may keep playing its entry after the player already sits (0.22.0): long
+/// enough for the usual 2-3 s animation, short enough not to ride on the roof.
+pub const ENTER_SEATED_GRACE: Duration = Duration::from_millis(2500);
 /// Inner of `TASK::TASK_ENTER_VEHICLE` (handler 0x04BFA020 hash 0xB92F63573DF1AF55 calls it with
 /// args[0..2] ped handle, [2..4] vehicle handle, [4] timeout, [5] seat, [6] f32 speed, [7] flags).
 pub const RVA_TASK_ENTER_VEHICLE_H: u64 = 0x0580_3700;

@@ -1676,6 +1676,16 @@ pub fn apply_invincibility(
         InvincibilityMode::AiHazardsOnly => (&AI_HAZARD_PROOFS, true),
         InvincibilityMode::Full => (&ALL_PROOFS, true),
     };
+    set_proof_bits(ctx, ped, ent_id, flags_to_set, enable);
+}
+
+/// Switches only "ignores explosions" (`eDamageProofFlags` 6) on `ped` (0.22.0: our own player
+/// while another player's mirrored rocket flies; its shooter's game reports the real hits).
+pub fn set_explosion_proof(_gt: &GameThread, ctx: &PedContext<'_>, ped: u64, ent_id: u32, on: bool) {
+    set_proof_bits(ctx, ped, ent_id, &[6], on);
+}
+
+fn set_proof_bits(ctx: &PedContext<'_>, ped: u64, ent_id: u32, flags_to_set: &[u32], enable: bool) {
 
     let fn_set_flag = resolve_rva(
         ctx.rvas,

@@ -251,6 +251,10 @@ pub struct CharacterModule {
     failed_wish: Option<u32>,
     /// Bodies control left, hidden and frozen until their delete time ([`BODY_DELETE_DELAY`]).
     retired: Vec<(CopyHandle, Instant)>,
+    /// Retired bodies the game showed again (logged once each, 0.22.0).
+    reshown: Vec<u64>,
+    /// `(model, look)` the last body wore, for a new body when no look was chosen (0.22.0).
+    kept_look: Option<(u64, u32)>,
     /// The weapons of the body we just left (a look change or a respawn), for the next body.
     /// The story ped keeps the set it had when the first body was made: 0.20.0 logs, the next
     /// body got its old Girardi ES9 and Baton (or a second Claw Hammer) instead of what we carried.
@@ -303,6 +307,8 @@ impl CharacterModule {
             failed_rounds: 0,
             failed_wish: None,
             retired: Vec::new(),
+            reshown: Vec::new(),
+            kept_look: None,
             left_weapons: None,
             respawn_tries: vicelink_game::attempts::Attempts::new(),
             respawn_next: None,
@@ -613,6 +619,20 @@ impl CharacterModule {
             } else if ctx.now >= at {
                 self.delete_body(ctx, gt, ped_ctx, &mut b, "retired body's time came");
             } else {
+                // 0.22.0: the game's own death restart shows the old body again (0.21.0 test:
+                // "my old character stands next to me, alive, then vanishes"); hide it again.
+                if let Some(h) = b.script_handle.or_else(|| get_script_handle(gt, ctx.title_base, ctx.rvas, b.entity))
+                    && Self::flag(ctx, gt, "native.is_entity_visible", rva::IS_ENTITY_VISIBLE, &[Arg::Handle(h)])
+                {
+                    Self::hide(ctx, gt, h, true);
+                    if !self.reshown.contains(&b.entity) {
+                        if self.reshown.len() >= 16 {
+                            self.reshown.remove(0);
+                        }
+                        self.reshown.push(b.entity);
+                        self.log(ctx, format!("[character] retired body {:#x} was shown again by the game (death restart?): hidden again", b.entity));
+                    }
+                }
                 self.retired.push((b, at));
             }
         }
@@ -853,6 +873,16 @@ impl CharacterModule {
                 if !self.settled(ctx, gt, local_h) {
                     return;
                 }
+                // 0.22.0: no look chosen (0) lets the game pick clothes and hair at random for
+                // each new body, so every respawn looked like someone else (0.21.0 test). The
+                // look the game picked the first time is kept for this model.
+                let want_outfit = match self.kept_look {
+                    Some((m, o)) if want_outfit == 0 && m == want_model => {
+                        self.log(ctx, format!("[character] no look chosen: keeping look {o:#010x} of the last body"));
+                        o
+                    }
+                    _ => want_outfit,
+                };
                 self.log(ctx, format!("[character] wearing {want_model:#018x} look {want_outfit:#010x} (story ped {local:#x}, model {local_model:#018x})"));
                 set_status(|s| s.state = "Loading model...".into());
                 self.story = Some((local, local_h));
@@ -942,9 +972,13 @@ impl CharacterModule {
                     let looks = vicelink_game::ped::looks::ped_metaped_key(ped_ctx, body.entity)
                         .map(|k| vicelink_game::ped::looks::list_metaped_outfits_for_key(ped_ctx, k))
                         .unwrap_or_default();
+                    let worn = vicelink_game::ped::looks::read_ped_looks(gt, ped_ctx, body.entity).map_or(0, |l| l.outfit_hash);
+                    if worn != 0 {
+                        self.kept_look = Some((body.model_hash, worn));
+                    }
                     self.log(
                         ctx,
-                        format!("[character] now in body {:#x} model {:#018x}, {} looks for this model; story ped kept hidden", body.entity, body.model_hash, looks.len()),
+                        format!("[character] now in body {:#x} model {:#018x}, wearing look {worn:#010x}, {} looks for this model; story ped kept hidden", body.entity, body.model_hash, looks.len()),
                     );
                     set_status(|s| {
                         s.body_model = body.model_hash;

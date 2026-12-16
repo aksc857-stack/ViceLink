@@ -398,10 +398,8 @@ fn prefix(kind: u8, len: usize) -> Vec<u8> {
 /// Message a player sees when the server speaks protocol `theirs` instead of ours.
 pub fn server_version_message(theirs: u8) -> String {
     if theirs < PROTO_VERSION {
-        format!(
-            "This server runs an older Vice Link (protocol v{theirs}) without encrypted connections. \
-             The host needs to update it to Vice Link {SECURE_SINCE} or newer."
-        )
+        // 0.22.0: the version, not "0.20.0 or newer" (0.20.x is protocol v5 and was told that).
+        format!("This server runs an older Vice Link (protocol v{theirs}). The host needs to update it to Vice Link {}.", crate::MP_VERSION)
     } else {
         format!("This server runs a newer Vice Link (protocol v{theirs}). Update Vice Link to join it.")
     }
@@ -409,7 +407,7 @@ pub fn server_version_message(theirs: u8) -> String {
 
 /// Message an older client sees from this server (fits [`MAX_REASON_BYTES`]).
 pub fn client_too_old_message() -> String {
-    format!("This server needs Vice Link {SECURE_SINCE} or newer (encrypted connections). Please update Vice Link.")
+    format!("This server runs Vice Link {}. Please update Vice Link to join.", crate::MP_VERSION)
 }
 
 /// What the client does after a handshake datagram.
@@ -647,7 +645,8 @@ impl ServerEndpoint {
         ServerInbound::Reply {
             bytes,
             note: Some(format!(
-                "Refused {src}: Vice Link older than {SECURE_SINCE} (protocol v{ver}); this server needs v{PROTO_VERSION}."
+                "Refused {src}: an older Vice Link (protocol v{ver}); this server needs v{PROTO_VERSION} (Vice Link {}).",
+                crate::MP_VERSION
             )),
         }
     }

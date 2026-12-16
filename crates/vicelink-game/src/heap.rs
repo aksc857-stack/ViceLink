@@ -9,7 +9,13 @@
 //! Virtual, Game Physical, Resource Physical, Unused, Pool, ...). A game task (`0x88ADD0`)
 //! refreshes the table from each allocator. "Pool" is entry 5.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
 use crate::mem::veh_read;
+
+/// The first `used` read (`u64::MAX` before any) and whether a later read differed.
+static FIRST_USED: AtomicU64 = AtomicU64::new(u64::MAX);
+static MOVED: AtomicBool = AtomicBool::new(false);
 
 pub const POOL_USED_RVA: u64 = 0x0745_0EA0;
 pub const POOL_TOTAL_RVA: u64 = 0x0745_0EA8;
@@ -26,17 +32,33 @@ pub fn pool_heap(base: u64) -> Option<(u64, u64)> {
     (total > 0 && used <= total).then_some((used, total))
 }
 
-/// True when the Pool heap is at least [`POOL_TIGHT`] full. Unknown counts as not full (old behaviour).
-/// `"Pool 97.1 % of 512 MB"` for log lines, or `"Pool use unknown"`.
+/// `"Pool 97.1 % of 512 MB"` for log lines, or `"Pool use unknown"`; `", never changed"` while
+/// the figure has stayed the same since the first read.
 pub fn pool_text(base: u64) -> String {
     match pool_heap(base) {
-        Some((used, total)) if total > 0 => format!("Pool {:.1} % of {} MB", used as f64 * 100.0 / total as f64, total >> 20),
+        Some((used, total)) if total > 0 => {
+            let fixed = if MOVED.load(Ordering::Relaxed) { "" } else { ", never changed" };
+            format!("Pool {:.1} % of {} MB{fixed}", used as f64 * 100.0 / total as f64, total >> 20)
+        }
         _ => "Pool use unknown".to_owned(),
     }
 }
 
+/// True when the Pool heap is at least [`POOL_TIGHT`] full **and** its figure has changed at
+/// least once while we played. 0.21.0 logs: the figure never moved in a whole session (94.7 %
+/// on one PC, 98.8 % on another from the first second), so on the second PC every new copy
+/// waited forever and other players' cars never appeared. A figure that never moves is not a
+/// measure of use. Unknown counts as not full (old behaviour).
 pub fn pool_tight(base: u64) -> bool {
-    pool_heap(base).is_some_and(|(used, total)| is_tight(used, total))
+    pool_heap(base).is_some_and(|(used, total)| {
+        let first = FIRST_USED.load(Ordering::Relaxed);
+        if first == u64::MAX {
+            FIRST_USED.store(used, Ordering::Relaxed);
+        } else if first != used {
+            MOVED.store(true, Ordering::Relaxed);
+        }
+        MOVED.load(Ordering::Relaxed) && is_tight(used, total)
+    })
 }
 
 fn is_tight(used: u64, total: u64) -> bool {

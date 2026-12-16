@@ -95,10 +95,12 @@ pub const MAGIC: [u8; 4] = *b"VLMP";
 /// Legacy v1/v2 co-op wire magic (`MYCP`), recognized so v3 peers emit a clear version-mismatch error.
 pub const LEGACY_V2_MAGIC: [u8; 4] = *b"MYCP";
 /// Protocol version number (4 since 0.10.0: `PlayerState` carries a shot counter; 5 since
-/// 0.20.0: every packet is sealed by [`secure`], so older builds get a clear refusal).
-pub const PROTO_VERSION: u8 = 6;
+/// 0.20.0: every packet is sealed by [`secure`], so older builds get a clear refusal; 6 since
+/// 0.21.0: poses before the skeleton build; 7 since 0.22.0: rockets are fired again from the
+/// shooter's copy, which only 0.22.0 guards against, so 0.21.0 is refused).
+pub const PROTO_VERSION: u8 = 7;
 /// Human-readable MP release version string.
-pub const MP_VERSION: &str = "0.21.0";
+pub const MP_VERSION: &str = "0.22.0";
 /// Fixed header length in bytes (`magic[4] + ver[1] + type[1] + seq[2] + ack[2] + ack_bits[4] + ts[4]`).
 pub const HEADER_SIZE: usize = 18;
 /// Largest datagram on the wire (MTU-safe), sealed or not.

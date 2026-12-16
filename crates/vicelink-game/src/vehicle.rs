@@ -66,7 +66,7 @@ pub use read::{
     normalize_seat_occupancy, normalize_seat_occupancy_with_source, passenger_logical_to_raw_seat,
     probe_aircraft_ci_defs, read_aircraft_controls_from_comp, read_angular_velocity_with_handle,
     read_car_parts_with_handle, read_ci_key_def, read_driver_inputs_from_comp,
-    read_lights_state_channel, read_vehicle, read_vehicle_doors_with_handle,
+    read_lights_state_channel, read_vehicle, read_vehicle_doors_with_handle, take_door_notes, DoorFilter,
     read_vehicle_lights_raw, read_vehicle_looks, read_vehicle_looks_all, read_vehicle_seats, resolve_ped_handle_in_slab,
     resolve_seat_count, sanitize_driver_seat_raw, siren_state_of,
 };

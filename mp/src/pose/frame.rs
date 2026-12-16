@@ -15,6 +15,11 @@
 //!
 //! The two entries are patched only when their first 19 bytes are the ones they were read from
 //! (game 1.0.2.1), with every other game thread suspended and none inside those bytes.
+//!
+//! 0.22.0: another mod may have hooked an entry first (a 0.21.0 player on VODKA got "not the one
+//! these hooks were made for" and no poses at all, both ways). When the entry starts with that
+//! mod's jump, we go in front of it: only the jump's own target is changed, so its code (and
+//! its way back into the game) stays as it was, and our trampoline calls it.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -94,6 +99,8 @@ static RIGS: RwLock<Option<HashMap<u32, Arc<Bones>>>> = RwLock::new(None);
 static DRIVERS_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static COMPOSE_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static HOOKED: AtomicBool = AtomicBool::new(false);
+/// Bytes to put back on unload: `(address, original bytes)`.
+static RESTORE: std::sync::Mutex<Vec<(usize, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static WRITES: AtomicU64 = AtomicU64::new(0);
 static DRIVER_STEPS: AtomicU64 = AtomicU64::new(0);
@@ -380,42 +387,148 @@ fn abs_jump(to: usize) -> [u8; 14] {
     j
 }
 
-/// Patches both entries (once). `Err` says why nothing was patched.
-pub fn install(base: u64) -> Result<(), &'static str> {
+/// What an entry starts with, when it is not the game's own code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Jump {
+    /// `E9 rel32`: patched with a jump to a stub near the game.
+    Rel32 { target: usize },
+    /// `FF 25 00000000` + address: the address is swapped.
+    Abs { target: usize },
+    /// `48 B8` address `FF E0` (mov rax / jmp rax): the address is swapped.
+    MovRax { target: usize },
+    /// `FF 25 rel32`: jumps through a pointer at `slot`; the pointer is swapped.
+    Slot { slot: usize },
+}
+
+/// The jump another mod put at `at`, from its first bytes (`None`: not a jump we can follow).
+fn classify(at: usize, b: &[u8; 19]) -> Option<Jump> {
+    let u64_at = |i: usize| usize::from_le_bytes(b[i..i + 8].try_into().unwrap_or_default());
+    let rel_at = |i: usize| i32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as isize;
+    match b {
+        [0xE9, ..] => Some(Jump::Rel32 { target: (at as isize + 5 + rel_at(1)) as usize }),
+        [0xFF, 0x25, 0, 0, 0, 0, ..] => Some(Jump::Abs { target: u64_at(6) }),
+        [0xFF, 0x25, ..] => Some(Jump::Slot { slot: (at as isize + 6 + rel_at(2)) as usize }),
+        [0x48, 0xB8, _, _, _, _, _, _, _, _, 0xFF, 0xE0, ..] => Some(Jump::MovRax { target: u64_at(2) }),
+        _ => None,
+    }
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(" ")
+}
+
+/// A trampoline that runs `entry` then jumps back to `at + 19`, or (chained) jumps to `target`.
+fn trampoline(entry: Option<&[u8; 19]>, at: usize, target: usize) -> Result<usize, String> {
+    let t = sys::alloc_exec(64).ok_or("no executable memory for a trampoline")?;
+    // SAFETY: our own fresh 64-byte RWX block.
+    unsafe {
+        match entry {
+            Some(e) => {
+                std::ptr::copy_nonoverlapping(e.as_ptr(), t as *mut u8, 19);
+                std::ptr::copy_nonoverlapping(abs_jump(at + 19).as_ptr(), (t + 19) as *mut u8, 14);
+            }
+            None => std::ptr::copy_nonoverlapping(abs_jump(target).as_ptr(), t as *mut u8, 14),
+        }
+    }
+    Ok(t)
+}
+
+/// Patches both entries (once). `Ok` says how (in front of another mod or not); `Err` says why
+/// nothing was patched, with the bytes found.
+pub fn install(base: u64) -> Result<String, String> {
     if HOOKED.load(Ordering::Acquire) {
-        return Ok(());
+        return Ok("already installed".to_owned());
     }
     let base = base as usize;
     if base < USER_MIN_ADDR {
-        return Err("no game base");
+        return Err("no game base".to_owned());
     }
-    let entries = [(DRIVERS_RVA, DRIVERS_ENTRY, drivers_hook as *const () as usize, &DRIVERS_TRAMPOLINE), (COMPOSE_RVA, COMPOSE_ENTRY, compose_hook as *const () as usize, &COMPOSE_TRAMPOLINE)];
-    for (rva, entry, _, _) in &entries {
-        let mut there = [0u8; 19];
-        if !vicelink_game::mem::veh_read_bytes(base + rva, &mut there) || there != *entry {
-            return Err("the skeleton build code is not the one these hooks were made for (game build?)");
-        }
-    }
-    let mut patches: Vec<(usize, [u8; 19])> = Vec::new();
-    for (rva, entry, hook, trampoline) in entries {
+    let entries = [
+        ("driver job", DRIVERS_RVA, DRIVERS_ENTRY, drivers_hook as *const () as usize, &DRIVERS_TRAMPOLINE),
+        ("skeleton build", COMPOSE_RVA, COMPOSE_ENTRY, compose_hook as *const () as usize, &COMPOSE_TRAMPOLINE),
+    ];
+    // Read and decide for both before writing anything.
+    let mut plans = Vec::new();
+    for (name, rva, entry, hook, tramp) in entries {
         let at = base + rva;
-        if trampoline.load(Ordering::Acquire) == 0 {
-            let t = sys::alloc_exec(64).ok_or("no executable memory for a trampoline")?;
-            // SAFETY: our own fresh 64-byte RWX block.
-            unsafe {
-                std::ptr::copy_nonoverlapping(entry.as_ptr(), t as *mut u8, 19);
-                std::ptr::copy_nonoverlapping(abs_jump(at + 19).as_ptr(), (t + 19) as *mut u8, 14);
-            }
-            trampoline.store(t, Ordering::Release);
+        let mut there = [0u8; 19];
+        if !vicelink_game::mem::veh_read_bytes(at, &mut there) {
+            return Err(format!("the {name} code could not be read"));
         }
-        let mut patch = [0x90u8; 19];
-        patch[..14].copy_from_slice(&abs_jump(hook));
-        patches.push((at, patch));
+        if there == entry {
+            plans.push((name, at, entry, hook, tramp, None));
+            continue;
+        }
+        let Some(jump) = classify(at, &there) else {
+            return Err(format!(
+                "the {name} code is not the one these hooks were made for and not a jump we can go in front of (first bytes {}; in {})",
+                hex(&there),
+                sys::module_of(at)
+            ));
+        };
+        plans.push((name, at, entry, hook, tramp, Some((jump, there))));
     }
-    sys::patch_code(&patches.iter().map(|(a, p)| (*a, &p[..])).collect::<Vec<_>>())?;
+    let mut patches: Vec<(usize, Vec<u8>)> = Vec::new();
+    let mut restore: Vec<(usize, Vec<u8>)> = Vec::new();
+    let mut how = Vec::new();
+    for (name, at, entry, hook, tramp, chain) in plans {
+        match chain {
+            None => {
+                if tramp.load(Ordering::Acquire) == 0 {
+                    tramp.store(trampoline(Some(&entry), at, 0)?, Ordering::Release);
+                }
+                let mut patch = vec![0x90u8; 19];
+                patch[..14].copy_from_slice(&abs_jump(hook));
+                patches.push((at, patch));
+                restore.push((at, entry.to_vec()));
+                how.push(format!("{name}: game code"));
+            }
+            Some((jump, there)) => {
+                let target = match jump {
+                    Jump::Rel32 { target } | Jump::Abs { target } | Jump::MovRax { target } => target,
+                    Jump::Slot { slot } => veh_read::<usize>(slot).ok_or_else(|| format!("the {name} jump's pointer could not be read"))?,
+                };
+                if target < USER_MIN_ADDR {
+                    return Err(format!("the {name} jump goes nowhere (first bytes {})", hex(&there)));
+                }
+                tramp.store(trampoline(None, at, target)?, Ordering::Release);
+                let hook_bytes = hook.to_le_bytes().to_vec();
+                match jump {
+                    Jump::Rel32 { .. } => {
+                        let stub = sys::alloc_near(at, 16).ok_or_else(|| format!("no memory near the game for the {name} stub"))?;
+                        // SAFETY: our own fresh block near the game.
+                        unsafe { std::ptr::copy_nonoverlapping(abs_jump(hook).as_ptr(), stub as *mut u8, 14) };
+                        let rel = stub as isize - (at as isize + 5);
+                        let rel = i32::try_from(rel).map_err(|_| format!("the {name} stub is too far from the game"))?;
+                        let mut p = vec![0xE9];
+                        p.extend_from_slice(&rel.to_le_bytes());
+                        patches.push((at, p));
+                        restore.push((at, there[..5].to_vec()));
+                    }
+                    Jump::Abs { .. } => {
+                        patches.push((at + 6, hook_bytes));
+                        restore.push((at + 6, there[6..14].to_vec()));
+                    }
+                    Jump::MovRax { .. } => {
+                        patches.push((at + 2, hook_bytes));
+                        restore.push((at + 2, there[2..10].to_vec()));
+                    }
+                    Jump::Slot { slot } => {
+                        patches.push((slot, hook_bytes));
+                        restore.push((slot, target.to_le_bytes().to_vec()));
+                    }
+                }
+                how.push(format!("{name}: in front of another mod's hook into {} ({:?}, first bytes {})", sys::module_of(target), jump, hex(&there[..14])));
+            }
+        }
+    }
+    sys::patch_code(&patches.iter().map(|(a, p)| (*a, &p[..])).collect::<Vec<_>>()).map_err(str::to_owned)?;
+    if let Ok(mut r) = RESTORE.lock() {
+        *r = restore;
+    }
     BASE.store(base, Ordering::Release);
     HOOKED.store(true, Ordering::Release);
-    Ok(())
+    Ok(how.join("; "))
 }
 
 /// Puts both entries back as they were (on unload). Threads inside our hooks finish first.
@@ -424,8 +537,8 @@ pub fn uninstall() {
     if !HOOKED.swap(false, Ordering::AcqRel) {
         return;
     }
-    let base = BASE.load(Ordering::Acquire);
-    let _ = sys::patch_code(&[(base + DRIVERS_RVA, &DRIVERS_ENTRY[..]), (base + COMPOSE_RVA, &COMPOSE_ENTRY[..])]);
+    let restore = RESTORE.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
+    let _ = sys::patch_code(&restore.iter().map(|(a, p)| (*a, &p[..])).collect::<Vec<_>>());
     std::thread::sleep(Duration::from_millis(200));
 }
 
@@ -443,6 +556,75 @@ mod sys {
         // SAFETY: a fresh allocation of our own.
         let p = unsafe { VirtualAlloc(std::ptr::null(), len, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) };
         (!p.is_null()).then_some(p as usize)
+    }
+
+    /// Executable memory within reach of an `E9 rel32` at `at` (free regions below `at` first,
+    /// then above); gives up after 4096 regions.
+    pub fn alloc_near(at: usize, len: usize) -> Option<usize> {
+        use windows_sys::Win32::System::Memory::{MEM_FREE, MEMORY_BASIC_INFORMATION, VirtualQuery};
+        const GRAN: usize = 0x1_0000;
+        const REACH: usize = 0x7FF0_0000;
+        let try_at = |a: usize| -> Option<usize> {
+            // SAFETY: asks for a block at a free address; null when taken.
+            let p = unsafe { VirtualAlloc(a as *const _, len, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) };
+            (!p.is_null()).then_some(p as usize)
+        };
+        let query = |a: usize| -> Option<MEMORY_BASIC_INFORMATION> {
+            // SAFETY: plain query of our own address space.
+            let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            (unsafe { VirtualQuery(a as *const _, &mut m, size_of::<MEMORY_BASIC_INFORMATION>()) } != 0).then_some(m)
+        };
+        let (lo, hi) = (at.saturating_sub(REACH).max(GRAN), at.saturating_add(REACH));
+        // Down.
+        let mut a = (at & !(GRAN - 1)).saturating_sub(GRAN);
+        for _ in 0..4096 {
+            if a < lo {
+                break;
+            }
+            let m = query(a)?;
+            let start = m.BaseAddress as usize;
+            if m.State == MEM_FREE {
+                let cand = (start + m.RegionSize).saturating_sub(GRAN) & !(GRAN - 1);
+                if cand >= start.max(lo) && let Some(p) = try_at(cand) {
+                    return Some(p);
+                }
+            }
+            a = (m.AllocationBase as usize).min(start).saturating_sub(GRAN) & !(GRAN - 1);
+        }
+        // Up.
+        let mut a = (at & !(GRAN - 1)) + GRAN;
+        for _ in 0..4096 {
+            if a > hi {
+                break;
+            }
+            let m = query(a)?;
+            let start = m.BaseAddress as usize;
+            if m.State == MEM_FREE {
+                let cand = (start + GRAN - 1) & !(GRAN - 1);
+                if cand + len <= start + m.RegionSize && cand <= hi && let Some(p) = try_at(cand) {
+                    return Some(p);
+                }
+            }
+            a = start + m.RegionSize.max(GRAN);
+        }
+        None
+    }
+
+    /// The file name (no folder) of the module holding `addr`, for log lines.
+    pub fn module_of(addr: usize) -> String {
+        use windows_sys::Win32::Foundation::HMODULE;
+        use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
+        let mut m: HMODULE = std::ptr::null_mut();
+        // SAFETY: looks up the module containing `addr`, without keeping a reference.
+        let ok = unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, addr as *const u16, &mut m) };
+        if ok == 0 {
+            return "memory of no module (a mod's own block)".to_owned();
+        }
+        let mut buf = [0u16; 520];
+        // SAFETY: fills our buffer with the module's path.
+        let n = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        let path = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+        path.rsplit(['\\', '/']).next().unwrap_or("?").to_owned()
     }
 
     /// Writes code with every other thread of the game suspended and none of them inside the
@@ -528,6 +710,12 @@ mod sys {
     pub fn alloc_exec(_: usize) -> Option<usize> {
         None
     }
+    pub fn alloc_near(_: usize, _: usize) -> Option<usize> {
+        None
+    }
+    pub fn module_of(_: usize) -> String {
+        "?".to_owned()
+    }
     pub fn patch_code(_: &[(usize, &[u8])]) -> Result<(), &'static str> {
         Err("not on Windows")
     }
@@ -536,6 +724,28 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classify_reads_the_jumps_other_mods_put_in_front() {
+        let at = 0x1_4000_0000usize;
+        let mut b = [0x90u8; 19];
+        b[..5].copy_from_slice(&[0xE9, 0xFB, 0xFF, 0xFF, 0xFF]); // jmp to itself
+        assert_eq!(classify(at, &b), Some(Jump::Rel32 { target: at }));
+        let mut b = [0x90u8; 19];
+        b[..6].copy_from_slice(&[0xFF, 0x25, 0, 0, 0, 0]);
+        b[6..14].copy_from_slice(&0x7FF6_1234_5678usize.to_le_bytes());
+        assert_eq!(classify(at, &b), Some(Jump::Abs { target: 0x7FF6_1234_5678 }));
+        let mut b = [0x90u8; 19];
+        b[..6].copy_from_slice(&[0xFF, 0x25, 0x10, 0, 0, 0]);
+        assert_eq!(classify(at, &b), Some(Jump::Slot { slot: at + 6 + 0x10 }));
+        let mut b = [0x90u8; 19];
+        b[..2].copy_from_slice(&[0x48, 0xB8]);
+        b[2..10].copy_from_slice(&0x7FF6_0000_1000usize.to_le_bytes());
+        b[10..12].copy_from_slice(&[0xFF, 0xE0]);
+        assert_eq!(classify(at, &b), Some(Jump::MovRax { target: 0x7FF6_0000_1000 }));
+        assert_eq!(classify(at, &DRIVERS_ENTRY), None, "the game's own code is not a jump");
+        assert_eq!(hex(&[0x41, 0x0F]), "41 0F");
+    }
 
     #[test]
     fn learning_marks_animated_and_driven_bones() {

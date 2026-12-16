@@ -4,6 +4,36 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.22.0 (Vice Link) — Experimental: fixes from the first two-player test
+
+**Experimental.** Fixes for what two players saw in the first test of 0.21.0, and much more in the logs. **Everyone on a server needs 0.22.0**: 0.21.0 is refused with a message to update (protocol 7). The scripting API stays 2. These fixes are covered by automated tests but have not been tested in game with two players yet.
+
+### Fixed
+- **Body poses work next to other mods.** On a PC where another mod hooked the game first, the pose system did not start, so nobody's body moved right. Vice Link now goes in front of the other mod's hook and the log says which mod it found.
+- **Other players' cars and copies show up again.** A memory check read a number that never changes and kept every new car copy waiting forever on some PCs. It now waits only when the number really moves. A new limit of 40 new car copies a minute guards against the old crash.
+- **No frozen body after a death.** The old body of a player who died no longer stands frozen beside them. Your own old body is hidden again if the game shows it.
+- **Same clothes after a death.** With no look chosen, you keep the look your last body had.
+- **Fist fights:** a punch is no longer sent twice, a bare-fist punch takes half the damage, and only a hard blow knocks you down. Before, three punches killed and every punch knocked down.
+- **Rockets are shared:** each rocket is fired again from the shooter's copy, so others see and hear it. The shooter's game decides who it hit. Other players' rockets can't hurt you twice.
+- **Doors stop flapping.** A loose, damaged door no longer opens and shuts on others' screens.
+- **Getting in a car:** once the player sits, their copy stops climbing and is seated (no more riding on the roof).
+- **Old versions get the right message:** "This server runs Vice Link 0.22.0. Please update Vice Link to join."
+
+### Logs (send them with `/sendlogs`)
+- `[pose] skeleton-build hooks installed (...)`: how the hooks went in, and the other mod's file name if one was there first.
+- `[projectile]` for every rocket fired from a copy, and when your player ignores explosions while another player's rocket flies.
+- `[doors]` when a door swings loose, `[seat]` when an entry is cut short, `[character]` the look a new body wears and a body the game showed again.
+- `[sync_vehicles]` when new car copies wait for the per-minute limit.
+- Server: `[events]` once a minute: what each player sent (hits, deaths, cars, seats, chat...).
+
+### For server owners and script makers
+- **Update your server to 0.22.0** (protocol 7). The scripting API stays 2: no script changes are needed.
+
+### Known issues
+- **Grenades and other thrown weapons are not shared** yet.
+- **Standing on a moving NPC vehicle** (a fire truck) is not shared: you fall off on others' screens.
+- **Changing seats** inside a car jumps to the new seat without the shuffle animation.
+
 ## 0.21.0 (Vice Link) — Experimental: other players move like in the real game
 
 **Experimental.** This version changes how other players' bodies are shown on your screen, so they move like in single player: arms, legs, head, aiming, punches and getting in and out of cars. Some ideas come from the open-source mod SixM (GPL-3.0), credited in our license files. **Everyone on a server needs 0.21.0**: 0.20.x is refused with a message to update. Nothing here has been tested in game with two players yet. Every line is covered by automated tests.

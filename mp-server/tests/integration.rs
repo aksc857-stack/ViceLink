@@ -329,7 +329,7 @@ fn handshake_ok_and_version_mismatch_reject() {
         Payload::Refuse(r) => {
             assert_eq!(r.reason, RefuseReason::VersionMismatch);
             assert!(
-                r.display_message().contains("v2") && r.display_message().contains("v6"),
+                r.display_message().contains("v2") && r.display_message().contains(&format!("v{PROTO_VERSION}")),
                 "unexpected message: {}",
                 r.display_message()
             );
@@ -366,7 +366,7 @@ fn handshake_ok_and_version_mismatch_reject() {
     assert_eq!(buf[4], 4, "readable by the old client");
     buf[4] = PROTO_VERSION;
     match Packet::decode(&buf[..n]).unwrap().payload {
-        Payload::Refuse(r) => assert!(r.message.contains("0.20.0 or newer"), "{}", r.message),
+        Payload::Refuse(r) => assert!(r.message.contains(vicelink_mp_proto::MP_VERSION), "{}", r.message),
         other => panic!("expected Refuse, got {other:?}"),
     }
     assert_eq!(handle.roster().len(), 0);

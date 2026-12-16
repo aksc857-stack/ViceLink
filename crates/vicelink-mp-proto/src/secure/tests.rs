@@ -274,13 +274,13 @@ fn version_mismatch_is_a_clear_refusal_both_ways() {
     as_v5[4] = PROTO_VERSION;
     let Payload::Refuse(r) = Packet::decode(&as_v5).unwrap().payload else { panic!() };
     assert_eq!(r.reason, RefuseReason::VersionMismatch);
-    assert!(r.message.contains("0.20.0 or newer"), "{}", r.message);
+    assert!(r.message.contains(crate::MP_VERSION) && r.message.len() <= crate::MAX_REASON_BYTES, "{}", r.message);
     assert!(matches!(srv.on_datagram(addr(1), &old_hello, now), ServerInbound::Drop(_)), "told once per cooldown");
 
     // A new client meeting an old server: the old server's v4 refusal becomes our message.
     let mut cli = ClientHandshake::new().unwrap();
     match cli.on_datagram(&bytes) {
-        ClientStep::Refused(m) => assert!(m.contains("older Vice Link (protocol v4)") && m.contains("0.20.0"), "{m}"),
+        ClientStep::Refused(m) => assert!(m.contains("older Vice Link (protocol v4)") && m.contains(crate::MP_VERSION), "{m}"),
         other => panic!("{other:?}"),
     }
     let mut newer = bytes.clone();

@@ -38,6 +38,26 @@ pub const HIT_CHECK_WINDOW: Duration = Duration::from_millis(500);
 const MIN_REPORTED_DAMAGE: f32 = 1.0;
 
 static HOST_PVP: AtomicBool = AtomicBool::new(false);
+/// Until when another player's mirrored rocket may still blow up here (0.22.0).
+static BLAST_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long after a mirrored rocket is fired its blast is not ours to report: the rocket's
+/// flight plus the blast.
+pub const MIRRORED_BLAST_WINDOW: Duration = Duration::from_secs(4);
+
+/// Another player's rocket was fired here from their copy (a real rocket, so cars, people and
+/// sound match). Its shooter's game reports whom it hit; until [`MIRRORED_BLAST_WINDOW`] ends,
+/// damage it does here is not sent again and our own player ignores explosions.
+pub fn note_mirrored_blast(now: Instant) {
+    *BLAST_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) = Some(now + MIRRORED_BLAST_WINDOW);
+}
+
+/// The body we made ignore explosions (0 = none). Kept outside [`CombatState`] so a reset can
+/// never leave a player proof for good.
+pub static EXPLOSION_PROOF_BODY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn mirrored_blast_active(now: Instant) -> bool {
+    BLAST_UNTIL.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| now < t)
+}
 static SESSION_PVP: AtomicBool = AtomicBool::new(false);
 /// Per-player score shared with the UI thread (Players page).
 static SCORES: Mutex<Option<HashMap<u16, Score>>> = Mutex::new(None);
@@ -133,6 +153,20 @@ pub const COPY_HEALTH_POOL: f32 = 2000.0;
 /// Largest share of the victim's max health one hit may take. GTA takedowns and the copy dying at
 /// once sent the whole bar (1.0.2 test: "hit for 130", "took 130 damage 127->0").
 pub const MAX_HIT_SHARE: f32 = 0.4;
+
+/// Share of our max health a fist or melee blow must take to knock us down (0.22.0).
+pub const KNOCKDOWN_SHARE: f32 = 0.3;
+
+/// Bare fists take half (0.22.0): the shooter measures a punch on a copy, which the game treats
+/// as a person in the street (a 150-health body loses 30-40 a punch); three punches killed a
+/// player in the 0.21.0 test. Other weapons are unchanged.
+pub fn fist_damage(damage: u16, weapon_hash: u32) -> u16 {
+    if weapon_hash != 0 && crate::weapons::class_of(weapon_hash) == Some(crate::weapons::WeaponClass::Unarmed) {
+        damage.div_ceil(2).max(1)
+    } else {
+        damage
+    }
+}
 
 /// Damage the shooter measured on the copy (whose max health is `copy_max`), as damage on the
 /// victim's real bar (`victim_max`): copies of NPC models have other max health than the player.
@@ -518,7 +552,7 @@ impl CombatState {
         }
         // Victim-side cap: also protects against older shooters that do not scale.
         let cap = if self.local_max_health >= 1.0 { (self.local_max_health * MAX_HIT_SHARE).round() as u16 } else { damage };
-        let damage = damage.min(cap.max(1));
+        let damage = fist_damage(damage.min(cap.max(1)), weapon_hash);
         self.counters.hits_received += 1;
         self.counters.damage_taken += u32::from(damage);
         self.pending_damage += f32::from(damage);
@@ -555,12 +589,23 @@ impl CombatState {
     }
 
     /// Whether a hit of `damage` from `weapon_hash` should knock us down: a hard fist or melee
-    /// blow (at least a quarter of our health, or one that leaves under a third). Guns never do.
+    /// blow, at least [`KNOCKDOWN_SHARE`] of our health. Guns never do. 0.21.0 also knocked down
+    /// any blow that left under a third: in the test every punch knocked the player down and
+    /// they could never hit back ("the fist fight never shows, I only die from it").
     pub fn knocks_down(&self, damage: f32, weapon_hash: u32, hp_after: f32) -> bool {
         matches!(crate::weapons::class_of(weapon_hash), Some(crate::weapons::WeaponClass::Unarmed | crate::weapons::WeaponClass::Melee))
             && hp_after > 0.0
             && self.local_max_health >= 1.0
-            && (damage >= self.local_max_health * 0.25 || hp_after < self.local_max_health / 3.0)
+            && damage >= self.local_max_health * KNOCKDOWN_SHARE
+    }
+
+    /// Whether our own recent shot or punch explains a health drop of `drop` on a copy (the same
+    /// rule [`Self::copy_health_sample`] uses when the game's "damaged by" record is missing).
+    /// The zone-owner path leaves such drops to the PvP path: 0.21.0 sent one punch both ways.
+    pub fn our_recent_attack(&self, now: Instant, within_melee_range: bool, drop: f32) -> bool {
+        let window = if drop >= EXPLOSIVE_MIN_DROP { EXPLOSIVE_ATTRIBUTION_WINDOW } else { SHOT_ATTRIBUTION_WINDOW };
+        let recent = |t: Option<(Instant, u32)>| t.is_some_and(|(at, _)| now.saturating_duration_since(at) <= window);
+        recent(self.last_local_shot) || (within_melee_range && recent(self.last_local_melee))
     }
 
     /// Player id of the last hit we took.
@@ -834,6 +879,26 @@ mod tests {
         assert_eq!(b[&3], Score { kills: 1, deaths: 1 });
         assert!(!b.contains_key(&4));
         assert!(board_revision() > rev);
+    }
+
+    #[test]
+    fn fists_take_half_and_knock_down_only_hard_blows() {
+        const FISTS: u32 = 0x5595_784f;
+        const ES9: u32 = 0x362c_337e;
+        assert_eq!(fist_damage(31, FISTS), 16);
+        assert_eq!(fist_damage(1, FISTS), 1);
+        assert_eq!(fist_damage(31, ES9), 31, "guns unchanged");
+        assert_eq!(fist_damage(31, 0), 31, "unknown weapon unchanged");
+        let mut c = CombatState::default();
+        c.local_max_health = 115.0;
+        assert!(!c.knocks_down(16.0, FISTS, 20.0), "a normal punch at low health no longer knocks down");
+        assert!(c.knocks_down(40.0, FISTS, 50.0));
+        assert!(!c.knocks_down(40.0, ES9, 50.0));
+        let t0 = Instant::now();
+        c.note_local_melee(t0, FISTS);
+        assert!(c.our_recent_attack(t0 + Duration::from_millis(500), true, 30.0));
+        assert!(!c.our_recent_attack(t0 + Duration::from_millis(500), false, 30.0), "too far for a punch");
+        assert!(!c.our_recent_attack(t0 + Duration::from_secs(2), true, 30.0));
     }
 
     #[test]

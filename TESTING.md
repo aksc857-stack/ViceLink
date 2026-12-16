@@ -142,6 +142,18 @@ Play together for 30 seconds or more at each step (the log writes its `[smooth]`
 - [ ] Crash the car, shoot out a window, then repair it. Do both screens show the same damage?
 - [ ] A rocket or a grenade, if you have one. Known: not shared yet; the log says `[projectile]`.
 
+## 6f. The fixes from the first two-player test (0.22.0, two players)
+
+Both players on 0.22.0. Both send logs with `/sendlogs` at the end.
+
+- [ ] Both logs show `[pose] skeleton-build hooks installed`. If one says "in front of another mod's hook", write which mods you run.
+- [ ] Each spawns a car: does the other one see it (not only the name and health)? Look for `[sync_vehicles] spawning copy` in the log.
+- [ ] One dies and respawns: is there a frozen body next to them? Do they keep their clothes and hair?
+- [ ] Fist fight: does each punch show, take a fair part of the health, and only hard blows knock you down?
+- [ ] Fire a rocket near the other player and near cars: does the other one see and hear it? Does the damage match on both screens? Look for `[projectile]` lines.
+- [ ] Damage a car door with gunfire, then drive: does the door stay steady on the other screen?
+- [ ] Get in a car while the other one watches: does the copy sit down quickly, not ride on the roof?
+
 ## 7. A good report
 
 ```

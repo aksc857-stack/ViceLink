@@ -182,6 +182,10 @@ fn vehicle_spawn_give_up(a: &mut Attempts, now: Instant) -> Option<String> {
 /// Maximum number of recent ordered states kept per remote `net_id`.
 pub const STATE_BUFFER_CAP: usize = 8;
 
+/// 0.22.0: most car copies made in a minute. The 0.20.1 crash came after about 190 in 3 minutes
+/// (63 a minute); normal play with a few players makes a handful.
+pub const COPY_SPAWNS_PER_MIN: usize = 40;
+
 /// Interval between periodic `sync_vehicles` diagnostic counter log summaries.
 const DIAG_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -1955,6 +1959,10 @@ pub struct VehiclesModule {
     pool_wait: bool,
     /// Since when copies wait for Pool memory (for the "resume" log line).
     pool_wait_since: Option<std::time::Instant>,
+    /// 0.22.0: when the last car copies were made (at most [`COPY_SPAWNS_PER_MIN`] a minute).
+    spawn_times: std::collections::VecDeque<std::time::Instant>,
+    /// The spawn limit is holding copies back (logged on change).
+    spawn_limited: bool,
     apply_opts: ApplyVehicleOptions,
     radio: RadioController,
 
@@ -2025,6 +2033,8 @@ impl VehiclesModule {
             spawner: VehicleSpawner::new(),
             pool_wait: false,
             pool_wait_since: None,
+            spawn_times: std::collections::VecDeque::new(),
+            spawn_limited: false,
             apply_opts: ApplyVehicleOptions::default(),
             radio: RadioController::new(),
             game_thread_id: None,
@@ -4366,7 +4376,25 @@ impl VehiclesModule {
                     self.log_info(ctx.logger, &line);
                 }
             }
-            if let Some(&(net_id, _)) = want_spawn.first().filter(|_| !self.spawner.backlogged() && !self.pool_wait)
+            for line in vicelink_game::vehicle::take_door_notes() {
+                self.log_info(ctx.logger, line);
+            }
+            // 0.22.0: the crash pattern (about 190 copies made and dropped in 3 minutes) is held
+            // back by a rate, which works whatever the Pool figure says.
+            while self.spawn_times.front().is_some_and(|t| ctx.now.saturating_duration_since(*t) >= std::time::Duration::from_secs(60)) {
+                self.spawn_times.pop_front();
+            }
+            let limited = !want_spawn.is_empty() && self.spawn_times.len() >= COPY_SPAWNS_PER_MIN;
+            if limited != self.spawn_limited {
+                self.spawn_limited = limited;
+                let line = if limited {
+                    format!("[sync_vehicles] new car copies wait: {COPY_SPAWNS_PER_MIN} were made in the last minute ({} waiting)", want_spawn.len())
+                } else {
+                    "[sync_vehicles] car copies resume: under the per-minute limit again".to_owned()
+                };
+                self.log_info(ctx.logger, &line);
+            }
+            if let Some(&(net_id, _)) = want_spawn.first().filter(|_| !self.spawner.backlogged() && !self.pool_wait && !limited)
                 && let Some((model, pos, rot)) = self.remotes.get(&net_id).and_then(|rv| {
                     let latest = rv.buffer.latest()?;
                     Some((rv.model, latest.state.pos, latest.state.rot))
@@ -4385,6 +4413,7 @@ impl VehiclesModule {
                     rot,
                     SpawnPurpose::Player,
                 );
+                self.spawn_times.push_back(ctx.now);
                 match result {
                     SpawnResult::PendingAsync { req_id } => {
                         if let Some(rv) = self.remotes.get_mut(&net_id) {

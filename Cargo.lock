@@ -1051,14 +1051,14 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vicelink-diag"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "vicelink-game"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "vicelink-diag",
  "windows-sys",
@@ -1066,7 +1066,7 @@ dependencies = [
 
 [[package]]
 name = "vicelink-hookhub"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "tracing",
  "windows",
@@ -1075,11 +1075,11 @@ dependencies = [
 
 [[package]]
 name = "vicelink-icons"
-version = "0.21.0"
+version = "0.22.0"
 
 [[package]]
 name = "vicelink-master"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "axum",
  "serde",
@@ -1092,7 +1092,7 @@ dependencies = [
 
 [[package]]
 name = "vicelink-mp"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "axum",
  "serde",
@@ -1114,7 +1114,7 @@ dependencies = [
 
 [[package]]
 name = "vicelink-mp-proto"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "chacha20poly1305",
  "getrandom",
@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "vicelink-mp-server"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "argon2",
  "ed25519-dalek",
@@ -1142,14 +1142,14 @@ dependencies = [
 
 [[package]]
 name = "vicelink-mp-ui"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "vicelink-report"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "chacha20poly1305",
  "getrandom",

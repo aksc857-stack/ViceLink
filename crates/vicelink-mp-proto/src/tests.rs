@@ -83,11 +83,11 @@ fn header_layout_and_version_mismatch() {
 
     // VLMP newer version -> VersionMismatch with readable message
     let mut newer = raw.clone();
-    newer[4] = 7;
+    newer[4] = PROTO_VERSION + 1;
     let err = Packet::decode(&newer).unwrap_err();
-    assert_eq!(err, DecodeError::VersionMismatch { found: 7, expected: PROTO_VERSION });
+    assert_eq!(err, DecodeError::VersionMismatch { found: PROTO_VERSION + 1, expected: PROTO_VERSION });
     let msg = err.to_string();
-    assert!(msg.contains("v7") && msg.contains("v6"), "unexpected message: {msg}");
+    assert!(msg.contains(&format!("v{}", PROTO_VERSION + 1)) && msg.contains(&format!("v{PROTO_VERSION}")), "unexpected message: {msg}");
 
     // VLMP older version
     let mut older = raw.clone();

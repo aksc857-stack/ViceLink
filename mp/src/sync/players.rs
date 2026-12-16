@@ -479,10 +479,6 @@ struct PendingDespawn {
     not_before: Option<Instant>,
 }
 
-/// 0.21.0: when a dead player comes back, their dead copy stays this long as the body (before,
-/// it was deleted in the frame they revived, so nobody saw a body after a death).
-const CORPSE_KEEP: Duration = Duration::from_secs(5);
-
 /// Built-in `players` [`SyncModule`] bridging `mp-net` and `vicelink_game::ped`.
 pub struct PlayerSyncModule {
     logger: Option<LogHandle>,
@@ -525,7 +521,7 @@ pub struct PlayerSyncModule {
     local_pose_rig: Option<(u64, usize, u32, Vec<Option<usize>>)>,
     local_pose_places: LocalPlaces,
     /// The skeleton-build hooks ([`crate::pose::frame`]): tried once, the answer kept.
-    frame_hooks: Option<Result<(), &'static str>>,
+    frame_hooks: Option<Result<String, String>>,
     pose_sender: PoseSender,
 
     // Remote players, async model book, per-frame order budget, looks queue, and pools
@@ -892,7 +888,10 @@ fn resolve_seat_vehicle(w: &crate::sync::world::SyncWorld, net_id: u32) -> Optio
 /// shooting reads stay false (1.0.2 tests: they never fired). Sets BOTH the discrete flag (local
 /// combat) and `flags`, the field `to_wire_state` sends (0.3.0 set only the first: no remote shots).
 fn mark_local_shooting(local: &mut vicelink_game::ped::LocalPedState, attack: bool) {
-    if attack && crate::weapons::fires_bullets(local.weapon_hash) {
+    // 0.22.0: rockets too (each one counted from the clip, then fired from our copy elsewhere).
+    // Thrown weapons stay out: they have no clip to count from.
+    let launcher = crate::weapons::class_of(local.weapon_hash) == Some(crate::weapons::WeaponClass::Launcher);
+    if attack && (crate::weapons::fires_bullets(local.weapon_hash) || launcher) {
         local.discrete_flags.set(DiscreteFlags::SHOOTING, true);
         local.flags |= ped_flag::SHOOTING;
     }
@@ -1715,16 +1714,21 @@ impl SyncModule for PlayerSyncModule {
                             }
                             if self.frame_hooks.is_none() {
                                 let r = crate::pose::frame::install(ctx.title_base);
-                                self.log_info(ctx.logger, match r {
-                                    Ok(()) => "[pose] skeleton-build hooks installed (poses are written where the game builds the skeleton)".to_owned(),
-                                    Err(why) => format!("[pose] skeleton-build hooks not installed: {why}; poses stay off"),
+                                self.log_info(ctx.logger, match &r {
+                                    Ok(how) => format!("[pose] skeleton-build hooks installed (poses are written where the game builds the skeleton): {how}"),
+                                    Err(why) => format!("[pose] skeleton-build hooks not installed: {why}; other players' poses are not shown here, ours are still sent (fixed bone list)"),
                                 });
                                 self.frame_hooks = Some(r);
                             }
                             let sending_set = match (&self.local_pose_rig, self.local_pose_bone_set.as_ref()) {
-                                (Some((skel, shared, print, _)), Some(fallback)) if self.frame_hooks == Some(Ok(())) => {
+                                // 0.22.0: without our hooks the rig is never learned and the fixed
+                                // list goes (0.21.0 sent nothing then); receivers write the bones
+                                // their own game showed to be animated.
+                                (Some((skel, shared, print, _)), Some(fallback)) => {
                                     let bones = crate::pose::frame::rig_bones(*print, *shared);
-                                    crate::pose::frame::learn_own(*skel, bones.clone());
+                                    if matches!(self.frame_hooks, Some(Ok(_))) {
+                                        crate::pose::frame::learn_own(*skel, bones.clone());
+                                    }
                                     Some(local_pose_bone_set(*print, &bones, &fallback.bone_indices))
                                 }
                                 _ => None,
@@ -1935,8 +1939,9 @@ impl SyncModule for PlayerSyncModule {
                 // Zone owner (0.18.0): our people may shoot this follower's copy; that damage is theirs.
                 let npc_hits = !remote_is_dead && crate::sync::world::with_world(|w| w.zone_sharing) == Some(true);
                 tick_copy_armour(&mut self.combat, log, gt, &ped_ctx, player_id, name, copy_ped, copy_ent_id, pvp, npc_hits);
+                let near = dist_3d(self.local_pos, sampled.state.pos) <= crate::sync::combat::MELEE_RANGE_M;
                 if npc_hits {
-                    tick_copy_npc_hits(&mut self.combat, log, gt, &ped_ctx, player_id, (copy_ped, self.local_entity), pvp, ctx);
+                    tick_copy_npc_hits(&mut self.combat, log, gt, &ped_ctx, player_id, (copy_ped, self.local_entity), (pvp, near), ctx);
                 }
                 if !remote_is_dead {
                     tick_copy_weapon(
@@ -1954,8 +1959,6 @@ impl SyncModule for PlayerSyncModule {
                     }
                 }
                 if pvp {
-                    let near = dist_3d(self.local_pos, sampled.state.pos)
-                        <= crate::sync::combat::MELEE_RANGE_M;
                     if let Some(bone) = tick_copy_combat(&mut self.combat, log, gt, &ped_ctx, player_id, (copy_ped, self.local_entity), near, ctx)
                         && let Some(remote) = self.remotes.get_mut(&player_id)
                     {
@@ -2058,20 +2061,10 @@ impl SyncModule for PlayerSyncModule {
                     self.looks_queue.cancel_ped(old_entity);
                 }
                 if let Some(mut old_h) = old_copy {
-                    // The game says the old copy is dead: leave it lying there as the body.
-                    if reason == "remote player revived" && is_copy_ped_dead(gt, ctx.title_base, ctx.rvas, old_h.entity, old_h.entity_id) {
-                        self.log_info(ctx.logger, format!("[players] the body of '{name}' (#{player_id}) stays {} s", CORPSE_KEEP.as_secs()));
-                        self.pending_despawns.push(PendingDespawn {
-                            player_id,
-                            name: name.clone(),
-                            copy: Some(old_h),
-                            exclusive_driver_veh: 0,
-                            reason: "body kept after a death",
-                            not_before: Some(ctx.now + CORPSE_KEEP),
-                        });
-                    } else {
-                        let _ = despawn_player_copy(gt, &ped_ctx, &mut old_h);
-                    }
+                    // 0.22.0: no body kept after a death. 0.21.0 kept the old copy 5 s; players
+                    // saw it standing, alive and frozen, beside the respawned player almost every
+                    // time (the copy only dies in our game when the revive comes).
+                    let _ = despawn_player_copy(gt, &ped_ctx, &mut old_h);
                 }
                 with_world(|w| {
                     w.player_copies.insert(player_id, PlayerCopy { entity: 0 });
@@ -2486,6 +2479,7 @@ impl SyncModule for PlayerSyncModule {
             let mut seat_log: Option<String> = None;
             let mut jump_log: Option<String> = None;
             let mut drive_by_log: Option<String> = None;
+            let mut rocket_log: Option<String> = None;
             let mut looks_log: Option<String> = None;
             let mut pose_log: Option<String> = None;
 
@@ -2829,13 +2823,21 @@ impl SyncModule for PlayerSyncModule {
                             remote.enter_task = Some((veh_entity, ctx.now));
                             copy.walk_hold = WalkHold::InVehicle;
                             copy.walker.forget();
-                        } else if !in_by_anim && task_age.is_some_and(|a| a < seat::ENTER_TASK_MAX) {
+                        } else if !in_by_anim
+                            && task_age.is_some_and(|a| a < seat::ENTER_TASK_MAX)
+                            // 0.22.0: the player already sits (0.21.0 test: the copy was still
+                            // climbing, "on top of the car", while the real player drove off).
+                            && !(target.state_id != PedDiscreteState::EnteringVehicle && task_age.is_some_and(|a| a >= seat::ENTER_SEATED_GRACE))
+                        {
                             // Entry animation still playing.
                         } else {
                         if let Some(age) = task_age {
                             remote.enter_task = None;
                             entry_note = Some(if in_by_anim {
                                 format!("[seat] '{}' (#{player_id}): got in with the animation after {:.1} s", remote.name, age.as_secs_f32())
+                            } else if age < seat::ENTER_TASK_MAX {
+                                seat::stop_copy_tasks(gt, &ped_ctx, copy.entity);
+                                format!("[seat] '{}' (#{player_id}): the player sits already, entry cut after {:.1} s, seating the copy", remote.name, age.as_secs_f32())
                             } else {
                                 // Warping mid-task left copies standing in the moving car: stop the task first.
                                 seat::stop_copy_tasks(gt, &ped_ctx, copy.entity);
@@ -3308,6 +3310,18 @@ impl SyncModule for PlayerSyncModule {
                 } else {
                     apply_discrete_state(gt, &ped_ctx, copy, &prev, &target, disc_opts)
                 };
+                if disc_out.bullets_fired > 0
+                    && crate::weapons::class_of(target.weapon_hash) == Some(crate::weapons::WeaponClass::Launcher)
+                {
+                    crate::sync::combat::note_mirrored_blast(ctx.now);
+                    rocket_log = Some(format!(
+                        "[projectile] fired {} rocket(s) of '{}' (#{player_id}) from their copy (weapon {:#x}); explosions here are not reported for {} s",
+                        disc_out.bullets_fired,
+                        remote.name,
+                        target.weapon_hash,
+                        crate::sync::combat::MIRRORED_BLAST_WINDOW.as_secs()
+                    ));
+                }
                 if disc_out.bullets_fired > 0 {
                     self.combat.counters.bullets_mirrored += u32::from(disc_out.bullets_fired);
                     // Logged to match odd-sounding shots against the copy's hand in the next test.
@@ -3622,6 +3636,9 @@ impl SyncModule for PlayerSyncModule {
             if let Some(msg) = drive_by_log {
                 self.log_info(ctx.logger, msg);
             }
+            if let Some(msg) = rocket_log {
+                self.log_info(ctx.logger, msg);
+            }
             if let Some(msg) = teleport_log {
                 self.log_info(ctx.logger, msg);
             }
@@ -3760,10 +3777,10 @@ fn tick_local_combat(
                 combat.local_attack,
                 local.discrete_flags.contains(DiscreteFlags::AIMING),
                 crate::sync::combat::session_pvp(),
-                if matches!(crate::weapons::class_of(local.weapon_hash), Some(crate::weapons::WeaponClass::Launcher | crate::weapons::WeaponClass::Thrown)) {
-                    "; [projectile] rockets and grenades are not shown to others yet"
-                } else {
-                    ""
+                match crate::weapons::class_of(local.weapon_hash) {
+                    Some(crate::weapons::WeaponClass::Launcher) => "; [projectile] each rocket is fired again from our copy in the others' games",
+                    Some(crate::weapons::WeaponClass::Thrown) => "; [projectile] thrown weapons are not shown to others yet",
+                    _ => "",
                 }
             ),
         );
@@ -3774,6 +3791,24 @@ fn tick_local_combat(
         combat.note_local_firing(ctx.now, local.weapon_hash);
     } else if attacking {
         combat.note_local_melee(ctx.now, local.weapon_hash);
+    }
+    // 0.22.0: our player ignores explosions while another player's mirrored rocket flies.
+    {
+        use std::sync::atomic::Ordering;
+        let proof = &crate::sync::combat::EXPLOSION_PROOF_BODY;
+        let want = if crate::sync::combat::mirrored_blast_active(ctx.now) { local.entity } else { 0 };
+        let cur = proof.load(Ordering::Relaxed);
+        if want != cur {
+            // Only the body we control now is touched: an older one may be gone.
+            if cur != 0 && cur == local.entity {
+                vicelink_game::ped::set_explosion_proof(gt, ped_ctx, cur, 0, false);
+            }
+            if want != 0 {
+                vicelink_game::ped::set_explosion_proof(gt, ped_ctx, want, 0, true);
+            }
+            proof.store(want, Ordering::Relaxed);
+            log_line(log, format!("[projectile] our player {} explosions ({})", if want != 0 { "ignores" } else { "takes" }, if want != 0 { "another player's rocket is flying here; its shooter reports the hits" } else { "the rocket window ended" }));
+        }
     }
     let pvp = crate::sync::combat::any_pvp();
     let dead = (local.flags & ped_flag::DEAD) != 0
@@ -4037,6 +4072,13 @@ fn tick_copy_combat(
             _ => false,
         }
     };
+    // A mirrored rocket of another player hit this copy here: its shooter reports it.
+    if !damaged_by_us && crate::sync::combat::mirrored_blast_active(ctx.now) {
+        if cur < max && cur > 0.0 && set_ped_health(gt, ped_ctx, ped, max) {
+            combat.copy_health_reset(player_id, ped, max);
+        }
+        return None;
+    }
     let sample = combat.copy_health_sample(player_id, ped, cur, ctx.now, true, within_melee_range, damaged_by_us);
     if sample.is_none()
         && let Some(prev) = prev
@@ -4135,12 +4177,24 @@ fn tick_copy_npc_hits(
     ped_ctx: &PedContext<'_>,
     player_id: u16,
     (ped, local_ped): (u64, u64),
-    pvp: bool,
+    (pvp, near): (bool, bool),
     ctx: &mut TickCtx<'_>,
 ) {
     let Some((cur, max)) = read_ped_health(ctx.title_base, ctx.rvas, ped) else { return };
     let drop = max - cur.max(0.0);
     if drop < 1.0 {
+        return;
+    }
+    // Ours, by timing: the PvP path reports it (and heals the copy).
+    if pvp && combat.our_recent_attack(ctx.now, near, drop) {
+        return;
+    }
+    // A mirrored rocket of another player blew up here (0.22.0): its shooter's game reports the
+    // hits; this copy's loss here is not news for anyone.
+    if crate::sync::combat::mirrored_blast_active(ctx.now) {
+        if cur > 0.0 && set_ped_health(gt, ped_ctx, ped, max) {
+            combat.copy_health_reset(player_id, ped, max);
+        }
         return;
     }
     let by_us = {

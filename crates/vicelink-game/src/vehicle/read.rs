@@ -361,6 +361,56 @@ pub fn decode_doors_open(ratios: [f32; 6]) -> u8 {
     mask
 }
 
+/// A door opens above this ratio and closes at or below [`DOOR_OPEN_ANGLE_THRESHOLD`]; in between
+/// it keeps its last state (0.22.0).
+pub const DOOR_OPEN_HYSTERESIS: f32 = 0.25;
+/// A door that changes this often within [`DOOR_SWING_WINDOW`] is swinging loose (a damaged door
+/// bouncing while the car moves) and is held open for [`DOOR_SWING_HOLD`].
+pub const DOOR_SWING_TOGGLES: usize = 4;
+pub const DOOR_SWING_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+pub const DOOR_SWING_HOLD: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Steadies the owner's door bits. 0.21.0 log: after rockets, a copy's door bit flipped every
+/// ~300 ms for minutes (open and shut on the other screen) because one threshold had no margin.
+#[derive(Clone, Debug, Default)]
+pub struct DoorFilter {
+    mask: u8,
+    toggles: [std::collections::VecDeque<std::time::Instant>; 6],
+    held_until: [Option<std::time::Instant>; 6],
+}
+
+impl DoorFilter {
+    /// The steady mask for these ratios; `Some(door)` in the second value when a door was just
+    /// found swinging (for the log).
+    pub fn step(&mut self, ratios: [f32; 6], now: std::time::Instant) -> (u8, Option<u8>) {
+        let mut swung = None;
+        for (door, ratio) in ratios.into_iter().enumerate() {
+            let bit = vdoor::bit(door as u8);
+            let was = self.mask & bit != 0;
+            let ratio = if ratio.is_finite() { ratio } else { 0.0 };
+            let open = if was { ratio > DOOR_OPEN_ANGLE_THRESHOLD } else { ratio > DOOR_OPEN_HYSTERESIS };
+            let q = &mut self.toggles[door];
+            while q.front().is_some_and(|t| now.saturating_duration_since(*t) > DOOR_SWING_WINDOW) {
+                q.pop_front();
+            }
+            if open != was {
+                q.push_back(now);
+                if q.len() >= DOOR_SWING_TOGGLES && self.held_until[door].is_none_or(|t| now >= t) {
+                    swung = Some(door as u8);
+                    self.held_until[door] = Some(now + DOOR_SWING_HOLD);
+                }
+            }
+            let held = self.held_until[door].is_some_and(|t| now < t);
+            if open || held {
+                self.mask |= bit;
+            } else {
+                self.mask &= !bit;
+            }
+        }
+        (self.mask, swung)
+    }
+}
+
 /// Reads a vehicle's open-door bitmask (`0..=5`: FL, FR, RL, RR, Hood, Trunk) via
 /// `VEHICLE::GET_VEHICLE_DOOR_ANGLE_RATIO` (`0x04AAC040`, handler `0x04A86410`,
 /// hash `0x098A5D55219FEBD4`), overridable via `rvas.json` key `veh_get_door_angle_ratio_h`.
@@ -389,6 +439,57 @@ pub fn read_vehicle_doors_with_handle(
         *slot = f(&handle, door as i32);
     }
     Some(decode_doors_open(ratios))
+}
+
+/// The six raw door ratios (FL, FR, RL, RR, Hood, Trunk), `None` like
+/// [`read_vehicle_doors_with_handle`].
+fn read_door_ratios(base: u64, rvas: &RvaTable, handle: ScriptHandle) -> Option<[f32; 6]> {
+    let fn_ratio = resolve_rva(rvas, "veh_get_door_angle_ratio_h", RVA_VEH_GET_DOOR_ANGLE_RATIO_H);
+    if base == 0 || fn_ratio == 0 || !handle.is_valid() {
+        return None;
+    }
+    // SAFETY: as in `read_vehicle_doors_with_handle`.
+    let f: extern "system" fn(*const ScriptHandle, i32) -> f32 = unsafe { core::mem::transmute((base + fn_ratio) as usize) };
+    let mut ratios = [0.0f32; 6];
+    for (door, slot) in ratios.iter_mut().enumerate() {
+        *slot = f(&handle, door as i32);
+    }
+    Some(ratios)
+}
+
+/// Door bits of the car `veh` through its [`DoorFilter`] (one per car, on the game thread).
+fn steady_doors(base: u64, rvas: &RvaTable, veh: u64, handle: ScriptHandle) -> Option<u8> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static FILTERS: RefCell<HashMap<u64, DoorFilter>> = RefCell::new(HashMap::new());
+    }
+    let ratios = read_door_ratios(base, rvas, handle)?;
+    let now = std::time::Instant::now();
+    let (mask, swung) = FILTERS.with_borrow_mut(|m| {
+        if m.len() > 64 && !m.contains_key(&veh) {
+            m.clear();
+        }
+        m.entry(veh).or_default().step(ratios, now)
+    });
+    if let Some(door) = swung {
+        let mut notes = DOOR_NOTES.lock().unwrap_or_else(|e| e.into_inner());
+        if notes.len() < 32 {
+            notes.push(format!(
+                "[doors] car {veh:#x} door {door} swings loose (changed {DOOR_SWING_TOGGLES} times in {} s): held open {} s",
+                DOOR_SWING_WINDOW.as_secs(),
+                DOOR_SWING_HOLD.as_secs()
+            ));
+        }
+    }
+    Some(mask)
+}
+
+static DOOR_NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Log lines about swinging doors since the last call.
+pub fn take_door_notes() -> Vec<String> {
+    std::mem::take(&mut *DOOR_NOTES.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Decodes the emergency siren state (`0..=5`) from door-lock component byte
@@ -1347,7 +1448,7 @@ pub fn read_vehicle(
     // Doors open bitmask (`0..=5` incl. bonnet/boot): live angle reader when RVA is available,
     // otherwise caller-supplied fallback (e.g. tracked trainer door open/shut commands).
     let doors_open = handle
-        .and_then(|h| read_vehicle_doors_with_handle(gt, base, rvas, h))
+        .and_then(|h| steady_doors(base, rvas, veh, h))
         .unwrap_or_else(|| opts.doors_open_override.unwrap_or(0))
         & vdoor::STANDARD_MASK;
 
@@ -1960,6 +2061,28 @@ mod tests {
             }
             assert_eq!(IndicatorMode::from_flags(fl), mode);
         }
+    }
+
+    #[test]
+    fn door_filter_keeps_state_between_thresholds_and_holds_a_swinging_door() {
+        let t0 = std::time::Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        let mut f = DoorFilter::default();
+        let fl = |r: f32| [r, 0.0, 0.0, 0.0, 0.0, 0.0];
+        assert_eq!(f.step(fl(0.1), ms(0)).0, 0, "0.1 does not open a closed door");
+        assert_eq!(f.step(fl(0.3), ms(100)).0, vdoor::FRONT_LEFT);
+        assert_eq!(f.step(fl(0.1), ms(200)).0, vdoor::FRONT_LEFT, "0.1 keeps an open door open");
+        assert_eq!(f.step(fl(0.0), ms(300)).0, 0);
+        // Swinging: open, shut, open, shut within 3 s -> held open.
+        let mut f = DoorFilter::default();
+        let mut swung = None;
+        for (i, r) in [0.9f32, 0.0, 0.9, 0.0].into_iter().enumerate() {
+            let (_, s) = f.step(fl(r), ms(i as u64 * 300));
+            swung = swung.or(s);
+        }
+        assert_eq!(swung, Some(0));
+        assert_eq!(f.step(fl(0.0), ms(1500)).0, vdoor::FRONT_LEFT, "held open");
+        assert_eq!(f.step(fl(0.0), ms(7000)).0, 0, "released after the hold");
     }
 
     #[test]
