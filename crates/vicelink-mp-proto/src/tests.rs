@@ -2384,3 +2384,16 @@ fn far_states_roundtrip_and_fit_one_datagram() {
     let parts = FarStatesMsg::split(&vec![one; 40]);
     assert_eq!(parts.iter().map(|m| m.states.len()).collect::<Vec<_>>(), vec![18, 18, 4]);
 }
+
+#[test]
+fn camera_pos_event_roundtrips_both_ways() {
+    for ev in [EventPayload::CameraPos { pos: Some([100.0, -2_500.5, 850.0]) }, EventPayload::CameraPos { pos: None }] {
+        let msg = ReliableEventsMsg { events: vec![ReliableEvent { event_seq: 3, sender_id: 0, payload: ev.clone() }] };
+        let bytes = Packet::new(1, 0, 0, 0, Payload::ReliableEvents(msg.clone())).encode().unwrap();
+        assert_eq!(Packet::decode(&bytes).unwrap().payload, Payload::ReliableEvents(msg));
+        assert_eq!(ev.wire_size(), if matches!(ev, EventPayload::CameraPos { pos: Some(_) }) { 14 } else { 2 });
+    }
+    let nan = EventPayload::CameraPos { pos: Some([f32::NAN, 0.0, 0.0]) };
+    let msg = ReliableEventsMsg { events: vec![ReliableEvent { event_seq: 3, sender_id: 0, payload: nan }] };
+    assert!(Packet::new(1, 0, 0, 0, Payload::ReliableEvents(msg)).encode().is_err());
+}

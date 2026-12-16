@@ -531,6 +531,8 @@ pub struct PlayerSyncModule {
     combat: crate::sync::combat::CombatState,
     /// Our `FriendId` went out this session.
     friend_id_sent: bool,
+    /// Our camera as last told to the server ([`caps::CAMERA_POS`]): where, and when.
+    cam_sent: Option<(Option<[f32; 3]>, Instant)>,
     /// Last logged description of our own outgoing state (`[local]` lines on change).
     last_logged_local_state: Option<String>,
     /// Co-op log: when our own state was last written there.
@@ -599,6 +601,7 @@ impl PlayerSyncModule {
             roster_names: HashMap::new(),
             combat: crate::sync::combat::CombatState::default(),
             friend_id_sent: false,
+            cam_sent: None,
             last_logged_local_state: None,
             coop_local_at: None,
             holding_between_bodies: false,
@@ -989,6 +992,7 @@ impl SyncModule for PlayerSyncModule {
         self.session_active = true;
         self.local_player_id = info.local_player_id;
         self.negotiated_caps = info.negotiated_caps;
+        self.cam_sent = None;
         self.combat.reset(info.local_player_id);
         crate::sync::combat::set_session_pvp(false);
         crate::sync::combat::forget_remote_health(None);
@@ -1551,6 +1555,7 @@ impl SyncModule for PlayerSyncModule {
                 }
                 tick_local_combat(&mut self.combat, &self.roster_names, log, gt, &ped_ctx, &local, ctx);
                 tick_local_race(log, gt, &local, ctx);
+                tick_camera_pos(&mut self.cam_sent, self.negotiated_caps, log, local.pos, ctx);
                 note_local_carried(log, &local, ctx.now);
                 if local.weapon_hash != self.loadout.held {
                     // A weapon left our hand: read the carried list soon, not in up to 3 s.
@@ -4049,6 +4054,44 @@ pub fn release_orphan_race_car(gt: &GameThread, base: u64, rvas: &vicelink_game:
     let h = RACE_ORPHAN_CAR.lock().unwrap_or_else(|e| e.into_inner()).take()?;
     let ok = race_freeze(gt, base, rvas, h, false);
     Some(format!("[race] session ended during the countdown: our car {}", if ok { "let go" } else { "is gone: nothing to let go" }))
+}
+
+/// The camera counts as away from the body farther than this (sky camera, spectating, free cam).
+const CAM_AWAY_M: f32 = 150.0;
+/// It counts as back nearer than this.
+const CAM_BACK_M: f32 = 100.0;
+/// While away, a new place goes out at most this often, and only after it moved this far.
+const CAM_EVERY: Duration = Duration::from_secs(1);
+const CAM_MOVED_M: f32 = 25.0;
+
+/// Tells the server where our camera is while it is far from us (0.23.0, the plan's camera
+/// interest), so the players near the camera come in full detail; and when it is back.
+fn tick_camera_pos(cam_sent: &mut Option<(Option<[f32; 3]>, Instant)>, negotiated_caps: u32, log: Option<&LogHandle>, body: [f32; 3], ctx: &mut TickCtx<'_>) {
+    if negotiated_caps & caps::CAMERA_POS == 0 {
+        return;
+    }
+    let Some(cam) = vicelink_game::camera::read_camera_frame(ctx.title_base, ctx.rvas).map(|f| f.pos) else { return };
+    let dist = |a: [f32; 3], b: [f32; 3]| vicelink_mp_proto::vec3_len(std::array::from_fn(|i| a[i] - b[i]));
+    let away_now = dist(cam, body);
+    let last = cam_sent.and_then(|(p, _)| p);
+    let want = if away_now > CAM_AWAY_M || (last.is_some() && away_now > CAM_BACK_M) { Some(cam) } else { None };
+    let due = match (*cam_sent, want) {
+        (None, None) => false,
+        (None, Some(_)) => true,
+        (Some((None, _)), w) => w.is_some(),
+        (Some((Some(_), _)), None) => true,
+        (Some((Some(p), t)), Some(q)) => ctx.now.saturating_duration_since(t) >= CAM_EVERY && dist(p, q) >= CAM_MOVED_M,
+    };
+    if !due || !ctx.outbound.send_reliable_event(EventPayload::CameraPos { pos: want }) {
+        return;
+    }
+    if want.is_some() != last.is_some() {
+        log_line(log, match want {
+            Some(_) => format!("[players] our camera is {away_now:.0} m from us: the server is told where it is"),
+            None => "[players] our camera is back with us".to_owned(),
+        });
+    }
+    *cam_sent = Some((want, ctx.now));
 }
 
 /// Races (0.23.0): checkpoint claims and "ready" go out; the car is held still during the count,

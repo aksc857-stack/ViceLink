@@ -406,8 +406,9 @@ mod ev_tag {
     pub const NPC_HIT_PLAYER: u8 = 24;
     pub const VEHICLE_RELEASE: u8 = 25;
     pub const VEHICLE_PARKED: u8 = 26;
+    pub const CAMERA_POS: u8 = 27;
     /// Highest known tag; anything above decodes as [`super::EventPayload::Unknown`].
-    pub const LAST_KNOWN: u8 = VEHICLE_PARKED;
+    pub const LAST_KNOWN: u8 = CAMERA_POS;
 }
 
 /// Largest health damage one [`EventPayload::PlayerHit`] may carry.
@@ -488,6 +489,10 @@ pub enum EventPayload {
     /// server keeps the last one for late joiners. Ends with a newer `VehicleState` (the car moves
     /// again), `VehicleRelease`, or the owner leaving.
     VehicleParked(crate::VehicleState),
+    /// Client -> server only (0.23.0, [`crate::caps::CAMERA_POS`]): our camera is far from our
+    /// body (sky camera, spectating) at `Some(pos)`, or back with it (`None`). The server counts
+    /// the nearer of the two when it thins other players' states for us. Never relayed.
+    CameraPos { pos: Option<[f32; 3]> },
     /// Unrecognized future event tag preserved opaquely so older clients ignore it without
     /// breaking the reliable channel and servers can relay it unchanged.
     Unknown { tag: u8, data: Vec<u8> },
@@ -518,6 +523,7 @@ impl EventPayload {
             Self::NpcHitPlayer { .. } => 8,
             Self::VehicleRelease { .. } => 4,
             Self::VehicleParked(s) => crate::VehicleState::BASE_SIZE + usize::from(s.doors_open != 0),
+            Self::CameraPos { pos } => if pos.is_some() { 13 } else { 1 },
             Self::Unknown { data, .. } => data.len(),
         }
     }
@@ -653,6 +659,18 @@ impl EventPayload {
                     return Err(EncodeError::InvalidValue("vehicle release net_id cannot be 0"));
                 }
                 w.u8(ev_tag::VEHICLE_RELEASE).u32(*net_id);
+            }
+            Self::CameraPos { pos } => {
+                w.u8(ev_tag::CAMERA_POS);
+                match pos {
+                    Some(p) if p.iter().all(|v| v.is_finite()) => {
+                        w.u8(1).f32(p[0])?.f32(p[1])?.f32(p[2])?;
+                    }
+                    Some(_) => return Err(EncodeError::NonFiniteFloat),
+                    None => {
+                        w.u8(0);
+                    }
+                }
             }
             Self::VehicleParked(s) => {
                 if s.net_id == 0 || !matches!(s.controls, crate::VehicleControls::None) || s.radio.is_some() {
@@ -795,6 +813,17 @@ impl EventPayload {
                 }
                 Self::VehicleRelease { net_id }
             }
+            ev_tag::CAMERA_POS => match r.u8()? {
+                0 => Self::CameraPos { pos: None },
+                1 => {
+                    let p = [r.f32()?, r.f32()?, r.f32()?];
+                    if !crate::wire::valid_pos(&p) {
+                        return Err(DecodeError::Malformed("camera position out of range"));
+                    }
+                    Self::CameraPos { pos: Some(p) }
+                }
+                _ => return Err(DecodeError::Malformed("camera position flag")),
+            },
             ev_tag::VEHICLE_PARKED => {
                 let s = crate::VehicleState::read(r)?;
                 if s.net_id == 0 || !matches!(s.controls, crate::VehicleControls::None) || s.radio.is_some() {

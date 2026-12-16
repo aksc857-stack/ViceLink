@@ -190,6 +190,8 @@ pub struct Client {
     pub last_state_stamp: (u16, u32),
     /// Far players (0.23.0): when they last went out to this player, and the `seq` of each one sent.
     pub far_sent: (Option<Instant>, HashMap<u16, u16>),
+    /// Where this player's camera is while it is far from their body ([`caps::CAMERA_POS`]).
+    pub cam: Option<[f32; 3]>,
 }
 
 /// Street car states go only to players this near the car (0.23.0).
@@ -198,6 +200,15 @@ pub const TRAFFIC_RELAY_M: f32 = 500.0;
 impl Client {
     pub fn pos(&self) -> Option<[f32; 3]> {
         self.last_state.map(|s| s.pos)
+    }
+
+    /// How far this player sees `p` from: the nearer of their body and their camera (0.23.0).
+    pub fn view_dist(&self, p: [f32; 3]) -> Option<f32> {
+        let body = self.pos().map(|b| vec3_dist(p, b));
+        match (body, self.cam.map(|c| vec3_dist(p, c))) {
+            (Some(b), Some(c)) => Some(b.min(c)),
+            (b, c) => b.or(c),
+        }
     }
 
     /// A state at `pos` from this player: false while a teleport fence drops it. Arriving near
@@ -922,6 +933,7 @@ impl Server {
             fence: None,
             last_state_stamp: (0, 0),
             far_sent: (None, HashMap::new()),
+            cam: None,
         });
         let new_idx = self.clients.len() - 1;
 
@@ -1696,11 +1708,12 @@ impl Server {
                 continue;
             }
             // Far, for a client that takes them in one packet: [`Self::far_states_tick`] sends them.
-            if other.caps & caps::FAR_STATES != 0 && other.pos().is_some_and(|p| vec3_dist(subject_pos, p) > FAR_BATCH_M) {
+            let seen_from = other.view_dist(subject_pos);
+            if other.caps & caps::FAR_STATES != 0 && seen_from.is_some_and(|d| d > FAR_BATCH_M) {
                 continue;
             }
             // Recipients with no position yet get everything.
-            let gap = other.pos().map_or(Duration::ZERO, |p| cfg.state_tiers.min_interval(vec3_dist(subject_pos, p)));
+            let gap = seen_from.map_or(Duration::ZERO, |d| cfg.state_tiers.min_interval(d));
             if !urgent && other.last_state_relay.get(&stream).is_some_and(|&t| now.saturating_duration_since(t) < gap) {
                 continue;
             }
@@ -1757,6 +1770,12 @@ impl Server {
         }
         // Zone states come from the server only.
         delivered.retain(|ev| !matches!(ev.payload, EventPayload::ZoneState { .. }));
+        // Our camera's place is for the server only (0.23.0).
+        delivered.retain(|ev| {
+            let EventPayload::CameraPos { pos } = ev.payload else { return true };
+            self.clients[idx].cam = pos;
+            false
+        });
         // Shared world events (0.18.0): checked, and their side effects kept, before the relay.
         delivered.retain(|ev| self.world_event_accept(sender_id, &ev.payload));
         delivered.retain(|ev| !matches!(&ev.payload, EventPayload::VehicleParked(s) if !self.park_accept(sender_id, s, now)));
@@ -2054,11 +2073,13 @@ impl Server {
             if c.caps & caps::FAR_STATES == 0 || c.far_sent.0.is_some_and(|t| now.saturating_duration_since(t) < FAR_BATCH_EVERY) {
                 continue;
             }
-            let Some(me) = c.pos() else { continue };
+            if c.pos().is_none() {
+                continue;
+            }
             c.far_sent.0 = Some(now);
             let mut batch = Vec::new();
             for (id, zone, pos, st) in &senders {
-                if *id == c.id || *zone != c.zone || vec3_dist(*pos, me) <= FAR_BATCH_M || c.far_sent.1.get(id) == Some(&st.seq) {
+                if *id == c.id || *zone != c.zone || c.view_dist(*pos).is_none_or(|d| d <= FAR_BATCH_M) || c.far_sent.1.get(id) == Some(&st.seq) {
                     continue;
                 }
                 c.far_sent.1.insert(*id, st.seq);
@@ -2975,6 +2996,29 @@ mod tests {
         }))
         .encode()
         .unwrap()
+    }
+
+    #[test]
+    fn a_far_camera_brings_the_players_near_it_in_full() {
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config::default(), t0);
+        for (n, x) in [(1u8, 0.0f32), (2, 3_000.0)] {
+            let _ = srv.on_datagram(addr(n), &hello_bytes(u32::from(n), &format!("P{n}")), t0);
+            let _ = srv.on_datagram(addr(n), &pos_pkt(1, x), t0);
+        }
+        let count = |srv: &mut Server, from: u64| {
+            let mut n = 0;
+            for i in 0..20u16 {
+                let at = t0 + Duration::from_millis(from + u64::from(i) * 33);
+                n += decode_for(&srv.on_datagram(addr(2), &pos_pkt(from as u16 + 2 + i, 3_000.0), at), addr(1)).len();
+            }
+            n
+        };
+        assert_eq!(count(&mut srv, 100), 0, "3 km away: only the once-a-second batch");
+        srv.clients[0].cam = Some([2_990.0, 0.0, 50.0]);
+        assert!(count(&mut srv, 2_000) >= 19, "the camera is right there: every state");
+        srv.clients[0].cam = None;
+        assert_eq!(count(&mut srv, 4_000), 0, "camera back: far again");
     }
 
     #[test]

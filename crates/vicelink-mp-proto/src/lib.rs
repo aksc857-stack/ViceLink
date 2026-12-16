@@ -230,6 +230,9 @@ pub mod caps {
     /// server's far line gets [`crate::PacketType::FarStates`] about once a second, holding the
     /// latest state of every far player, instead of each far player's states one by one.
     pub const FAR_STATES: u32 = 1 << 25;
+    /// Camera position (0.23.0): the client sends [`crate::EventPayload::CameraPos`] while its
+    /// camera is far from its body, and the server sends it full detail near the camera too.
+    pub const CAMERA_POS: u32 = 1 << 26;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY
@@ -256,7 +259,8 @@ pub mod caps {
         | HIT_BONE
         | VEHICLE_PARK
         | RESOURCES
-        | FAR_STATES;
+        | FAR_STATES
+        | CAMERA_POS;
 }
 
 /// Returns `true` if wrapping 16-bit sequence `a` is strictly newer than `b`.
