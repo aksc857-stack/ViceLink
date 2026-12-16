@@ -86,6 +86,8 @@ Console (runs as the owner and can do everything, also to owners; no /login):
   money <player> | inv <player> | give/take <player> cash|bank <amount> | give/take <player> weapon <name>
   save | backup | perf   (perf: load since the last perf: packets, bytes, tick times, CPU)
   scripts | scripts reload | scripts off <name>   (owner scripts, docs/SCRIPTING.md)
+  resources | start <name> | stop <name> | restart <name>   (SixM-style resources in resources/,
+    docs/MODDING.md; restart sends players the new scripts at once; a resource's own commands too)
   sendlogs [note]   (encrypted report for the Vice Link team in reports/; nothing is uploaded)
   mods | mods on <name> | mods off <name>   (scripts start/stop at once; listed mods need a restart)
   restart [seconds] [reason]   (countdown for every player, save, backup, then exit code 75:
@@ -584,9 +586,9 @@ enum Route {
     SendLogs,
     Perf,
     Stop,
-    /// Run on the server thread as admin ([`CONSOLE_SERVER_COMMANDS`]).
+    /// Run on the server thread as admin ([`CONSOLE_SERVER_COMMANDS`], resources and their
+    /// commands); the server answers an unknown one itself.
     Server,
-    Unknown,
 }
 
 fn route(line: &str) -> Route {
@@ -600,10 +602,13 @@ fn route(line: &str) -> Route {
         "invite" => Route::Invite,
         "sendlogs" => Route::SendLogs,
         "perf" => Route::Perf,
+        // `stop <resource>` stops one resource; `stop` alone stops the server.
+        "stop" if line.split_whitespace().nth(1).is_some() => Route::Server,
         "stop" | "quit" | "exit" => Route::Stop,
-        "scripts" => Route::Server,
+        "scripts" | "resources" | "refresh" | "start" | "ensure" => Route::Server,
         c if CONSOLE_SERVER_COMMANDS.contains(&c) => Route::Server,
-        _ => Route::Unknown,
+        // A resource's own command (`register_command`); the server says when none has it.
+        _ => Route::Server,
     }
 }
 
@@ -727,7 +732,6 @@ impl Console<'_> {
                     out(&r);
                 }
             }
-            Route::Unknown => out(&format!("Unknown command: {} (type 'help')", line.split_whitespace().next().unwrap_or(""))),
         }
         false
     }
@@ -810,8 +814,9 @@ mod tests {
         for cmd in ["ban Bob", "unban bob", "bans", "say hi", "announce hi", "give Bob cash 5", "take Bob bank 5", "inv Bob", "money Bob", "kick Bob", "save", "update-notice 60 New version", "update-cancel", "staff add 3 helper", "audit", "undo 4", "reports", "player 2", "password abc", "scripts", "scripts reload", "scripts off welcome", "backup", "restart", "restart 30 New map", "shutdown 10", "cancel", "mods", "mods on welcome", "mods off Example Menu"] {
             assert_eq!(route(cmd), Route::Server, "{cmd}");
         }
-        assert_eq!(route("w Bob hi"), Route::Unknown);
-        assert_eq!(route("login pw"), Route::Unknown);
+        for cmd in ["resources", "start hello", "stop hello", "restart hello", "demohello", "w Bob hi"] {
+            assert_eq!(route(cmd), Route::Server, "{cmd}");
+        }
         assert_eq!(loggable("password s3cret pw"), "password <hidden>");
         assert_eq!(loggable("say hi"), "say hi");
     }

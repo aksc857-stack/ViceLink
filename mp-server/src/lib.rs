@@ -23,6 +23,7 @@ pub mod logging;
 pub mod perf;
 pub mod registry;
 pub mod release;
+pub mod resources;
 pub mod scripts;
 pub mod report;
 pub mod run_log;

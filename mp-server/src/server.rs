@@ -49,6 +49,7 @@ mod numbers;
 mod query_limit; // browser queries per IP (0.20.0)
 mod staff;
 mod script_hooks; // owner scripts (Phase 7): every hook below is one `scripts_*` call
+mod resource_hooks; // SixM-style Luau resources (docs/MODDING.md): the `res_*` calls
 mod weapon_names;
 mod zone; // parts of the world for races (0.21.0)
 mod race; // races (0.21.0)
@@ -261,6 +262,10 @@ pub struct Server {
     players: numbers::PlayerBook,
     /// Owner scripts (`scripts/*.wasm`, docs/SCRIPTING.md).
     scripts: crate::scripts::ScriptHost,
+    /// SixM-style resources (`resources/<name>/resource.toml`, docs/MODDING.md).
+    resources: crate::resources::ResourceHost,
+    /// Console lines resources asked for with `execute`, run a few a tick.
+    res_console_queue: Vec<String>,
     /// Browser queries answered per IP and per second (0.20.0).
     info_limit: query_limit::QueryLimit,
 }
@@ -329,8 +334,12 @@ impl Server {
             cfg.logger.info(format!("[gate] server rules: {} lines, version {}", rules.text().lines().count(), rules.version()));
         }
         let scripts = crate::scripts::ScriptHost::new(cfg.scripts_dir.clone(), cfg.scripts.clone(), cfg.logger.clone(), now);
+        let mut resources = crate::resources::ResourceHost::new(cfg.resources_dir.clone(), cfg.resources_dir.as_ref().map(|d| d.with_file_name("data").join("db")), cfg.logger.clone());
+        resources.start_all();
         Self {
             scripts,
+            resources,
+            res_console_queue: Vec::new(),
             staff,
             audit_log: audit::AuditLog::load(cfg.audit_file.clone()),
             reports: audit::Reports::load(cfg.reports_file.clone()),
@@ -981,6 +990,7 @@ impl Server {
         out.extend(self.send_role(id, now));
         out.extend(self.gate_next(id, now));
         out.extend(self.scripts_on_join(id, now));
+        out.extend(self.res_on_join(id, now));
 
         out
     }
@@ -1699,7 +1709,10 @@ impl Server {
         // Shared world events (0.18.0): checked, and their side effects kept, before the relay.
         delivered.retain(|ev| self.world_event_accept(sender_id, &ev.payload));
         delivered.retain(|ev| !matches!(&ev.payload, EventPayload::VehicleParked(s) if !self.park_accept(sender_id, s, now)));
-        let (delivered, script_out) = self.scripts_on_events(sender_id, delivered, now);
+        // Resource lines are taken out first: they are for the server, never chat.
+        let (delivered, res_out) = self.res_on_events(sender_id, delivered, now);
+        let (delivered, mut script_out) = self.scripts_on_events(sender_id, delivered, now);
+        script_out.extend(res_out);
         let died = delivered.iter().any(|ev| matches!(ev.payload, EventPayload::Death { .. }));
         self.count_deaths(sender_id, &delivered);
         // Chat commands are answered by the server, never relayed (0.5.0).
@@ -2035,6 +2048,7 @@ impl Server {
         let race_key = leaving.number_key.clone().unwrap_or_else(|| format!("name:{}", leaving.name.to_lowercase()));
         out.extend(self.race_on_leave(leaving.id, race_key, now));
         out.extend(self.scripts_on_leave(leaving.id, now));
+        out.extend(self.res_on_leave(&leaving, now));
 
         out
     }
@@ -2123,6 +2137,7 @@ impl Server {
         out.extend({ let _s = D.step("srv.npc"); self.npc_tick(now) });
         out.extend({ let _s = D.step("srv.restart"); self.restart_tick(now) });
         out.extend({ let _s = D.step("srv.scripts"); self.scripts_tick(now) });
+        out.extend({ let _s = D.step("srv.resources"); self.res_tick(now) });
         out.extend({ let _s = D.step("srv.park"); self.park_tick(now) });
         let now_ms = self.server_time_ms_u64(now);
 
@@ -2197,6 +2212,8 @@ impl Server {
 
     /// Notifies all connected clients of server shutdown and clears session state.
     pub fn stop_all(&mut self, now: Instant) -> Vec<Datagram> {
+        // Resources save on `resource_stopping` (their lines to players are dropped with the Bye).
+        let _ = self.res_stop_all(now);
         let now_ms = self.server_time_ms_u64(now);
         let mut out = Vec::with_capacity(self.clients.len());
         for c in &mut self.clients {

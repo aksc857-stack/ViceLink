@@ -1,0 +1,15 @@
+[package]
+name = "vicelink-luau"
+description = "SixM-style resource scripts: sandboxed Luau, one VM per resource, with events, timers and commands. Taken from SixM's sixm-script crate (GPL-3.0-or-later)."
+version = "0.22.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+data-encoding = "2.11.1"
+mlua = { version = "0.12.3", features = ["luau", "serialize"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+toml = "1.2.3"

@@ -93,15 +93,15 @@ store).
 
 These hold for every Vice Link version and every future API:
 
-1. **Server code stays on the server.** Scripts and game modes run only inside the server. A
-   player's game never downloads or runs code from any server, whatever the server says.
-2. **Players only receive data**: text, positions, numbers, names, and in the future markers,
-   menus or blips, all drawn by the Vice Link mod itself with size limits. A bad server can show
-   wrong text, never take over a player's PC.
+1. **Wasm scripts stay on the server.** The `.wasm` scripts on this page run only inside the server.
+2. **Code a player's game runs is sandboxed.** A server may send its players the client scripts of
+   its [resources](MODDING.md) (Luau, as SixM does). They run in SixM's sandbox: no files, no network,
+   no processes, 64 MiB and 100 ms a call, and only the functions listed in MODDING.md. A bad server
+   can show wrong text or ask for a wrong teleport, never read or change the player's PC.
 3. **Ownership lives on the server**: money, items, cars and homes a script gives are stored by the
-   server, so a player cannot fake them.
+   server, so a player cannot fake them. A server checks every event a player's script sends.
 4. A mod listed by a server (name, page, SHA-256) is **information** for players; Vice Link never
-   downloads or installs it.
+   downloads or installs a DLL.
 
 ## Updates and compatibility
 
@@ -119,6 +119,9 @@ These hold for every Vice Link version and every future API:
 |:--|:--|:--|
 | 1 | 0.20.0 | Everything on this page except `on_race`. |
 | 2 | 0.20.3 | `on_race`: races opening, starting, checkpoints, finishes and ends. |
+
+The Wasm API is unchanged by SixM-style resources: those are Luau scripts in `resources/` with
+SixM's own API, described in [MODDING.md](MODDING.md).
 
 ## The ABI
 

@@ -26,12 +26,15 @@ sha2 = "0.10"
 # Server accounts (0.20.0): Argon2id password hashes (RustCrypto, reviewed; no home-made crypto).
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
 # Server scripts (docs/SCRIPTING.md): a pure-Rust Wasm interpreter with fuel metering, no JIT.
+# SixM-style resources (docs/MODDING.md): Luau scripts (SixM's sandbox) and a SQLite file each.
+vicelink-luau = { path = "../crates/vicelink-luau", optional = true }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "hooks", "limits"], optional = true }
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"], optional = true }
 
 [features]
 default = ["scripts"]
 # Owner scripts in a Wasm sandbox. In-process hosts (the mod) can turn it off with default-features = false.
-scripts = ["dep:wasmi"]
+scripts = ["dep:wasmi", "dep:vicelink-luau", "dep:rusqlite"]
 
 [dev-dependencies]
 wat = "1.264"

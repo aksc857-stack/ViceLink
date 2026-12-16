@@ -325,6 +325,7 @@ impl SessionDriver {
 
         let Some(queues) = self.queues.as_ref() else {
             // After Leave there is no connection: the wind-down ticks still have to run.
+            crate::resources::stop_all();
             self.wind_down_tick(game, title_base, rvas, budget, profiler, now, dt_secs);
             return;
         };
@@ -435,6 +436,7 @@ impl SessionDriver {
                     self.session.on_rtt_sample(rtt_ms, clock_offset_ms);
                 }
                 NetEvent::PlayerJoined { player_id, name } => {
+                    crate::resources::on_player(true, player_id, &name);
                     if let Some(change) = self.session.on_player_joined(player_id, name) {
                         self.registry.on_roster_change(&change, &self.session.roster);
                         if let Some(prof) = profiler {
@@ -452,6 +454,7 @@ impl SessionDriver {
                     name,
                     reason,
                 } => {
+                    crate::resources::on_player(false, player_id, &name);
                     if let Some(change) = self.session.on_player_left(player_id, name, reason) {
                         self.registry.on_roster_change(&change, &self.session.roster);
                         if let Some(prof) = profiler {
@@ -500,6 +503,10 @@ impl SessionDriver {
                             other => format!("{other:?}"),
                         };
                         l.coop(format!("[coop] server event: {what}"));
+                    }
+                    // SixM-style resources (docs/MODDING.md): their lines, and server notices for them.
+                    if crate::resources::on_notice(&notice, self.logger.as_ref(), now) {
+                        continue;
                     }
                     // Join gate (0.20.0): the rules or the account form; never logs what is typed.
                     if crate::gate::on_notice(&notice) {
@@ -684,6 +691,14 @@ impl SessionDriver {
             self.state_scratch.clear();
             return;
         }
+
+        // Resource client scripts: typed commands, `tick`, timers.
+        crate::resources::tick(
+            (self.session.local_player_id != 0).then(|| (self.session.local_player_id, self.session.local_player_name.clone())),
+            self.session.roster.iter().filter(|p| p.id != self.session.local_player_id).map(|p| (p.id, p.name.clone())).collect(),
+            self.session.rtt_ms,
+            now,
+        );
 
         // 3. Dispatch unreliable decoded state messages to SyncRegistry.
         if self.session.is_connected() {

@@ -364,6 +364,9 @@ pub struct Config {
     pub scripts: Vec<String>,
     /// The `scripts` folder next to `server.ini`; `None` = no scripts (in-process hosts).
     pub scripts_dir: Option<PathBuf>,
+    /// The `resources` folder next to `server.ini` (SixM-style Luau resources, docs/MODDING.md);
+    /// `None` = none (in-process hosts). Their databases go to `data/db/` beside it.
+    pub resources_dir: Option<PathBuf>,
     /// What the public server list shows besides the name (0.20.0).
     pub listing: ListingSettings,
     /// When `true`, `HELLO::mp_version` must exactly match [`vicelink_mp_proto::MP_VERSION`].
@@ -468,6 +471,7 @@ impl Default for Config {
             owners: Vec::new(),
             scripts: Vec::new(),
             scripts_dir: None,
+            resources_dir: None,
             listing: ListingSettings::default(),
             strict_mp_version: false,
             password: String::new(),
@@ -996,6 +1000,7 @@ impl Config {
             rules_file: Some(path.with_file_name("rules.txt")),
             ini_file: Some(path.to_path_buf()),
             scripts_dir: Some(path.with_file_name("scripts")),
+            resources_dir: Some(path.with_file_name("resources")),
             ..Self::default()
         };
         if let Ok(text) = std::fs::read_to_string(path) {
