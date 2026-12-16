@@ -1042,6 +1042,13 @@ fn run_ui_input_loop(
             let log = logger.clone();
             crate::account::request_join_ticket(ctrl.config.master_url.clone(), move |line| { let _ = tx.send(line); }, move |m| log.warn(m));
         }
+        // Resource client scripts' events (docs/MODDING.md): straight to the server, never shown.
+        for line in crate::resources::take_outbox() {
+            if !bridge.send_reliable_event(vicelink_mp_proto::EventPayload::Chat { text: line }) {
+                logger.warn("[res] an event to the server not sent (not connected)");
+                break;
+            }
+        }
         // Join gate answers (0.20.0): "I agree", sign in. Straight to the server, never shown.
         for line in crate::gate::take_outbox() {
             if !crate::chat::server_commands() || !bridge.send_reliable_event(vicelink_mp_proto::EventPayload::Chat { text: line }) {
@@ -1351,6 +1358,9 @@ fn run_ui_input_loop(
                 }
                 MenuSessionAction::SendLogs(note) => {
                     crate::report::start(paths.data_dir.clone(), paths.log_path.clone(), ctrl.config.to_log_string(), note, logger.clone());
+                }
+                MenuSessionAction::SendChat(text) if crate::resources::take_typed_command(&text) => {
+                    // A running resource's own command: it runs on the game thread's next frame.
                 }
                 MenuSessionAction::SendChat(text) => {
                     let now_chat = Instant::now();

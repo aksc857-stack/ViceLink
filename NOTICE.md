@@ -50,6 +50,15 @@ How other players' poses are written into the game before it builds their skelet
 - Copyright the SixM authors, GNU General Public License v3.0 or later, the same licence as Vice Link: see [LICENSE](LICENSE).
 - Upstream project: <https://github.com/traidy2222/sixm>
 
+### SixM (resource scripts)
+SixM-style resources (docs/MODDING.md) use SixM's resource script code:
+- `crates/vicelink-luau` (`lib.rs`, `fivem.rs`, `nui.rs`, `fivem/*.luau` and their tests) is SixM's `crates/sixm-script`: the Luau sandbox, events, timers, commands and JSON. Our additions there: `manifest.rs`, `wire.rs`, `client.rs`, `stubs.rs`.
+- The database guards in `mp-server/src/resources/db.rs` (the authorizer, the limits and the connection settings) follow SixM's `apps/sixm-server/src/database/sql.rs`.
+- The example resources in `mp-server/examples/resources` (`hello`, `notes`, `delivery`, `lap`, `shop`) are SixM's examples, unchanged.
+- The script API (names, arguments, events, limits) follows SixM's `docs/modding/reference.md`, so SixM resources run on Vice Link servers.
+- Copyright the SixM authors, GNU General Public License v3.0 or later, the same licence as Vice Link: see [LICENSE](LICENSE). Used with their permission.
+- Upstream project: <https://github.com/traidy2222/sixm>
+
 ### SparkIV (game archive and texture readers)
 The icon builder (`crates/vicelink-icons`: inflate, BC1/BC3/BC7 decoding, RPF9, ttpf and ztd readers) is a port of SparkIV's readers to Rust. It reads only the player's own game files at run time; nothing from the game is shipped, and the archive keys are read from the player's own game executable.
 - Copyright the SparkIV authors (reditec and contributors), GNU General Public License v3.0 or later, the same licence as Vice Link: see [LICENSE](LICENSE).

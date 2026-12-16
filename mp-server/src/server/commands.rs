@@ -1085,8 +1085,8 @@ impl Server {
                     out.extend(self.tell(sender, &l, now));
                 }
             }
-            _ => match self.scripts_command(sender, &cmd, &rest, now) {
-                Some(o) => out.extend(o), // an owner script's command
+            _ => match self.res_command(sender, &cmd, &rest, now).or_else(|| self.scripts_command(sender, &cmd, &rest, now)) {
+                Some(o) => out.extend(o), // a resource's or an owner script's command
                 None => out.extend(self.tell(sender, &format!("Unknown command {cmd}. Type /help"), now)),
             },
         }
@@ -1344,6 +1344,8 @@ impl Server {
             }
             "money" => self.run_command(CONSOLE_ID, &format!("/inv {rest}"), now),
             "scripts" => self.scripts_console(&rest, now),
+            "resources" | "refresh" | "start" | "stop" | "ensure" => self.res_console(&cmd, &rest, now).unwrap_or_default(),
+            "restart" if rest.split_whitespace().next().is_some_and(|n| self.resources.folders().iter().any(|f| f == n)) => self.res_console(&cmd, &rest, now).unwrap_or_default(),
             "player" => {
                 let line = match rest.trim().trim_start_matches("No.").parse::<u32>().ok().and_then(|n| self.players.find(n)) {
                     Some((key, e)) => {
@@ -1363,7 +1365,10 @@ impl Server {
                 self.tell(CONSOLE_ID, &line, now)
             }
             c if CONSOLE_SERVER_COMMANDS.contains(&c) => self.run_command(CONSOLE_ID, &format!("/{cmd} {rest}"), now),
-            _ => self.tell(CONSOLE_ID, &format!("Unknown command: {cmd} (type 'help')"), now),
+            _ => match self.res_console(&cmd, &rest, now) {
+                Some(o) => o, // a resource's own command
+                None => self.tell(CONSOLE_ID, &format!("Unknown command: {cmd} (type 'help')"), now),
+            },
         }
     }
 

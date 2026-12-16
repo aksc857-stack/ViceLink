@@ -4,6 +4,7 @@ members = [
     "crates/vicelink-game",
     "crates/vicelink-hookhub",
     "crates/vicelink-icons",
+    "crates/vicelink-luau",
     "crates/vicelink-mp-proto",
     "crates/vicelink-mp-ui",
     "crates/vicelink-report",

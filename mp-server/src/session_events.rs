@@ -141,6 +141,9 @@ pub enum SessionEvent {
     /// Sign in to (or make) this server's own account (0.20.0): show the account form with
     /// `note` (the last outcome, e.g. "Wrong name or password"). Answered with `/account`.
     AccountPrompt { note: String },
+    /// One line of a SixM-style resource message (`caps::RESOURCES`, docs/MODDING.md): the text
+    /// after `$VLMP:XR:`, put together by `vicelink_luau::client::ClientHost::on_line`.
+    ResourceLine(String),
     /// Rules agreed and signed in: close the rules or account prompt, play.
     GateDone,
     /// What the server knows of player `id` (console Players tab, `/pinfo`). Ping and time come
@@ -791,6 +794,7 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
     let rest = text.strip_prefix(PREFIX)?;
     let (kind, body) = rest.split_once(':')?;
     match kind {
+        "XR" => Some(SessionEvent::ResourceLine(body.to_owned())),
         "J" => {
             let (id_s, name_s) = body.split_once(':')?;
             let player_id = id_s.parse::<u16>().ok()?;

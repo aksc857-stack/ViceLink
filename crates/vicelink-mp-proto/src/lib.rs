@@ -219,8 +219,13 @@ pub mod caps {
     /// Races and zones (0.21.0): the client understands the race events and `ZoneHidden` /
     /// `ZoneShown` (a player went to another part of the server's world and comes back), so a
     /// server tells it those instead of `PlayerLeft` / `PlayerJoined`, and may invite it to races.
-    /// Not in [`ALL_V3`] until the mod side of races ships.
+    /// Not in [`ALL_V3`] (a server advertises it on its own); the 0.23.0 mod sends it.
     pub const RACE: u32 = 1 << 24;
+    /// SixM-style resources (docs/MODDING.md): the client runs the Luau client scripts a
+    /// server sends as `$VLMP:XR:` lines and sends its own as `$VLMP:XC:` chat lines. A server sends
+    /// those lines only to clients with this (an older client would show them as chat). Bit 30, far
+    /// from the next race/sync bits, so parallel work does not collide.
+    pub const RESOURCES: u32 = 1 << 30;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY
@@ -245,7 +250,8 @@ pub mod caps {
         | ENCRYPTED
         | SERVER_GATE
         | HIT_BONE
-        | VEHICLE_PARK;
+        | VEHICLE_PARK
+        | RESOURCES;
 }
 
 /// Returns `true` if wrapping 16-bit sequence `a` is strictly newer than `b`.
