@@ -36,9 +36,9 @@ pub struct ResPlayer {
     pub admin: bool,
     /// Their mod runs client scripts (`caps::RESOURCES`).
     pub runs_scripts: bool,
-    /// Their mod fetches files by hash (`caps::CONTENT`, 0.23.0): `start` names files, not texts.
+    /// Their mod fetches files by hash (`caps::CONTENT`, 0.24.0): `start` names files, not texts.
     pub fetches: bool,
-    /// Their last state: when it came, its `pflag` bits and seat (0.23.0, for areas).
+    /// Their last state: when it came, its `pflag` bits and seat (0.24.0, for areas).
     pub seen: Option<(Instant, u16, u8)>,
 }
 
@@ -52,14 +52,14 @@ pub enum ResAction {
     Kick { id: u16, reason: String },
     /// A console line (`execute`), run as the console after the call.
     Console(String),
-    /// `world.set_time` / `set_weather` / `freeze` (0.23.0): the server's clock and weather for
+    /// `world.set_time` / `set_weather` / `freeze` (0.24.0): the server's clock and weather for
     /// everyone (weather `-1`: unchanged).
     World { hour: u8, minute: u8, weather: i32, frozen: bool },
-    /// `set_zone(id, zone)` (0.23.0): the player to that dimension.
+    /// `set_zone(id, zone)` (0.24.0): the player to that dimension.
     Dimension { id: u16, dimension: u32 },
 }
 
-/// The server's clock and weather as scripts set them (0.23.0).
+/// The server's clock and weather as scripts set them (0.24.0).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScriptWorld {
     pub hour: u8,
@@ -153,7 +153,7 @@ impl ResourceHost {
         ResourceHost { dir, db_dir, logger, running: BTreeMap::new(), shared: Rc::default(), joiners: HashMap::new(), buckets: HashMap::new(), dropped: HashMap::new(), by_hash: HashMap::new() }
     }
 
-    /// The bytes of a running resource's client file, by SHA-256 (the content channel, 0.23.0).
+    /// The bytes of a running resource's client file, by SHA-256 (the content channel, 0.24.0).
     pub fn file_by_hash(&self, hash: &[u8; 32]) -> Option<&[u8]> {
         let (res, path) = self.by_hash.get(hash)?;
         self.running.get(res)?.res.client_files.get(path).map(Vec::as_slice)
@@ -264,10 +264,10 @@ impl ResourceHost {
                 return Err(why);
             }
         }
+        let about = format!("{} {}", r.res.manifest.description, r.res.manifest.version);
+        let about = if about.trim().is_empty() { String::new() } else { format!("{} ", about.trim()) };
         self.logger.info(format!(
-            "[res] {name} started: {} {}, {} server scripts, {} client scripts ({} KiB for players)",
-            r.res.manifest.description,
-            r.res.manifest.version,
+            "[res] {name} started: {about}({} server scripts, {} client scripts, {} KiB for players)",
             r.res.server.len(),
             r.res.client_scripts.len(),
             r.res.client_bytes().div_ceil(1024)
@@ -574,7 +574,7 @@ impl ResourceHost {
             let value: Json = if value.is_nil() { Json::Null } else { to_json(lua, Variadic::from_iter([value]))?.remove(0) };
             st.borrow_mut().set(key, value).map_err(mlua::Error::runtime)
         })?;
-        // 0.23.0: the server owns the clock and weather once a script sets them (a dedicated server;
+        // 0.24.0: the server owns the clock and weather once a script sets them (a dedicated server;
         // a game hosted from the menu keeps the host's own).
         let s = self.shared.clone();
         vm.function("world", "get", move |lua, ()| {
@@ -840,7 +840,7 @@ impl Store {
 }
 
 /// `start` for one player: the files themselves for an older mod (chat lines, text only), or for a
-/// mod that fetches (0.23.0) each file's SHA-256 with the size, title and needs for the consent
+/// mod that fetches (0.24.0) each file's SHA-256 with the size, title and needs for the consent
 /// screen.
 fn start_message(res: &manifest::Resource, fetches: bool) -> Json {
     if !fetches {
@@ -862,7 +862,7 @@ fn start_message(res: &manifest::Resource, fetches: bool) -> Json {
 
 /// A server player record; `full` adds the position (not in `player_joined` / `player_left`).
 fn player_json(p: &ResPlayer, full: bool) -> Json {
-    // `zone` is the older name of `dimension` (kept: scripts written for 0.23.0 betas read it).
+    // `zone` is the older name of `dimension` (kept: scripts written for 0.24.0 betas read it).
     let mut j = json!({ "id": p.id, "name": p.name, "key": p.key, "dimension": p.dimension, "zone": p.dimension });
     if full {
         if let Some([x, y, z]) = p.pos {

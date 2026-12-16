@@ -24,7 +24,7 @@ const DUEL_GATHER_M: f32 = 60.0;
 /// The 3-2-1 the mod shows before the fight: the time limit starts after it.
 const DUEL_COUNTDOWN: Duration = Duration::from_secs(3);
 /// Two deaths of one duelist closer than this are one death sent twice (a body takes 2.5 s to
-/// come back, then has spawn protection): the second scores nothing (0.23.0).
+/// come back, then has spawn protection): the second scores nothing (0.24.0).
 const DUEL_DEATH_GAP: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq)]

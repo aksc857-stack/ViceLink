@@ -14,7 +14,7 @@ so a script behaves the same on both.
 
 - You don't install anything. When you join a server with resources, your game gets their
   **client scripts** and runs them. They stop when you leave.
-- Since 0.23.0 the first time a server sends packages, a **Server Content** page asks first:
+- Since 0.24.0 the first time a server sends packages, a **Server Content** page asks first:
   how many packages, their size, and what they will do (run scripts, show menus or web pages,
   play sounds, ...). **Allow and Join** downloads them; **Leave Server** takes nothing. You are
   asked again only when the same server wants to do more than before.
@@ -28,7 +28,7 @@ so a script behaves the same on both.
   refused, or has an error, and names what a script used that Vice Link doesn't have yet.
 - An older Vice Link mod gets no client scripts (the server sees it can't run them). You can still
   play; what the resource does in your game is missing. A 0.22 mod still gets small text-only
-  resources the old way (chat lines); packages over 256 KiB or with pictures or sounds need 0.23.
+  resources the old way (chat lines); packages over 256 KiB or with pictures or sounds need 0.24.
 
 ## For server makers
 
@@ -73,7 +73,7 @@ autostart = true
 Paths are relative, inside the folder, with `/`. Scripts load in list order.
 `fxmanifest.lua` (FiveM resources) is not read yet: such a folder is refused with that reason.
 
-### package.toml (0.23.0)
+### package.toml (0.24.0)
 
 A folder with `package.toml` instead of `resource.toml` is a **package**: up to 32 MiB and 4,096
 files for players, pictures, sounds and fonts allowed, file lists by pattern, and what it needs
@@ -126,7 +126,7 @@ or handles `false` goes on. The log names them once per resource:
 | NUI pages (`ui_page`, `SendNUIMessage`, ...) | Needs a browser inside the game. |
 | `db.thread`, `.await`, `MySQL.*` (oxmysql) | Use the callback form: `db.all(sql, args, function(rows, err) ... end)`. |
 
-### Areas (0.23.0)
+### Areas (0.24.0)
 
 SixM's logical areas work as SixM describes them (`world.area`, `world.inside`, `world.inspect`,
 `world.move`, `world.remove`, `world.watch("enter"/"exit")`): spheres of 0.5 to 100 m, scope
@@ -135,7 +135,7 @@ Checked five times a second from the positions players' games send; leaving need
 edge; a position older than 2 s, dying or the wrong mode is outside. 32 areas per resource.
 Nothing is drawn. A position is not proof: don't pay out from an area alone.
 
-### Time and weather (0.23.0)
+### Time and weather (0.24.0)
 
 `world.set_time(hour, minute)`, `world.set_weather(id)` and `world.freeze(true/false)` make the
 server own the clock and weather. Every game follows it from then on, the first player's too, and

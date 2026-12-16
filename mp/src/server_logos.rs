@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Server logos in the Server Browser (0.23.0): each listed server's PNG or GIF icon
+//! Server logos in the Server Browser (0.24.0): each listed server's PNG or GIF icon
 //! (`GET /v1/icon/{id}`, checked against the list's `icon_hash`), decoded off the game thread
 //! and kept in squares of one sheet of the icon texture. A GIF's frames take a square each and
 //! play by their own delays. Kept for this game run only.

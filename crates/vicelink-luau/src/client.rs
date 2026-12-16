@@ -8,7 +8,7 @@
 //! `{"t":"ev","e":event,"a":[args]}`. Player to server: chat lines `$VLMP:XC:<wire line>`
 //! carrying `{"e":event,"a":[args]}`.
 //!
-//! 0.23.0 (`caps::CONTENT`): `start` may name its files by SHA-256 instead
+//! 0.24.0 (`caps::CONTENT`): `start` may name its files by SHA-256 instead
 //! (`"h":{path:hex},"n":bytes,"title","v","by","needs"`). The host then asks the game for them
 //! ([`ClientAction::Fetch`]); the game asks the player (consent), takes what its cache has, fetches
 //! the rest, and hands them in with [`ClientHost::provide`], which checks every hash first.
@@ -70,12 +70,12 @@ pub enum ClientAction {
     Teleport { pos: [f32; 3], ground: bool },
     /// A chat line to send to the server as it is (a `$VLMP:XC:` line).
     Send(String),
-    /// A resource named its files by hash (0.23.0): get them (after the player's consent), then
+    /// A resource named its files by hash (0.24.0): get them (after the player's consent), then
     /// [`ClientHost::provide`] them, or [`ClientHost::refuse`] it.
     Fetch(FetchRequest),
 }
 
-/// What a resource needs before it can start (0.23.0).
+/// What a resource needs before it can start (0.24.0).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FetchRequest {
     pub resource: String,

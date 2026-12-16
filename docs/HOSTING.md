@@ -353,6 +353,6 @@ Each step is written to `/opt/vicelink/deploy.log`. Players need the same major 
 
 ## 9. Hosting from home without opening ports (fallback)
 
-Since 0.23.0 a dedicated server (`vicelink-server`) is plain UDP only: `tunnel = true` in `server.ini` and `--tunnel` are ignored, with a warning. The tunnel carries the game over TCP, so one lost packet holds up the ones after it, and players see copies jump.
+Since 0.24.0 a dedicated server (`vicelink-server`) is plain UDP only: `tunnel = true` in `server.ini` and `--tunnel` are ignored, with a warning. The tunnel carries the game over TCP, so one lost packet holds up the ones after it, and players see copies jump.
 
 If your router can't forward a port (or your internet provider shares one IP between homes), host from the game instead (**Online → Host a Free Roam Game**): that keeps the Cloudflare Tunnel link, with no router change. Or rent a small VPS.

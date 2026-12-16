@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The overlay's language (0.23.0): English, or Arabic.
+//! The overlay's language (0.24.0): English, or Arabic.
 //!
 //! Text is translated where it is drawn and measured ([`tr`]), so every label is covered wherever
 //! it is built, and names, chat and what a player types are drawn as they are (the `raw` draw

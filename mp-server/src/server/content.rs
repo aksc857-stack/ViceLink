@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The content channel (0.23.0, the plan's C4.4 path 1, `caps::CONTENT`): a mod asks for a
+//! The content channel (0.24.0, the plan's C4.4 path 1, `caps::CONTENT`): a mod asks for a
 //! running resource's files by SHA-256 (`ContentWant`) and gets them as `ContentChunk`s on the
 //! reliable channel, in order, paced: at most [`WINDOW`] chunks waiting for a player and at most
 //! [`RATE`] bytes a second each, so a download never crowds out the game's own events. A hash the

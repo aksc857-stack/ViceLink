@@ -419,7 +419,7 @@ mod tests {
         spent.set_hud(h);
         v.push(("07c-money-spent", spent, vec![]));
 
-        // Arabic (0.23.0): joined letters, right to left, Latin names and numbers inside.
+        // Arabic (0.24.0): joined letters, right to left, Latin names and numbers inside.
         let mut ar = UiState::new();
         let mut h = hud_base()
             .with_chat(vec!["Kai: مين جاهز لسباق عند الرصيف؟".into(), "نورة: جاية بعد 5 دقائق".into()])
@@ -478,7 +478,7 @@ mod tests {
         fight.set_hud(Hud::new("", "").with_duel(Some(DuelHud { big: Some(DuelBig { text: "3".into(), sub: String::new(), tone: DuelTone::Pink, phase_permille: 300 }), ..DuelHud::default() }), None));
         v.push(("12-duel-countdown", fight, vec![]));
 
-        // Races (0.23.0): invitation, lobby, the count, racing, our finish, the results.
+        // Races (0.24.0): invitation, lobby, the count, racing, our finish, the results.
         let row = |place: u8, name: &str, detail: &str, me: bool, tone: u8| RaceRow { place, name: name.into(), detail: detail.into(), me, tone };
         let race = |h: RaceHud| {
             let mut st = UiState::new();
@@ -830,7 +830,7 @@ mod tests {
         assert!(at(&c, 30, 20) > 0.9 && at(&c, 30, 39) < 0.1);
     }
 
-    /// 0.23.0: the sideways gradient runs left to right, and a slanted quad's top leans right.
+    /// 0.24.0: the sideways gradient runs left to right, and a slanted quad's top leans right.
     #[test]
     fn sideways_gradient_and_slant() {
         let atlas = FontAtlas::builtin();

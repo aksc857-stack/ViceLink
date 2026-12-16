@@ -172,7 +172,7 @@ pub fn chat_name_color(name: &str) -> Rgba {
     CHAT_NAME_COLORS[(h % CHAT_NAME_COLORS.len() as u32) as usize]
 }
 
-/// Selected row / tile / button: a soft cyan tint (0.23.0, the design system).
+/// Selected row / tile / button: a soft cyan tint (0.24.0, the design system).
 pub(crate) const SEL_FILL: Rgba = t::SELECT_SOFT;
 
 const MAX_REVAMP_BROWSER_ROWS: usize = 8;
@@ -392,7 +392,7 @@ fn visible_tail_for_input(atlas: &FontAtlas, px: f32, value: &str, max_w: f32) -
 fn banner_height(panel_w: f32, scale: f32) -> f32 {
     if crate::icons::icon_atlas().is_some_and(|a| a.uv(crate::icons::BANNER_KEY).is_some()) {
         let w = panel_w - 16.0 * scale;
-        // The logo is drawn whole over the picture (0.23.0), so the header only needs room for it.
+        // The logo is drawn whole over the picture (0.24.0), so the header only needs room for it.
         if panel_w > 900.0 * scale { (w / 7.5).min(176.0 * scale).round() } else { (w / 4.4).min(150.0 * scale).round() }
     } else {
         0.0
@@ -417,7 +417,7 @@ fn menu_frame(b: &mut QuadBuilder<'_>, menu: &Menu, w: f32, content_h: f32, vw: 
     (Rect::new(x, y, w, h), Rect::new(x, y + top, w, h - top))
 }
 
-/// The menu header (0.23.0): a scene from the game for this kind of menu (night when the
+/// The menu header (0.24.0): a scene from the game for this kind of menu (night when the
 /// player's game files gave none), the whole logo centred over it, and the orbit line under it.
 fn draw_menu_header(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, page: &str, scale: f32) {
     let r = (t::R_CARD * scale).round();
@@ -975,7 +975,7 @@ fn draw_small_tile(b: &mut QuadBuilder<'_>, x: f32, y: f32, tile_w: f32, tile_h:
 fn draw_hero_card(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, item: &MenuItem, sel: bool, scale: f32) {
     let r = (14.0 * scale).round();
     let pad = (20.0 * scale).round();
-    // A scene from the game for what the card opens (0.23.0), darker toward the text.
+    // A scene from the game for what the card opens (0.24.0), darker toward the text.
     let art = crate::icons::art::for_page(&item.id);
     if crate::icons::icon_atlas().is_some_and(|a| a.uv(art).is_some()) {
         if sel {
@@ -2016,7 +2016,7 @@ fn draw_server_logo(b: &mut QuadBuilder<'_>, x: f32, y: f32, size: f32, e: &Serv
 /// with a fill bar, and the ping with signal bars.
 #[allow(clippy::too_many_arguments)]
 fn draw_revamp_server_row(b: &mut QuadBuilder<'_>, name_col_x: f32, players_col_right: f32, ping_col_right: f32, y: f32, row_h: f32, entry: &ServerEntry, enabled: bool, scale: f32) {
-    // The server's logo (or its initial) before both lines (0.23.0).
+    // The server's logo (or its initial) before both lines (0.24.0).
     let logo = (40.0 * scale).round().min(row_h - (12.0 * scale).round()).max(0.0);
     draw_server_logo(b, name_col_x, y + ((row_h - logo) * 0.5).round(), logo, entry, scale);
     let name_col_x = name_col_x + logo + (12.0 * scale).round();
@@ -2266,7 +2266,7 @@ impl<'a> QuadBuilder<'a> {
         self.push_shape(QuadInstance::shape(x, y, w, h, r, crate::quad::FLAG_GRADIENT, 0.0, 0.0, top, bottom));
     }
 
-    /// A rounded rect fading from `left` to `right` (0.23.0: the design's warm button, bars),
+    /// A rounded rect fading from `left` to `right` (0.24.0: the design's warm button, bars),
     /// slanted −12° when `skew`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn push_hgradient(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, left: Rgba, right: Rgba, skew: bool) {

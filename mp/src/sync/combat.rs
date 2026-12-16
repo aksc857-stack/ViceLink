@@ -556,7 +556,7 @@ impl CombatState {
         self.counters.hits_received += 1;
         self.counters.damage_taken += u32::from(damage);
         self.pending_damage += f32::from(damage);
-        // 0.23.0: a hit with no player behind it (a person in the zone owner's game, attacker 0)
+        // 0.24.0: a hit with no player behind it (a person in the zone owner's game, attacker 0)
         // no longer wipes a player's recent hit: the 0.22.0 test had deaths with killer=0 right
         // after a player's punches, so the kill went to nobody.
         let keep = attacker == 0 && self.last_attacker.is_some_and(|(a, at, _)| a != 0 && now.saturating_duration_since(at) <= KILL_CREDIT_WINDOW);

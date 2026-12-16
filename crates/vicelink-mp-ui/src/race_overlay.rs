@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Race overlay (0.23.0), the same glass cards as the 1v1:
+//! Race overlay (0.24.0), the same glass cards as the 1v1:
 //! - the invitation / open race card (top centre) with key caps and a shrinking time bar;
 //! - one column on the right: the lobby (who is coming, who is ready), then the race panel
 //!   (place in block font, lap or checkpoint, time, distance to the next checkpoint, the

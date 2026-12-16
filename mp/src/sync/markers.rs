@@ -111,7 +111,7 @@ pub fn nameplates_enabled() -> bool {
     NAMEPLATES_ENABLED.load(Ordering::Acquire)
 }
 
-/// Latest position of each remote player as the network thread received it (0.23.0). The pause
+/// Latest position of each remote player as the network thread received it (0.24.0). The pause
 /// map: the main tick (and so every copy and blip) stops while the game is paused, so the pause
 /// tick moves the position blips from these.
 static LIVE_POS: std::sync::Mutex<Option<HashMap<u16, [f32; 3]>>> = std::sync::Mutex::new(None);
@@ -125,7 +125,7 @@ pub fn note_live_pos(player: u16, pos: [f32; 3]) {
     }
 }
 
-/// `player`'s latest network position (client scripts' `player(id).pos`, 0.23.0).
+/// `player`'s latest network position (client scripts' `player(id).pos`, 0.24.0).
 pub fn live_pos(player: u16) -> Option<[f32; 3]> {
     LIVE_POS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&player).copied()
 }
@@ -769,7 +769,7 @@ pub struct MarkersModule {
     aim_los: Option<(u16, std::time::Instant, bool)>,
     /// Last logged line-of-sight result (logged only on a change, for in-game checks).
     aim_los_logged: Option<(u16, bool)>,
-    /// Races (0.23.0): the map marker on the next checkpoint (or our grid spot) and where it is.
+    /// Races (0.24.0): the map marker on the next checkpoint (or our grid spot) and where it is.
     race_blip: Option<(OwnedBlip, [f32; 3])>,
     race_blip_failed: bool,
 }
@@ -1497,7 +1497,7 @@ impl SyncModule for MarkersModule {
             self.waypoint = crate::sync::sky_camera::read_waypoint(ctx, gt);
             *LAST_WAYPOINT.lock().unwrap_or_else(|e| e.into_inner()) = self.waypoint;
         }
-        // A race (0.23.0): the next checkpoint (or our grid spot) takes the waypoint's place.
+        // A race (0.24.0): the next checkpoint (or our grid spot) takes the waypoint's place.
         let wp = match crate::race::marker() {
             Some((at, label)) => waypoint_marker(cam.pos, at).map(|(d, p)| (format!("{label}  ·  {d}"), p)),
             None => self.waypoint.and_then(|w| waypoint_marker(cam.pos, w)),

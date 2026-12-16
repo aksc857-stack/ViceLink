@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Events (0.23.0): one place for what players do together. Events holds two big cards, Races and
+//! Events (0.24.0): one place for what players do together. Events holds two big cards, Races and
 //! 1v1 Duels; each opens its own page that shows only what can be done right now (answer an
 //! invitation, open or join a race, invite players, get ready, start, leave, make a track;
 //! challenge a player, answer, give up). The server decides everything; these pages send its

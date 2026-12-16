@@ -100,7 +100,7 @@ pub const LEGACY_V2_MAGIC: [u8; 4] = *b"MYCP";
 /// shooter's copy, which only 0.22.0 guards against, so 0.21.0 is refused).
 pub const PROTO_VERSION: u8 = 7;
 /// Human-readable MP release version string.
-pub const MP_VERSION: &str = "0.23.0";
+pub const MP_VERSION: &str = "0.24.0";
 /// Fixed header length in bytes (`magic[4] + ver[1] + type[1] + seq[2] + ack[2] + ack_bits[4] + ts[4]`).
 pub const HEADER_SIZE: usize = 18;
 /// Largest datagram on the wire (MTU-safe), sealed or not.
@@ -219,21 +219,21 @@ pub mod caps {
     /// Races and zones (0.21.0): the client understands the race events and `ZoneHidden` /
     /// `ZoneShown` (a player went to another part of the server's world and comes back), so a
     /// server tells it those instead of `PlayerLeft` / `PlayerJoined`, and may invite it to races.
-    /// Not in [`ALL_V3`] (a server advertises it on its own); the 0.23.0 mod sends it.
+    /// Not in [`ALL_V3`] (a server advertises it on its own); the 0.24.0 mod sends it.
     pub const RACE: u32 = 1 << 24;
     /// SixM-style resources (docs/MODDING.md): the client runs the Luau client scripts a
     /// server sends as `$VLMP:XR:` lines and sends its own as `$VLMP:XC:` chat lines. A server sends
     /// those lines only to clients with this (an older client would show them as chat). Bit 30, far
     /// from the next race/sync bits, so parallel work does not collide.
     pub const RESOURCES: u32 = 1 << 30;
-    /// Far players in one packet (0.23.0, the plan's batched far sync): a player farther than the
+    /// Far players in one packet (0.24.0, the plan's batched far sync): a player farther than the
     /// server's far line gets [`crate::PacketType::FarStates`] about once a second, holding the
     /// latest state of every far player, instead of each far player's states one by one.
     pub const FAR_STATES: u32 = 1 << 25;
-    /// Camera position (0.23.0): the client sends [`crate::EventPayload::CameraPos`] while its
+    /// Camera position (0.24.0): the client sends [`crate::EventPayload::CameraPos`] while its
     /// camera is far from its body, and the server sends it full detail near the camera too.
     pub const CAMERA_POS: u32 = 1 << 26;
-    /// Server content (0.23.0): the client fetches a server's package files by SHA-256 with
+    /// Server content (0.24.0): the client fetches a server's package files by SHA-256 with
     /// [`crate::EventPayload::ContentWant`] / `ContentChunk` and keeps them in its cache, instead
     /// of getting whole resources in chat lines.
     pub const CONTENT: u32 = 1 << 27;
@@ -329,7 +329,7 @@ pub enum PacketType {
     AckOnly = 18,
     PlayerPose = 19,
     Voice = 20,
-    /// Server -> client: the latest states of far players ([`caps::FAR_STATES`], 0.23.0).
+    /// Server -> client: the latest states of far players ([`caps::FAR_STATES`], 0.24.0).
     FarStates = 21,
 }
 

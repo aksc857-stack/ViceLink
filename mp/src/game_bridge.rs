@@ -258,7 +258,7 @@ impl GameTickContext {
 }
 
 impl GameTickContext {
-    /// Whether we drive (0.23.0): our car's speed from its position over the last frames. The
+    /// Whether we drive (0.24.0): our car's speed from its position over the last frames. The
     /// menu thread reads [`crate::input::DRIVING`] and keeps the menu shut while it is set.
     fn note_driving(&self, now: Instant) {
         let car = if self.rvas.current_vehicle != 0 {
@@ -315,7 +315,7 @@ const PAUSED_AFTER_MS: u64 = 250;
 const PAUSE_BLIPS_EVERY_MS: u64 = 100;
 
 impl GameTickContext {
-    /// While paused, the other players' blips on the pause map keep moving (0.23.0): the main
+    /// While paused, the other players' blips on the pause map keep moving (0.24.0): the main
     /// tick moves them otherwise, and it does not run while paused.
     fn pause_map_blips(&self) {
         let now = self.epoch.elapsed().as_millis() as u64;

@@ -461,7 +461,7 @@ impl Default for NetConfig {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             lost_timeout: DEFAULT_LOST_TIMEOUT,
             ping_interval: DEFAULT_PING_INTERVAL,
-            // Races (0.23.0): the mod side ships, so we take part in them and their zones.
+            // Races (0.24.0): the mod side ships, so we take part in them and their zones.
             caps: caps::ALL_V3 | caps::RACE,
             mp_version: MP_VERSION.to_owned(),
             password: String::new(),
@@ -1160,7 +1160,7 @@ fn run_net_thread(
                             ClientStep::Done { session, server_key } => {
                                 match known_servers::check_listed(cfg.known_servers.as_deref(), &target, cfg.listed_key.as_ref(), &server_key) {
                                     Ok(note) => {
-                                        // Server content (0.23.0): its cache sits beside the known-servers file.
+                                        // Server content (0.24.0): its cache sits beside the known-servers file.
                                         if let Some(dir) = cfg.known_servers.as_deref().and_then(std::path::Path::parent) {
                                             crate::content::set_dir(dir);
                                         }
@@ -1315,7 +1315,7 @@ fn run_net_thread(
                         *last_rx = rx_time;
                         let delivered = reliable.on_receive(&pkt.header, &msg.events, rx_ms);
                         for ev in delivered {
-                            // Server content (0.23.0): put together here, never queued for the game.
+                            // Server content (0.24.0): put together here, never queued for the game.
                             if let EventPayload::ContentChunk { hash, offset, total, data } = &ev.payload {
                                 if ev.sender_id == 0 {
                                     crate::content::on_chunk(*hash, *offset, *total, data);
@@ -1395,7 +1395,7 @@ fn run_net_thread(
                         });
                     }
                 }
-                // Far players in one packet (0.23.0): the server's own packet (its header goes to
+                // Far players in one packet (0.24.0): the server's own packet (its header goes to
                 // the reliable channel like `AckOnly`), each state as if relayed on its own.
                 Payload::FarStates(far) => {
                     if let Phase::Connected { ref mut last_rx, .. } = phase {

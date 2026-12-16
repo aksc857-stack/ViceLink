@@ -284,7 +284,7 @@ fn mods_folder_line(dir: &Path) -> String {
     files.iter().map(|(n, len)| format!("{n} ({})", size_text(*len))).collect::<Vec<_>>().join(", ")
 }
 
-/// GTAHub modsdk next to us (0.23.0, the plan's D2): loaded or not, and how many mods its folder
+/// GTAHub modsdk next to us (0.24.0, the plan's D2): loaded or not, and how many mods its folder
 /// (`%LOCALAPPDATA%\\larp\\mods\\modsdk\\mods`) holds. Both run together: our hooks chain behind
 /// any it put first (see `pose/frame.rs`), and we claim nothing for ourselves alone.
 fn modsdk_line(modules: &[String]) -> String {

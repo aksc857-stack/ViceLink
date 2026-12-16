@@ -1,5 +1,5 @@
 //! A resource folder: `resources/<name>/resource.toml` as SixM lays it out (docs/MODDING.md), or
-//! `package.toml` (0.23.0, the plan's package format C4.2: binary files, globs, the client's needs
+//! `package.toml` (0.24.0, the plan's package format C4.2: binary files, globs, the client's needs
 //! for the consent screen). Read here the same way on every host: only the known keys, relative
 //! paths inside the folder, scripts in list order, allowed file types only.
 

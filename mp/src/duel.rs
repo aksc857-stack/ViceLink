@@ -23,7 +23,7 @@ pub const FIGHT_FLASH: Duration = Duration::from_millis(900);
 /// Outside the arena (or in a vehicle) this long and the duel is lost.
 pub const LEAVE_GRACE: Duration = Duration::from_secs(10);
 pub const END_CARD: Duration = Duration::from_secs(6);
-/// "YOU SCORED" / "<them> SCORED" under the score bar after a point (0.23.0).
+/// "YOU SCORED" / "<them> SCORED" under the score bar after a point (0.24.0).
 pub const CALLOUT: Duration = Duration::from_millis(2200);
 /// Respawn at least this far from the opponent when a spot allows it.
 const MIN_SPAWN_FROM_OPP_M: f32 = 15.0;

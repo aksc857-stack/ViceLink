@@ -294,7 +294,7 @@ fn init_main() {
     // The Vice Link menu banner is built in; it shares the icon texture.
     // The news picture's place is kept blank from the start (filled when one is fetched).
     let atlas = vicelink_mp_ui::icons::IconAtlas::with_banner(icons);
-    // Menu header pictures (0.23.0), from the player's own game files like the icons.
+    // Menu header pictures (0.24.0), from the player's own game files like the icons.
     let atlas = match crate::game_icons::load_or_build_menu_art(&paths.data_dir, paths.larp_root.as_deref(), &mut |warn, line| {
         if warn { logger.warn(line) } else { logger.info(line) }
     }) {
@@ -601,7 +601,7 @@ fn run_ui_input_loop(
     let mut news_in_flight = false;
     // Picture handed to the renderer: (feed number, generation); shown once the GPU has it.
     let mut news_upload: Option<(u32, u32)> = None;
-    // Server logos (0.23.0): one thread at a time fetches a round (at most
+    // Server logos (0.24.0): one thread at a time fetches a round (at most
     // `server_logos::MAX_FETCH`, one after another); `None` ends the round.
     type LogoMsg = Option<(String, Result<Vec<vicelink_icons::logo::Frame>, String>)>;
     let (logo_tx, logo_rx) = std::sync::mpsc::channel::<LogoMsg>();
@@ -1068,7 +1068,7 @@ fn run_ui_input_loop(
             let log = logger.clone();
             crate::account::request_join_ticket(ctrl.config.master_url.clone(), move |line| { let _ = tx.send(line); }, move |m| log.warn(m));
         }
-        // Server content (0.23.0): consent, the cache, and the files still to ask for.
+        // Server content (0.24.0): consent, the cache, and the files still to ask for.
         crate::content::pump(Instant::now());
         for l in crate::content::take_log() {
             logger.info(l);
@@ -1633,7 +1633,7 @@ fn shutdown_inner(join_threads: bool) {
 }
 
 /// While a HUD animation runs (the 1v1 3-2-1, the race countdown, cards sliding), the menu loop
-/// asks Windows for a 1 ms timer (0.23.0): its 8 ms sleep otherwise rounds up to the system timer
+/// asks Windows for a 1 ms timer (0.24.0): its 8 ms sleep otherwise rounds up to the system timer
 /// step (often 15.6 ms), so the countdown redrew in uneven steps. Measures every animation.
 #[derive(Default)]
 struct AnimTimer {

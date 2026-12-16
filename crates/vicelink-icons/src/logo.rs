@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Server logos (0.23.0): a server's PNG or GIF icon (at most 64 KB and 256 x 256, checked by
+//! Server logos (0.24.0): a server's PNG or GIF icon (at most 64 KB and 256 x 256, checked by
 //! `listing::icon_info` before it gets here) decoded to [`LOGO_PX`]-square RGBA frames. The
 //! bytes come from the internet, so every size is checked and every loop is bounded.
 

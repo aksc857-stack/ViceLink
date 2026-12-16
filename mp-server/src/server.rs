@@ -22,7 +22,7 @@ use crate::config::{Config, POSE_FAR_NEAREST, POSE_RANK_REFRESH, PoseRelayTier, 
 use crate::registry::EntityRegistry;
 
 mod commands;
-mod content; // files for players by hash (0.23.0, `caps::CONTENT`)
+mod content; // files for players by hash (0.24.0, `caps::CONTENT`)
 mod control; // restart, shutdown, cancel, mods, save, backup, status (0.20.0)
 
 /// Password check whose time does not depend on where the two first differ.
@@ -183,23 +183,23 @@ pub struct Client {
     pub tools: moderation::ClientTools,
     /// Part of the world this player is in ([`dimension::WORLD`] unless racing, 0.21.0).
     pub dimension: u32,
-    /// Sent to a spot by the server (0.23.0, the plan's sync context): until a state arrives near
+    /// Sent to a spot by the server (0.24.0, the plan's sync context): until a state arrives near
     /// it, or the time runs out, the states still on their way from the old spot are dropped (not
     /// kept, not relayed), so nobody sees the player jump back.
     pub fence: Option<([f32; 3], Instant)>,
     /// The `seq` and `timestamp_ms` of the state in `last_state` (for [`PacketType::FarStates`]).
     pub last_state_stamp: (u16, u32),
-    /// When `last_state` came (0.23.0, for script areas: an old pose proves nothing).
+    /// When `last_state` came (0.24.0, for script areas: an old pose proves nothing).
     pub last_state_at: Option<Instant>,
-    /// Far players (0.23.0): when they last went out to this player, and the `seq` of each one sent.
+    /// Far players (0.24.0): when they last went out to this player, and the `seq` of each one sent.
     pub far_sent: (Option<Instant>, HashMap<u16, u16>),
     /// Where this player's camera is while it is far from their body ([`caps::CAMERA_POS`]).
     pub cam: Option<[f32; 3]>,
-    /// Files this player's mod asked for (0.23.0, [`caps::CONTENT`]).
+    /// Files this player's mod asked for (0.24.0, [`caps::CONTENT`]).
     pub downloads: content::Downloads,
 }
 
-/// Street car states go only to players this near the car (0.23.0).
+/// Street car states go only to players this near the car (0.24.0).
 pub const TRAFFIC_RELAY_M: f32 = 500.0;
 
 impl Client {
@@ -207,7 +207,7 @@ impl Client {
         self.last_state.map(|s| s.pos)
     }
 
-    /// How far this player sees `p` from: the nearer of their body and their camera (0.23.0).
+    /// How far this player sees `p` from: the nearer of their body and their camera (0.24.0).
     pub fn view_dist(&self, p: [f32; 3]) -> Option<f32> {
         let body = self.pos().map(|b| vec3_dist(p, b));
         match (body, self.cam.map(|c| vec3_dist(p, c))) {
@@ -238,7 +238,7 @@ pub const SCRIPT_MINUTE: Duration = Duration::from_millis(2000);
 pub const SCRIPT_WORLD_EVERY: Duration = Duration::from_secs(30);
 
 /// Players farther than this from an observer with [`caps::FAR_STATES`] reach it only in the
-/// once-a-second [`PacketType::FarStates`] (0.23.0). Beyond the mod's body range (600 m), so
+/// once-a-second [`PacketType::FarStates`] (0.24.0). Beyond the mod's body range (600 m), so
 /// these players are map blips there and need nothing more.
 pub const FAR_BATCH_M: f32 = 650.0;
 /// How often each observer gets its far players.
@@ -266,7 +266,7 @@ pub struct Server {
     tunnel_url: Option<String>,
     /// Last reliable `World` event received from the session host, sent to late joiners.
     last_world: Option<(u16, WorldState)>,
-    /// The clock and weather scripts set (0.23.0, a dedicated server only), and when: it moves on
+    /// The clock and weather scripts set (0.24.0, a dedicated server only), and when: it moves on
     /// one game minute every [`SCRIPT_MINUTE`] unless frozen.
     script_world: Option<(crate::resources::ScriptWorld, Instant)>,
     /// When the script clock last went out to everyone.
@@ -1794,13 +1794,13 @@ impl Server {
         }
         // Zone states come from the server only.
         delivered.retain(|ev| !matches!(ev.payload, EventPayload::ZoneState { .. }));
-        // File requests are for the server only (0.23.0).
+        // File requests are for the server only (0.24.0).
         let wants: Vec<[u8; 32]> = delivered.iter().filter_map(|ev| if let EventPayload::ContentWant { hashes } = &ev.payload { Some(hashes.clone()) } else { None }).flatten().collect();
         if !wants.is_empty() && self.clients[idx].caps & caps::CONTENT != 0 {
             self.content_on_want(idx, &wants);
         }
         delivered.retain(|ev| !matches!(ev.payload, EventPayload::ContentWant { .. } | EventPayload::ContentChunk { .. }));
-        // Our camera's place is for the server only (0.23.0).
+        // Our camera's place is for the server only (0.24.0).
         delivered.retain(|ev| {
             let EventPayload::CameraPos { pos } = ev.payload else { return true };
             self.clients[idx].cam = pos;
@@ -2051,7 +2051,7 @@ impl Server {
             return ped_out;
         }
         // Only to players in the sender's zone (race zones hold no street cars), and of each
-        // car only to players near it (0.23.0): nobody far away has a copy to move.
+        // car only to players near it (0.24.0): nobody far away has a copy to move.
         let sender_zone = self.dimension_of(sender_id);
         let encode = |entries: Vec<vicelink_mp_proto::EntityStateEntry>| {
             Packet {
@@ -2089,7 +2089,7 @@ impl Server {
     }
 
     /// Once a second, each client with [`caps::FAR_STATES`] gets the latest state of every player
-    /// in its zone farther than [`FAR_BATCH_M`] that sent a new one since (0.23.0).
+    /// in its zone farther than [`FAR_BATCH_M`] that sent a new one since (0.24.0).
     fn far_states_tick(&mut self, now: Instant) -> Vec<Datagram> {
         let senders: Vec<(u16, u32, [f32; 3], vicelink_mp_proto::FarState)> = self
             .clients

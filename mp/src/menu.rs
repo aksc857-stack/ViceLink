@@ -11,7 +11,7 @@ use vicelink_mp_proto::MP_VERSION;
 mod browser; // Server Browser filters, pages, ping and the server page (0.20.0)
 mod console;
 mod gate; // server rules and account prompt (0.20.0)
-mod events; // Events: Races and 1v1 Duels (0.23.0)
+mod events; // Events: Races and 1v1 Duels (0.24.0)
 mod home; // root, Online, Co-op Story, Me and "Who do you play?" (0.20.0)
 #[cfg(test)]
 mod previews; // the menus as built, drawn to PNG
@@ -300,7 +300,7 @@ impl MpMenuController {
         ctrl
     }
 
-    /// Returns the formatted version badge (`"Vice Link 0.23.0"`).
+    /// Returns the formatted version badge (`"Vice Link 0.24.0"`).
     pub fn version_badge() -> String {
         format!("Vice Link {MP_VERSION}{MP_PRERELEASE}")
     }
@@ -649,7 +649,7 @@ impl MpMenuController {
         fx
     }
 
-    /// The menu stays shut while we drive (0.23.0): it would take the car's controls away. Says
+    /// The menu stays shut while we drive (0.24.0): it would take the car's controls away. Says
     /// why once per press.
     fn driving_blocks_menu(&mut self) -> bool {
         let driving = crate::input::DRIVING.load(std::sync::atomic::Ordering::Relaxed);
@@ -1804,7 +1804,7 @@ impl MpMenuController {
                     let id = player_item_id(p.id);
                     // Everyone can open another player (friends); only the host sees Kick there.
                     let item = if is_self { MenuItem::label(id, base_label, ping) } else { MenuItem::submenu(id, base_label, "player_action").with_value(ping) };
-                    // Tags beside the name (0.23.0), apart from the name a player chose.
+                    // Tags beside the name (0.24.0), apart from the name a player chose.
                     match player_tag(is_self, is_host) {
                         Some((tag, level)) => item.with_chip(tag, level),
                         None => item,
@@ -3152,11 +3152,11 @@ mod tests {
         assert!(!ctrl.ui.is_visible());
         assert!(ctrl.ui.hud.is_empty());
 
-        // Open menu -> bottom-right shows "Vice Link 0.23.0", top-left stays empty.
+        // Open menu -> bottom-right shows "Vice Link 0.24.0", top-left stays empty.
         ctrl.handle_event(InputEvent::ToggleOpen);
         assert!(ctrl.ui.menu.is_open());
         assert_eq!(ctrl.ui.hud.top_left, "");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.23.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.24.0");
 
         // Navigate to Settings (first small card, under Online) -> Preview HUD -> turn On.
         ctrl.handle_event(InputEvent::Down);
@@ -3168,7 +3168,7 @@ mod tests {
         ctrl.handle_event(InputEvent::Select);
         assert!(ctrl.preview_hud);
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.23.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.24.0");
 
         // Close menu -> Preview HUD stays visible with both corners.
         let fx = ctrl.handle_event(InputEvent::ToggleOpen);
@@ -3176,7 +3176,7 @@ mod tests {
         assert!(!ctrl.ui.menu.is_open());
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.23.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.24.0");
 
         // Verify layout renders the em-dash and middle dot without falling back to '?'; with the
         // menu closed the only shapes are the status pill's shadow, fill and outline (0.15.0).
@@ -3291,7 +3291,7 @@ mod tests {
         // Live HUD is always shown while connected, even when menu is closed.
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "46 ms · 3/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.23.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.24.0");
 
         // With presence notice active.
         ctrl.sync_session(&connected_snap, &host_snap, Some("Alex joined"));
@@ -3471,7 +3471,7 @@ mod tests {
                 .find(|i| i.id == id)
                 .and_then(MenuItem::right_text)
         };
-        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.23.0"));
+        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.24.0"));
         // Technical rows (load path, hook owner, position) are not shown to players any more.
         for gone in ["about_load_path", "about_menu_detected", "about_hub_owner", "about_player_pos"] {
             assert!(val(gone).is_none(), "{gone} still on the About page");
@@ -3935,11 +3935,11 @@ mod tests {
         assert!(ctrl.handle_event(InputEvent::Select).refresh_news);
 
         // A feed with a picture: the text shows now, the picture only once it is on the GPU.
-        let feed = crate::news::parse(200, br#"{"version_latest":"0.24.0","items":[{"date":"2026-12-14","title":"New menus","lines":["Online, Co-op Story, Me"],"image":"menus"},{"date":"2026-12-01","title":"Older","lines":[]}]}"#).unwrap();
+        let feed = crate::news::parse(200, br#"{"version_latest":"0.25.0","items":[{"date":"2026-12-14","title":"New menus","lines":["Online, Co-op Story, Me"],"image":"menus"},{"date":"2026-12-01","title":"Older","lines":[]}]}"#).unwrap();
         let (seq, id) = ctrl.apply_news(Ok(feed)).expect("a picture to fetch");
         assert_eq!(id, "menus");
         let news = &ctrl.ui.menu.news;
-        assert_eq!((news.latest.as_str(), news.items.len(), news.error.as_str()), ("0.24.0", 2, ""));
+        assert_eq!((news.latest.as_str(), news.items.len(), news.error.as_str()), ("0.25.0", 2, ""));
         assert!(news.update_available());
         assert_eq!(news.items[0].image, None);
         ctrl.news_image_ready(seq.wrapping_add(1));

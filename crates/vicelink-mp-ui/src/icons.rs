@@ -59,13 +59,13 @@ pub mod ui {
 
 /// Key of the Vice Link logo drawn on the menu headers (outside the `u8` icon-character range).
 /// The owner's wordmark, unaltered but for the dark patch inside the blue arc, which the owner
-/// asked to have removed (0.23.0).
+/// asked to have removed (0.24.0).
 pub const BANNER_KEY: u32 = 0x1_0000;
 const BANNER_W: u32 = 569;
 const BANNER_H: u32 = 256;
 static BANNER_RGBA: &[u8] = include_bytes!("../assets/logo.rgba");
 
-/// Menu header pictures (0.23.0): scenes from the player's own game files (`menuart.rgba`,
+/// Menu header pictures (0.24.0): scenes from the player's own game files (`menuart.rgba`,
 /// built by `vicelink-icons`), one per kind of menu, under the logo.
 pub mod art {
     pub const MAIN: u32 = 0x1_0100;
@@ -105,7 +105,7 @@ pub const NEWS_IMAGE_KEY: u32 = 0x1_0001;
 pub const NEWS_IMAGE_W: u32 = 512;
 pub const NEWS_IMAGE_H: u32 = 288;
 
-/// Server logos (0.23.0): one sheet of [`LOGO_CELLS`] squares of [`LOGO_CELL`] px, filled while
+/// Server logos (0.24.0): one sheet of [`LOGO_CELLS`] squares of [`LOGO_CELL`] px, filled while
 /// the game runs (decoded logos, GIF frames each in their own square); square `i` is drawn with
 /// key `LOGO_KEY + i`.
 pub const LOGO_SHEET_KEY: u32 = 0x1_0002;

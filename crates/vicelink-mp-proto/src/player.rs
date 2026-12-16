@@ -248,7 +248,7 @@ pub struct FarState {
     pub msg: PlayerStateMsg,
 }
 
-/// `FarStates` (0.23.0): several far players' latest states in one packet. A count byte, then each
+/// `FarStates` (0.24.0): several far players' latest states in one packet. A count byte, then each
 /// state; the server splits a long list over several packets (see [`FarStatesMsg::split`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FarStatesMsg {

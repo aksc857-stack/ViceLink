@@ -1265,7 +1265,7 @@ impl SyncModule for PlayerSyncModule {
                             crate::chat::push_line("PvP", &line, now);
                         }
                         // "You killed X  2 - 0" as a notification (the combat notice changed). Not
-                        // in a 1v1 against them: its own score bar and callout say it (0.23.0: the
+                        // in a 1v1 against them: its own score bar and callout say it (0.24.0: the
                         // two different counts read as a wrong score).
                         if crate::duel::opponent() != Some(ev.sender_id)
                             && let Some(text) = self.combat.notice(now).filter(|t| Some(*t) != before.as_deref())
@@ -3943,7 +3943,7 @@ fn carried(on_foot: bool, in_car: bool, vel: [f32; 3], mbr: f32, flags: Discrete
     (on_foot && !in_car && !airborne && mbr < 2.5 && speed.is_finite() && speed > CARRIED_MPS).then_some(speed)
 }
 
-/// Since when we ride something moving (0.23.0 log: standing on a moving NPC car).
+/// Since when we ride something moving (0.24.0 log: standing on a moving NPC car).
 static LOCAL_CARRIED: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
 /// Logs when we start and stop riding something moving: in the others' games that car is not
@@ -3967,7 +3967,7 @@ fn note_local_carried(log: Option<&LogHandle>, local: &vicelink_game::ped::Local
 /// Per remote player: (carried since, thrown weapon logged, weapons whose shots were logged).
 static REMOTE_DIAG: std::sync::Mutex<Option<HashMap<u16, (bool, u32, Vec<u32>)>>> = std::sync::Mutex::new(None);
 
-/// Logs for what a copy cannot show (0.23.0): the player rides something moving; the player holds
+/// Logs for what a copy cannot show (0.24.0): the player rides something moving; the player holds
 /// a thrown weapon (grenades are not shown here); the first shots of each gun, with what the copy
 /// holds (a different gun or none plays the game's stand-in gun and its sound).
 fn remote_diagnostics(player_id: u16, name: &str, target: &vicelink_game::ped::RemotePedTarget, fired: u16, copy_weapon: u32) -> Vec<String> {
@@ -4065,7 +4065,7 @@ const CAM_BACK_M: f32 = 100.0;
 const CAM_EVERY: Duration = Duration::from_secs(1);
 const CAM_MOVED_M: f32 = 25.0;
 
-/// Tells the server where our camera is while it is far from us (0.23.0, the plan's camera
+/// Tells the server where our camera is while it is far from us (0.24.0, the plan's camera
 /// interest), so the players near the camera come in full detail; and when it is back.
 fn tick_camera_pos(cam_sent: &mut Option<(Option<[f32; 3]>, Instant)>, negotiated_caps: u32, log: Option<&LogHandle>, body: [f32; 3], ctx: &mut TickCtx<'_>) {
     if negotiated_caps & caps::CAMERA_POS == 0 {
@@ -4095,8 +4095,8 @@ fn tick_camera_pos(cam_sent: &mut Option<(Option<[f32; 3]>, Instant)>, negotiate
     *cam_sent = Some((want, ctx.now));
 }
 
-/// Races (0.23.0): checkpoint claims and "ready" go out; the car is held still during the count,
-/// and we stay in it until we finish (0.23.0: leaving the car is blocked, except from a car on its
+/// Races (0.24.0): checkpoint claims and "ready" go out; the car is held still during the count,
+/// and we stay in it until we finish (0.24.0: leaving the car is blocked, except from a car on its
 /// side or roof or in the sea).
 fn tick_local_race(log: Option<&LogHandle>, gt: &GameThread, local: &vicelink_game::ped::LocalPedState, ctx: &mut TickCtx<'_>) {
     let in_car = local.vehicle_ptr != 0;

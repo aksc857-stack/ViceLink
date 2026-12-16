@@ -4,9 +4,9 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
-## 0.23.0 (Vice Link) — Official release: Events (races, 1v1 duels), mods for servers
+## 0.24.0 (Vice Link) — Official release: Events (races, 1v1 duels), mods for servers
 
-**Official release**, the first since 0.20.0. A new **Events** menu with **races** and **1v1 duels** (both **Experimental**), **mods for servers** (SixM resources run with no changes), and fixes from the two-player tests. Protocol stays 7: 0.22.0 players and servers still play with 0.23.0, but races and server mods need 0.23.0 on both sides. The new parts are covered by automated tests; they have not been played with two players yet.
+**Official release**, the first since 0.20.0. A new **Events** menu with **races** and **1v1 duels** (both **Experimental**), **mods for servers** (SixM resources run with no changes), and fixes from the two-player tests. Protocol stays 7: 0.22.0 players and servers still play with 0.24.0, but races and server mods need 0.24.0 on both sides. The new parts are covered by automated tests; they have not been played with two players yet.
 
 ### New
 - **Events** in the main menu (free roam): two big cards, **Races** and **1v1 Duels**. Each page shows only what you can do right now.
@@ -44,7 +44,7 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 - `[res] ...` for every resource that starts, stops, is refused or has an error.
 
 ### For server owners and script makers
-- **Update your server to 0.23.0** to offer races and mods to 0.23.0 players. Protocol 7 and the scripting API 2 stay: no script changes are needed.
+- **Update your server to 0.24.0** to offer races and mods to 0.24.0 players. Protocol 7 and the scripting API 2 stay: no script changes are needed.
 - New: `resources/` folder for SixM resources ([docs/MODDING.md](docs/MODDING.md)). `stop` alone still stops the server.
 
 ### Known issues

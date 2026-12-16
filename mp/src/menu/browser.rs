@@ -533,7 +533,7 @@ pub(super) struct BrowserState {
     quick: Option<String>,
     /// In a session: the server picked to switch to (its key), waiting for the confirm.
     switch: Option<String>,
-    /// Server logos fetched this game run (0.23.0), the logo sheet the renderer has drawn, and
+    /// Server logos fetched this game run (0.24.0), the logo sheet the renderer has drawn, and
     /// the clock moving logos play by.
     logos: crate::server_logos::ServerLogos,
     logos_uploaded: u32,

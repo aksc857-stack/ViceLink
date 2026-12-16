@@ -257,7 +257,7 @@ fn main() {
         eprintln!("[ERROR] {}: {e}", ini.display());
         std::process::exit(2);
     }
-    // 0.23.0: a dedicated server is plain UDP only. The tunnel carries the game over TCP (one lost
+    // 0.24.0: a dedicated server is plain UDP only. The tunnel carries the game over TCP (one lost
     // packet holds up the ones after it), so it stays for hosting from the game alone.
     let tunnel_ignored = cfg.tunnel;
     if cfg.tunnel {
@@ -538,7 +538,7 @@ fn gen_password() -> String {
 }
 
 /// `new-config <FILE> [key=value ...]`: the setup scripts' way to write server.ini.
-/// `pkg new <folder>` / `pkg check <folder>` (0.23.0, the plan's C10 `vicelink-pkg`).
+/// `pkg new <folder>` / `pkg check <folder>` (0.24.0, the plan's C10 `vicelink-pkg`).
 fn pkg(args: &[String]) -> i32 {
     let (Some(verb), Some(dir)) = (args.first(), args.get(1)) else {
         eprintln!("usage: vicelink-server pkg new <FOLDER> | pkg check <FOLDER>");

@@ -1202,7 +1202,7 @@ impl Server {
     }
 
     fn race_tracks(&mut self, sender: u16, now: Instant) -> Vec<Datagram> {
-        // A race-capable mod gets the list as data for its menu (0.23.0).
+        // A race-capable mod gets the list as data for its menu (0.24.0).
         if self.race_capable(sender) {
             let rows: Vec<crate::session_events::RaceTrackRow> = self
                 .races

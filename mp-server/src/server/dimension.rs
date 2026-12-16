@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Dimensions (0.21.0; called zones until 0.23.0, MTA's word now; the wire names `ZoneState`,
+//! Dimensions (0.21.0; called zones until 0.24.0, MTA's word now; the wire names `ZoneState`,
 //! `ZoneShown`, `ZoneHidden` stay): separate parts of one server's world, for races. Everyone joins
 //! dimension
 //! [`WORLD`]. Player and car states, poses, voice and actions (hits, deaths, vehicle events)

@@ -331,7 +331,7 @@ pub struct WorldEnvModule {
     // Client receive & apply state
     keeper: WorldSyncKeeper,
     pending_world: Option<WorldState>,
-    /// The server itself owns the clock and weather (its scripts set them, 0.23.0): every game,
+    /// The server itself owns the clock and weather (its scripts set them, 0.24.0): every game,
     /// the session host's too, follows the server's World events (sender 0).
     server_world: bool,
     unresolved_worlds: Vec<(u16, WorldState)>,
@@ -830,7 +830,7 @@ impl SyncModule for WorldEnvModule {
         let EventPayload::World(world) = ev.payload else {
             return;
         };
-        // 0.23.0: the server's own clock and weather (its scripts set them). Only the server sends
+        // 0.24.0: the server's own clock and weather (its scripts set them). Only the server sends
         // with sender 0; from then on it wins over the session host's (the server stops relaying
         // the host's), and the host's game follows it too.
         if ev.sender_id == 0 {
@@ -1352,7 +1352,7 @@ mod tests {
         assert_eq!(state.lock().unwrap().releases, 1);
     }
 
-    /// 0.23.0: the server's own World (sender 0, its scripts) is applied by every game, the
+    /// 0.24.0: the server's own World (sender 0, its scripts) is applied by every game, the
     /// session host's too.
     #[test]
     fn the_servers_world_wins_even_on_the_hosts_game() {

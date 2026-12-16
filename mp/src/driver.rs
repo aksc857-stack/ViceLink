@@ -511,7 +511,7 @@ impl SessionDriver {
                         };
                         l.coop(format!("[coop] server event: {what}"));
                     }
-                    // Race zones (0.23.0): a player went to another part of the world, or came back.
+                    // Race zones (0.24.0): a player went to another part of the world, or came back.
                     match notice {
                         Sev::ZoneHidden { player } if player != self.session.local_player_id => {
                             self.registry.on_roster_change(&crate::session::RosterChange::Hidden { player_id: player }, &self.session.roster);

@@ -495,13 +495,13 @@ pub enum EventPayload {
     /// server keeps the last one for late joiners. Ends with a newer `VehicleState` (the car moves
     /// again), `VehicleRelease`, or the owner leaving.
     VehicleParked(crate::VehicleState),
-    /// Client -> server only (0.23.0, [`crate::caps::CAMERA_POS`]): our camera is far from our
+    /// Client -> server only (0.24.0, [`crate::caps::CAMERA_POS`]): our camera is far from our
     /// body (sky camera, spectating) at `Some(pos)`, or back with it (`None`). The server counts
     /// the nearer of the two when it thins other players' states for us. Never relayed.
     CameraPos { pos: Option<[f32; 3]> },
-    /// Client -> server only (0.23.0, [`crate::caps::CONTENT`]): send me these files (by SHA-256).
+    /// Client -> server only (0.24.0, [`crate::caps::CONTENT`]): send me these files (by SHA-256).
     ContentWant { hashes: Vec<[u8; 32]> },
-    /// Server -> one client (0.23.0, [`crate::caps::CONTENT`]): `data` is the file `hash`'s bytes
+    /// Server -> one client (0.24.0, [`crate::caps::CONTENT`]): `data` is the file `hash`'s bytes
     /// from `offset`, of `total`. Chunks of one file come in order (the reliable channel's order).
     ContentChunk { hash: [u8; 32], offset: u32, total: u32, data: Vec<u8> },
     /// Unrecognized future event tag preserved opaquely so older clients ignore it without

@@ -43,7 +43,7 @@ use crate::config::{
 /// Shared lock-free input suppression state registered with `HookHub`.
 pub static MP_INPUT_STATE: InputSuppressState = InputSuppressState::new(DEFAULT_MENU_KEY_VK);
 
-/// Set every game frame (0.23.0): we sit in a car that moves. The menu and quick chat do not open
+/// Set every game frame (0.24.0): we sit in a car that moves. The menu and quick chat do not open
 /// then (they take the game's controls away from the driver).
 pub static DRIVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Faster than this the car counts as driving; it stops counting under [`DRIVING_STOP_MPS`].

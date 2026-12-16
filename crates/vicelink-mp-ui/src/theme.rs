@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Vice Link Design System v1.0 (0.23.0; the owner's design, `brand/design-system/tokens.css`).
+//! Vice Link Design System v1.0 (0.24.0; the owner's design, `brand/design-system/tokens.css`).
 //!
 //! The design's tokens first, under its own names, then what each screen part uses them for.
 //! Rules kept here: neon on night; pink and coral are Vice (warm), cyan is Link (cold); links,

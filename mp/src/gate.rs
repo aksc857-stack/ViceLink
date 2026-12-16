@@ -18,7 +18,7 @@ pub enum View {
     Account { note: String },
     /// The rules (all lines arrived), to agree to.
     Rules { version: String, lines: Vec<String> },
-    /// What this server's packages will do (0.23.0, `crate::content`), to allow before anything
+    /// What this server's packages will do (0.24.0, `crate::content`), to allow before anything
     /// is fetched. Ours, not the server's: the server does not hold us for it.
     Content { lines: Vec<String> },
 }
@@ -31,7 +31,7 @@ struct State {
     /// Commands for the server.
     outbox: Vec<String>,
     changed: bool,
-    /// The content question (0.23.0), shown once the server's own steps are done.
+    /// The content question (0.24.0), shown once the server's own steps are done.
     content: Option<Vec<String>>,
 }
 

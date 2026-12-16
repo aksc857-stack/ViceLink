@@ -83,6 +83,8 @@ Options:
                         max_players = bots) and report its CPU, packets/s and tick times;
                         --addr is then ignored
   --no-pose             Disable PlayerPose transmission (for A/B comparison)
+  --resources <DIR>     With --server-exe: copy these resources into the server's folder and
+                        print the server's script, dimension and refusal log lines
   --help, -h            Show this help message";
 
 #[derive(Clone, Debug)]
@@ -97,6 +99,7 @@ struct Args {
     enable_pose: bool,
     clusters: usize,
     server_exe: Option<PathBuf>,
+    resources: Option<PathBuf>,
 }
 
 fn parse_args() -> Args {
@@ -110,6 +113,7 @@ fn parse_args() -> Args {
     let mut enable_pose = true;
     let mut clusters: Option<usize> = None;
     let mut server_exe: Option<PathBuf> = None;
+    let mut resources: Option<PathBuf> = None;
     let mut remote = false;
 
     let mut it = std::env::args().skip(1);
@@ -178,6 +182,7 @@ fn parse_args() -> Args {
                 }));
             }
             "--server-exe" => server_exe = Some(PathBuf::from(val("a path"))),
+            "--resources" => resources = Some(PathBuf::from(val("a folder"))),
             "--no-pose" => enable_pose = false,
             "--remote" => remote = true,
             "--help" | "-h" => {
@@ -204,7 +209,7 @@ fn parse_args() -> Args {
     threads = threads.clamp(1, bots);
     let clusters = clusters.unwrap_or(bots.div_ceil(50)).clamp(1, bots);
 
-    Args { addr, bots, secs, threads, tick_hz, stagger_ms, interval_secs, enable_pose, clusters, server_exe }
+    Args { addr, bots, secs, threads, tick_hz, stagger_ms, interval_secs, enable_pose, clusters, server_exe, resources }
 }
 
 // ---------------------------------------------------------------------------
@@ -665,6 +670,11 @@ struct BotReport {
     max_reliable_pending: usize,
     roster_updates_rx: u64,
     chat_rx: u64,
+    world_rx: u64,
+    last_world: Option<(u8, u8, i32, u8)>,
+    peers_left_rx: u64,
+    peers_joined_rx: u64,
+    info_rx: u64,
     ped_looks_rx: u64,
     veh_looks_rx: u64,
 }
@@ -839,6 +849,11 @@ impl Bot {
                 max_reliable_pending: 0,
                 roster_updates_rx: 0,
                 chat_rx: 0,
+                world_rx: 0,
+                last_world: None,
+                peers_left_rx: 0,
+                peers_joined_rx: 0,
+                info_rx: 0,
                 ped_looks_rx: 0,
                 veh_looks_rx: 0,
             },
@@ -1189,7 +1204,17 @@ impl Bot {
                         self.last_rx = now;
                         let delivered = self.reliable.on_receive(&pkt.header, &msg.events, rx_ms);
                         for ev in delivered {
+                            if let EventPayload::World(w) = &ev.payload {
+                                self.report.world_rx += 1;
+                                self.report.last_world = Some((w.hour, w.minute, w.weather, w.flags));
+                            }
                             if let Some(sev) = decode_session_event(&ev) {
+                                match &sev {
+                                    SessionEvent::PlayerLeft { .. } => self.report.peers_left_rx += 1,
+                                    SessionEvent::PlayerJoined { .. } => self.report.peers_joined_rx += 1,
+                                    SessionEvent::Info { .. } => self.report.info_rx += 1,
+                                    _ => {}
+                                }
                                 if let SessionEvent::RosterPart {
                                     generation,
                                     part,
@@ -1708,7 +1733,7 @@ struct SpawnedServer {
 }
 
 impl SpawnedServer {
-    fn start(exe: &std::path::Path, bots: usize) -> Result<(Self, SocketAddr), String> {
+    fn start(exe: &std::path::Path, bots: usize, resources: Option<&std::path::Path>) -> Result<(Self, SocketAddr), String> {
         let port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
             .and_then(|s| s.local_addr())
             .map_err(|e| format!("no free UDP port: {e}"))?
@@ -1718,6 +1743,9 @@ impl SpawnedServer {
         let ini = dir.join("server.ini");
         let text = format!("name = Load test\nport = {port}\nmax_players = {}\npublic = false\nlog_days = 0\n", bots.min(200));
         std::fs::write(&ini, text).map_err(|e| format!("cannot write {}: {e}", ini.display()))?;
+        if let Some(src) = resources {
+            copy_dir(src, &dir.join("resources")).map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
+        }
         let mut child = Command::new(exe)
             .arg("--config")
             .arg(&ini)
@@ -1762,7 +1790,7 @@ impl SpawnedServer {
     /// The server's load numbers since the last call (it measures its own process).
     fn perf(&mut self) -> Option<PerfReport> {
         for line in self.lines.try_iter() {
-            if line.starts_with("[WARN]") || line.starts_with("[ERROR]") {
+            if line.starts_with("[WARN]") || line.starts_with("[ERROR]") || is_feature_line(&line) {
                 println!("[server] {line}");
             }
         }
@@ -1782,16 +1810,39 @@ impl SpawnedServer {
         while Instant::now() < deadline && matches!(self.child.try_wait(), Ok(None)) {
             thread::sleep(Duration::from_millis(100));
         }
+        for line in self.lines.try_iter() {
+            if line.starts_with("[WARN]") || line.starts_with("[ERROR]") || is_feature_line(&line) {
+                println!("[server] {line}");
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
+/// Server log lines about scripts, dimensions, content and refusals (printed with `--resources`).
+fn is_feature_line(line: &str) -> bool {
+    ["selftest", "[res]", "[zone]", "[content]", "[refused]", "[scripts]"].iter().any(|t| line.contains(t))
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()))?;
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     let mut args = parse_args();
     CLUSTERS.store(args.clusters, Ordering::Relaxed);
-    let mut server = args.server_exe.clone().map(|exe| match SpawnedServer::start(&exe, args.bots) {
+    let mut server = args.server_exe.clone().map(|exe| match SpawnedServer::start(&exe, args.bots, args.resources.as_deref()) {
         Ok((s, addr)) => {
             println!("Started {} on {addr} (max_players {})", exe.display(), args.bots.min(200));
             args.addr = addr;
@@ -2098,6 +2149,7 @@ fn main() {
     let mut rel_max_pend = 0usize;
     let mut roster_rx = 0u64;
     let mut chat_rx = 0u64;
+    let mut features: Vec<(u64, Option<(u8, u8, i32, u8)>, u64, u64, u64)> = Vec::new();
     let mut ped_looks_rx = 0u64;
     let mut veh_looks_rx = 0u64;
     let mut drivers_cnt = 0usize;
@@ -2190,6 +2242,7 @@ fn main() {
             chat_rx += r.chat_rx;
             ped_looks_rx += r.ped_looks_rx;
             veh_looks_rx += r.veh_looks_rx;
+            features.push((r.world_rx, r.last_world, r.peers_left_rx, r.peers_joined_rx, r.info_rx));
         }
     }
 
@@ -2501,5 +2554,18 @@ fn main() {
             tier_meta[t].0, tier_meta[t].1, pair_s, poses, hz, avg_b, cloth_pct,
         );
     }
+    println!("\n--- 7. Server features seen by the bots (whole run) ---");
+    let got_world = features.iter().filter(|f| f.0 > 0).count();
+    let mut last: BTreeMap<String, usize> = BTreeMap::new();
+    for f in &features {
+        let k = f.1.map_or("none".to_owned(), |(h, m, w, fl)| format!("weather {w}, flags {fl:#x}, last clock {h:02}:{m:02}"));
+        *last.entry(k).or_default() += 1;
+    }
+    println!("World (clock/weather) received by {got_world}/{} bots", features.len());
+    for (k, n) in &last {
+        println!("  {n} bots: {k}");
+    }
+    let sum = |i: usize| features.iter().map(|f| [f.2, f.3, f.4][i]).sum::<u64>();
+    println!("Peers left (hidden): {} | peers joined (shown): {} | server notices: {}", sum(0), sum(1), sum(2));
     println!("==========================================================\n");
 }

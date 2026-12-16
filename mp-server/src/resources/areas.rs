@@ -1,4 +1,4 @@
-//! Logical areas for server scripts (0.23.0, the plan's C6.4), with SixM's API: `world.area`,
+//! Logical areas for server scripts (0.24.0, the plan's C6.4), with SixM's API: `world.area`,
 //! `world.inside`, `world.inspect`, `world.move`, `world.remove`, `world.watch("enter"/"exit")`.
 //! Nothing is drawn. Membership comes only from the positions the server already has.
 

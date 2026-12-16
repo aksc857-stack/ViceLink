@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Arabic text for the overlay (0.23.0): joining (each letter's isolated, initial, medial or final
+//! Arabic text for the overlay (0.24.0): joining (each letter's isolated, initial, medial or final
 //! form, from Unicode's Arabic Presentation Forms-B), the lam-alef ligatures, and the order of a
 //! mixed Arabic and Latin line on screen (a simplified Unicode bidi: Arabic runs right to left,
 //! Latin words and numbers left to right inside them, brackets mirrored).

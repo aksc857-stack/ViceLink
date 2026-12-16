@@ -379,7 +379,7 @@ mod d3d12_impl {
     }
 
     /// Pictures that change while the game runs, each in a place of the icon texture reserved
-    /// at startup: the news picture and the server logo sheet (0.23.0).
+    /// at startup: the news picture and the server logo sheet (0.24.0).
     const SLOTS: usize = 2;
     const SLOT_NEWS: usize = 0;
     const SLOT_LOGOS: usize = 1;

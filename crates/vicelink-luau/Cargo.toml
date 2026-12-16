@@ -1,7 +1,7 @@
 [package]
 name = "vicelink-luau"
 description = "SixM-style resource scripts: sandboxed Luau, one VM per resource, with events, timers and commands. Taken from SixM's sixm-script crate (GPL-3.0-or-later)."
-version = "0.23.0"
+version = "0.24.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"

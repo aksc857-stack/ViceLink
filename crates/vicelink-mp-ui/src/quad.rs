@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! GPU-ready quad instance and color primitives shared between layout and D3D12 rendering.
 
-/// Atlas dimensions: `512 × 512` `DXGI_FORMAT_R8_UNORM` = 256 KiB VRAM (0.23.0: + every Arabic form in all three tiers).
+/// Atlas dimensions: `512 × 512` `DXGI_FORMAT_R8_UNORM` = 256 KiB VRAM (0.24.0: + every Arabic form in all three tiers).
 pub const ATLAS_WIDTH: u32 = 512;
 pub const ATLAS_HEIGHT: u32 = 512;
 pub const ATLAS_BYTE_SIZE: usize = (ATLAS_WIDTH as usize) * (ATLAS_HEIGHT as usize);
@@ -35,9 +35,9 @@ pub const FLAG_SOFT: u32 = 1 << 4;
 /// Flag bit 5: vertical gradient from `rgba` (top) to the color packed in `uv_max` (bottom).
 pub const FLAG_GRADIENT: u32 = 1 << 5;
 
-/// Flag bit 6 (0.23.0, with [`FLAG_GRADIENT`]): the gradient runs left to right instead.
+/// Flag bit 6 (0.24.0, with [`FLAG_GRADIENT`]): the gradient runs left to right instead.
 pub const FLAG_GRADIENT_H: u32 = 1 << 6;
-/// Flag bit 7 (0.23.0): the design system's forward slant: the top leans right by
+/// Flag bit 7 (0.24.0): the design system's forward slant: the top leans right by
 /// `tan(12°)` of the height (badges, bars). Never on Arabic text.
 pub const FLAG_SKEW: u32 = 1 << 7;
 /// `tan(12°)`.

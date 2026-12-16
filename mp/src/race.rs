@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Races, mod side (0.23.0). The server referees (see `mp-server/src/server/race.rs`): the
+//! Races, mod side (0.24.0). The server referees (see `mp-server/src/server/race.rs`): the
 //! track, who races, the start, every checkpoint, the standings and the finish. This keeps what
 //! the player sees and what their game must do:
 //! - the invitation card and the open-race card (answered with the 1v1 keys or from the menu);

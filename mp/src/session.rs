@@ -173,7 +173,7 @@ pub enum RosterChange {
         name: String,
         reason: ByeReason,
     },
-    /// A race zone (0.23.0, `caps::RACE`): the player went to another part of the server's world
+    /// A race zone (0.24.0, `caps::RACE`): the player went to another part of the server's world
     /// (a race) and stays in the player list; their copy, car and blip go until `Shown`.
     Hidden {
         player_id: u16,

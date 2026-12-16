@@ -100,7 +100,7 @@ pub enum SessionEvent {
     RaceFinish { race: u32, player: u16, place: u8, ms: u32 },
     /// The race ended for you (finished, left, called off): why.
     RaceEnd { race: u32, reason: String },
-    /// The server's tracks (0.23.0, an answer to `/race tracks`): track `part` of `parts`, one
+    /// The server's tracks (0.24.0, an answer to `/race tracks`): track `part` of `parts`, one
     /// line each; `parts` 0 = no tracks. `best_ms` 0 = no best time yet.
     RaceTrackInfo { part: u8, parts: u8, track: Option<RaceTrackRow> },
     /// A duel between `a` and `b` starts (sent to every duel-capable player, so others know

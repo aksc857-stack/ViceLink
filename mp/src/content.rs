@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A server's files for its resources (0.23.0, the plan's C4.3–C5, `caps::CONTENT`).
+//! A server's files for its resources (0.24.0, the plan's C4.3–C5, `caps::CONTENT`).
 //!
 //! A resource names its files by SHA-256 ([`vicelink_luau::client::ClientAction::Fetch`]). Before
 //! anything is fetched the player agrees once per server ([`crate::gate`]'s "Server Content"

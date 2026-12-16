@@ -1151,7 +1151,7 @@ mod gdi_bake {
         include_bytes!("../assets/fonts/Exo2-BlackItalic.ttf"),
     ];
 
-    /// Bakes the design's faces (0.23.0): Cairo Bold for text in both languages, Exo 2 Black
+    /// Bakes the design's faces (0.24.0): Cairo Bold for text in both languages, Exo 2 Black
     /// Italic for Latin titles and big numbers, Cairo ExtraBold for Arabic titles. `None` when
     /// a font cannot be registered or is not the one GDI picks (then Segoe UI is baked).
     pub fn bake_brand() -> Option<FontAtlas> {
@@ -1298,7 +1298,7 @@ mod gdi_bake {
                     }
                 }
 
-                // Arabic (0.23.0): every joined form, after Latin; the big tiers last of all, so a
+                // Arabic (0.24.0): every joined form, after Latin; the big tiers last of all, so a
                 // full atlas drops them first and they draw from the small tier scaled up.
                 let arabic = if money { Vec::new() } else { crate::arabic::atlas_chars() };
                 for &ch in tier_chars.iter().chain(arabic.iter()) {

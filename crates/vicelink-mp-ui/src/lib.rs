@@ -648,7 +648,7 @@ mod tests {
             .iter()
             .filter(|q| q.uv_min == white_uv && !q.is_shadowed_text())
             .count();
-        // 0.23.0: editing rings the box in cyan (outline) and shows a cyan caret; neither is
+        // 0.24.0: editing rings the box in cyan (outline) and shows a cyan caret; neither is
         // drawn before editing. (Key caps are now rounded shapes, so plain-rect counts no longer
         // tell the editing state apart.)
         let accent_ring = |o: &LayoutOutput| o.quads.iter().any(|q| q.flags & quad::FLAG_OUTLINE != 0 && Rgba::from_u32(q.rgba) == crate::theme::SELECT_LINE);
@@ -809,7 +809,7 @@ mod tests {
             .iter()
             .filter(|q| q.uv_min == white_uv && !q.is_shadowed_text())
             .count();
-        // 0.23.0: editing rings the box in cyan (outline) and shows a cyan caret; neither is
+        // 0.24.0: editing rings the box in cyan (outline) and shows a cyan caret; neither is
         // drawn before editing. (Key caps are now rounded shapes, so plain-rect counts no longer
         // tell the editing state apart.)
         let accent_ring = |o: &LayoutOutput| o.quads.iter().any(|q| q.flags & quad::FLAG_OUTLINE != 0 && Rgba::from_u32(q.rgba) == crate::theme::SELECT_LINE);

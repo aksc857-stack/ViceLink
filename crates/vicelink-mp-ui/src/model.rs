@@ -23,7 +23,7 @@ pub struct Hud {
     pub scoreboard: Option<Scoreboard>,
     /// 1v1 duel: invite card, score bar, countdown / end card (0.7.0).
     pub duel: Option<DuelHud>,
-    /// Races (0.23.0): invitation, lobby, the race panel, the countdown and the results.
+    /// Races (0.24.0): invitation, lobby, the race panel, the countdown and the results.
     pub race: Option<RaceHud>,
     /// Interact hint while aiming at a player: `"key\tlabel"`, drawn bottom right like the
     /// game's own button hints (0.13.0; was "[G]  Name" under the crosshair).
@@ -295,7 +295,7 @@ pub struct DuelHud {
     pub callout: Option<(String, DuelTone, u16)>,
 }
 
-/// A race invitation or an open race anyone may join (0.23.0), top centre.
+/// A race invitation or an open race anyone may join (0.24.0), top centre.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RaceInviteCard {
     /// "RACE INVITE" or "OPEN RACE".
@@ -534,7 +534,7 @@ impl Hud {
         self
     }
 
-    /// Same HUD with the race overlay (0.23.0).
+    /// Same HUD with the race overlay (0.24.0).
     pub fn with_race(mut self, race: Option<RaceHud>) -> Self {
         self.race = race;
         self
@@ -678,7 +678,7 @@ pub struct ServerEntry {
     /// Everything else the two-pane browser's detail panel shows (0.20.0).
     pub details: Box<ServerDetails>,
     /// The server's logo to draw now: an icon-atlas key (`icons::LOGO_KEY + square`; a moving
-    /// logo's key changes with its frames). `None` shows the name's initial (0.23.0).
+    /// logo's key changes with its frames). `None` shows the name's initial (0.24.0).
     pub logo: Option<u32>,
 }
 

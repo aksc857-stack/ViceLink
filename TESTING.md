@@ -154,9 +154,9 @@ Both players on 0.22.0. Both send logs with `/sendlogs` at the end.
 - [ ] Damage a car door with gunfire, then drive: does the door stay steady on the other screen?
 - [ ] Get in a car while the other one watches: does the copy sit down quickly, not ride on the roof?
 
-## 6g. Events, races and duels (0.23.0, two players)
+## 6g. Events, races and duels (0.24.0, two players)
 
-Both players on 0.23.0, on a 0.23.0 server. Both send logs with `/sendlogs` at the end.
+Both players on 0.24.0, on a 0.24.0 server. Both send logs with `/sendlogs` at the end.
 
 - [ ] Main menu: is there an **Events** card? Inside: **Races** and **1v1 Duels**.
 - [ ] **Duel:** Events → 1v1 Duels → Challenge a Player. Is the 3-2-1 smooth (no jumps)? After each kill, do both bars show the same score, with **YOU SCORED** / **<NAME> SCORED**? Look for `[duel] point:` (server) and `[ui] animation drawn` (mod).

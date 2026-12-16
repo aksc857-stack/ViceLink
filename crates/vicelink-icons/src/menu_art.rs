@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Menu header pictures (0.23.0): scenes from the game's own `data/ttdb/ui/ttdb_ui.ttpf`, cut
+//! Menu header pictures (0.24.0): scenes from the game's own `data/ttdb/ui/ttdb_ui.ttpf`, cut
 //! to the header's shape and toned to the menus' night-and-neon colours. Built on the player's
 //! PC from their own game files, as the icons are; nothing from the game ships with the mod.
 //!

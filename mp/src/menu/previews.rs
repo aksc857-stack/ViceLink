@@ -437,7 +437,7 @@ fn screens() -> Vec<(&'static str, MpMenuController)> {
         with_list(&mut c);
         c
     };
-    // Events (0.23.0): the root card, the two big cards, and each page in a live state.
+    // Events (0.24.0): the root card, the two big cards, and each page in a live state.
     let events = |race: crate::race::MenuView, stack: &[&str], sel: &str| {
         super::events::PREVIEW.with(|p| *p.borrow_mut() = Some((race, true)));
         let mut c = controller();
@@ -493,7 +493,7 @@ fn render_real_menus() {
     let dir = std::path::PathBuf::from(std::env::var("VICELINK_PREVIEW_DIR").unwrap_or_else(|_| "target/ui-previews".into()));
     std::fs::create_dir_all(&dir).expect("preview dir");
     let icons = std::env::var("VICELINK_PREVIEW_ICONS").ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| IconAtlas::parse(&b));
-    // VICELINK_PREVIEW_MENU_ART=<menuart.rgba> adds the menu header pictures (0.23.0).
+    // VICELINK_PREVIEW_MENU_ART=<menuart.rgba> adds the menu header pictures (0.24.0).
     let art = std::env::var("VICELINK_PREVIEW_MENU_ART").ok().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
     let logos = {
         let mut c = controller();
@@ -504,7 +504,7 @@ fn render_real_menus() {
     };
     set_icon_atlas(IconAtlas::with_banner(icons).with_menu_art(&art).with_logo_sheet(&logos).expect("logo sheet size").with_news_image(&picture()).expect("picture size"));
     WITH_FRIEND.store(true, std::sync::atomic::Ordering::Relaxed);
-    // VICELINK_PREVIEW_LANG=ar draws them in Arabic (0.23.0).
+    // VICELINK_PREVIEW_LANG=ar draws them in Arabic (0.24.0).
     let arabic = std::env::var("VICELINK_PREVIEW_LANG").is_ok_and(|l| l == "ar");
     for (name, c) in screens() {
         // After building: each controller applies its own config (English) when made.
