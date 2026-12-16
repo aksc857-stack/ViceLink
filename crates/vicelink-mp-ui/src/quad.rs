@@ -35,6 +35,13 @@ pub const FLAG_SOFT: u32 = 1 << 4;
 /// Flag bit 5: vertical gradient from `rgba` (top) to the color packed in `uv_max` (bottom).
 pub const FLAG_GRADIENT: u32 = 1 << 5;
 
+/// Flag bit 6 (0.23.0, with [`FLAG_GRADIENT`]): the gradient runs left to right instead.
+pub const FLAG_GRADIENT_H: u32 = 1 << 6;
+/// Flag bit 7 (0.23.0): the design system's forward slant: the top leans right by
+/// `tan(12°)` of the height (badges, bars). Never on Arabic text.
+pub const FLAG_SKEW: u32 = 1 << 7;
+/// `tan(12°)`.
+pub const SKEW_TAN: f32 = 0.212_556_56;
 /// Any shape flag (the uv fields hold parameters, not atlas coordinates).
 pub const SHAPE_FLAGS: u32 = FLAG_OUTLINE | FLAG_SOFT | FLAG_GRADIENT;
 
@@ -128,7 +135,7 @@ impl QuadInstance {
             uv_min: [p(line), p(blur)],
             uv_max: [(b & 0xFFFF) as u16, (b >> 16) as u16],
             rgba: top.to_u32(),
-            flags: FLAG_ROUNDED | (extra & SHAPE_FLAGS) | (r << 8),
+            flags: FLAG_ROUNDED | (extra & (SHAPE_FLAGS | FLAG_GRADIENT_H | FLAG_SKEW)) | (r << 8),
         }
     }
 

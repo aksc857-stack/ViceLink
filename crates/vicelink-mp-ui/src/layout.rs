@@ -172,8 +172,8 @@ pub fn chat_name_color(name: &str) -> Rgba {
     CHAT_NAME_COLORS[(h % CHAT_NAME_COLORS.len() as u32) as usize]
 }
 
-/// Selected row / tile / button: a soft rose tint (0.15.0; rows were inverted pink before).
-pub(crate) const SEL_FILL: Rgba = t::ACCENT_SOFT;
+/// Selected row / tile / button: a soft cyan tint (0.23.0, the design system).
+pub(crate) const SEL_FILL: Rgba = t::SELECT_SOFT;
 
 const MAX_REVAMP_BROWSER_ROWS: usize = 8;
 
@@ -717,12 +717,13 @@ fn draw_scrollbar(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, offset: usize
     b.push_round_rect(x, y + frac * (h - thumb_h), bar_w, thumb_h, bar_w * 0.5, Rgba::new(255, 255, 255, 90));
 }
 
-/// The selected row's highlight: rose tint and a short rose bar on its left.
+/// The selected row's highlight: a cyan tint and a short cyan bar on its left (the design:
+/// selection and focus are Link cyan).
 fn draw_selection(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, scale: f32) {
     b.push_round_rect(x, y, w, h, (t::R_CARD * scale).round(), SEL_FILL);
     let bar_w = (3.0 * scale).round().max(2.0);
     let inset = (h * 0.26).round();
-    b.push_round_rect(x + (4.0 * scale).round(), y + inset, bar_w, h - inset * 2.0, bar_w * 0.5, t::ACCENT);
+    b.push_round_rect(x + (4.0 * scale).round(), y + inset, bar_w, h - inset * 2.0, bar_w * 0.5, t::SELECT);
 }
 
 fn layout_menu_page_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPage, vw: f32, vh: f32, scale: f32) -> Rect {
@@ -891,7 +892,7 @@ fn draw_small_tile(b: &mut QuadBuilder<'_>, x: f32, y: f32, tile_w: f32, tile_h:
     let r = (10.0 * scale).round();
     if sel {
         b.push_round_rect(x, y, tile_w, tile_h, r, SEL_FILL);
-        b.push_outline(x, y, tile_w, tile_h, r, (1.5 * scale).max(1.0), t::ACCENT_LINE);
+        b.push_outline(x, y, tile_w, tile_h, r, (1.5 * scale).max(1.0), t::SELECT_LINE);
     } else {
         b.push_round_rect(x, y, tile_w, tile_h, r, t::RAISED);
     }
@@ -900,7 +901,7 @@ fn draw_small_tile(b: &mut QuadBuilder<'_>, x: f32, y: f32, tile_w: f32, tile_h:
     let by = y + ((tile_h - badge) * 0.5).round();
     let mut tx = x + (14.0 * scale).round();
     if let Some(key) = icon.filter(|&k| crate::icons::icon_atlas().is_some_and(|a| a.uv(k).is_some())) {
-        b.push_round_rect(bx, by, badge, badge, (8.0 * scale).round(), if sel { t::alpha(t::ACCENT, 60) } else { Rgba::new(255, 255, 255, 14) });
+        b.push_round_rect(bx, by, badge, badge, (8.0 * scale).round(), if sel { t::alpha(t::SELECT, 60) } else { Rgba::new(255, 255, 255, 14) });
         let icol = if !item.enabled { t::DISABLED } else if sel { t::TEXT } else { t::ACCENT };
         b.push_icon_tinted(bx + ((badge - icon_h) * 0.5).round(), by + ((badge - icon_h) * 0.5).round(), icon_h, key, icol);
         tx = bx + badge + (12.0 * scale).round();
@@ -926,9 +927,9 @@ fn draw_hero_card(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, item:
     let r = (14.0 * scale).round();
     let pad = (20.0 * scale).round();
     if sel {
-        b.push_shadow(x, y, w, h, r, (18.0 * scale).round(), 0.0, t::alpha(t::ACCENT, 60));
-        b.push_gradient(x, y, w, h, r, t::alpha(t::ACCENT, 70), t::alpha(t::ACCENT, 16));
-        b.push_outline(x, y, w, h, r, (1.5 * scale).max(1.0), t::ACCENT_LINE);
+        b.push_shadow(x, y, w, h, r, (18.0 * scale).round(), 0.0, t::alpha(t::SELECT, 60));
+        b.push_gradient(x, y, w, h, r, t::alpha(t::SELECT, 70), t::alpha(t::SELECT, 16));
+        b.push_outline(x, y, w, h, r, (1.5 * scale).max(1.0), t::SELECT_LINE);
     } else {
         b.push_gradient(x, y, w, h, r, Rgba::new(255, 255, 255, 20), Rgba::new(255, 255, 255, 7));
         b.push_outline(x, y, w, h, r, scale.max(1.0), t::HAIRLINE);
@@ -938,7 +939,7 @@ fn draw_hero_card(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, item:
     let (bx, by) = (x + pad, y + pad);
     let off = !item.enabled;
     if let Some(key) = icon.filter(|&k| crate::icons::icon_atlas().is_some_and(|a| a.uv(k).is_some())) {
-        b.push_round_rect(bx, by, badge, badge, (14.0 * scale).round(), if sel { t::alpha(t::ACCENT, 80) } else { Rgba::new(255, 255, 255, 16) });
+        b.push_round_rect(bx, by, badge, badge, (14.0 * scale).round(), if sel { t::alpha(t::SELECT, 80) } else { Rgba::new(255, 255, 255, 16) });
         let ih = (34.0 * scale).round();
         let icol = if off { t::DISABLED } else if sel { t::TEXT } else { t::ACCENT };
         b.push_icon_tinted(bx + ((badge - ih) * 0.5).round(), by + ((badge - ih) * 0.5).round(), ih, key, icol);
@@ -1073,9 +1074,9 @@ fn layout_text_input_row_revamp(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32,
     let w = w - (8.0 * scale).round();
     let r = (t::R_CHIP * scale).round();
     b.push_round_rect(x, box_y, w, box_h, r, if is_selected { Rgba::new(0, 0, 0, 70) } else { Rgba::new(0, 0, 0, 50) });
-    // Editing: a rose ring around the box and a rose caret.
+    // Editing: a cyan focus ring around the box and a cyan caret (the design: focus is cyan).
     let line = scale.max(1.0);
-    b.push_outline(x, box_y, w, box_h, r, line, if field.editing { t::ACCENT_LINE } else { t::HAIRLINE });
+    b.push_outline(x, box_y, w, box_h, r, line, if field.editing { t::SELECT_LINE } else { t::HAIRLINE });
 
     let text_pad = (10.0 * scale).round();
     let inner_w = (w - text_pad * 2.0).max(16.0);
@@ -1096,7 +1097,7 @@ fn layout_text_input_row_revamp(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32,
         let cur_w = (2.0 * scale).round().max(1.0);
         let cur_y = box_y + (6.0 * scale).round();
         let cur_h = (box_h - (12.0 * scale).round()).max(8.0);
-        b.push_rect(cur_x, cur_y, cur_w, cur_h, t::ACCENT);
+        b.push_rect(cur_x, cur_y, cur_w, cur_h, t::SELECT);
     }
 }
 
@@ -1157,7 +1158,7 @@ fn layout_server_browser_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Men
         }
         if r_sel {
             b.push_round_rect(panel.x + pad_x, by, bw, bh, r, SEL_FILL);
-            b.push_outline(panel.x + pad_x, by, bw, bh, r, scale.max(1.0), t::ACCENT_LINE);
+            b.push_outline(panel.x + pad_x, by, bw, bh, r, scale.max(1.0), t::SELECT_LINE);
         } else {
             b.push_round_rect(panel.x + pad_x, by, bw, bh, r, t::RAISED);
             b.push_outline(panel.x + pad_x, by, bw, bh, r, scale.max(1.0), t::HAIRLINE);
@@ -1219,10 +1220,10 @@ fn layout_server_browser_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Men
             }
             if is_selected {
                 draw_selection(b, card_x, cy, card_w, row_h, scale);
-                b.push_outline(card_x, cy, card_w, row_h, r, scale.max(1.0), t::alpha(t::ACCENT, 90));
+                b.push_outline(card_x, cy, card_w, row_h, r, scale.max(1.0), t::alpha(t::SELECT, 90));
                 let px = (20.0 * scale).round();
                 let ext = b.atlas.measure_text(px, "\u{203A}");
-                b.push_text(card_x + card_w - (18.0 * scale).round() - ext.width * 0.5, cy + ((row_h - ext.height) * 0.5).round(), px, "\u{203A}", t::ACCENT, false);
+                b.push_text(card_x + card_w - (18.0 * scale).round() - ext.width * 0.5, cy + ((row_h - ext.height) * 0.5).round(), px, "\u{203A}", t::SELECT, false);
             } else {
                 b.push_round_rect(card_x, cy, card_w, row_h, r, t::RAISED);
             }
@@ -1269,12 +1270,12 @@ fn draw_chip_row(b: &mut QuadBuilder<'_>, page: &MenuPage, x0: f32, y: f32, h: f
                 let widths: Vec<f32> = options.iter().map(|o| (b.atlas.measure_text(px, o).width + pad * 2.0).round()).collect();
                 let total: f32 = widths.iter().sum();
                 b.push_round_rect(x, cy, total, ch, r, t::RAISED);
-                b.push_outline(x, cy, total, ch, r, scale.max(1.0), if focus { t::ACCENT_LINE } else { t::HAIRLINE });
+                b.push_outline(x, cy, total, ch, r, scale.max(1.0), if focus { t::SELECT_LINE } else { t::HAIRLINE });
                 let mut sx = x;
                 for (j, (o, w)) in options.iter().zip(&widths).enumerate() {
                     let on = j == *selected;
                     if on {
-                        b.push_round_rect(sx + 2.0, cy + 2.0, w - 4.0, ch - 4.0, (r - 2.0).max(2.0), t::ACCENT_SOFT);
+                        b.push_round_rect(sx + 2.0, cy + 2.0, w - 4.0, ch - 4.0, (r - 2.0).max(2.0), t::SELECT_SOFT);
                     }
                     let ty = text_y(b);
                     b.push_text(sx + pad, ty, px, o, if on { t::ACCENT } else { t::TEXT2 }, false);
@@ -1290,13 +1291,13 @@ fn draw_chip_row(b: &mut QuadBuilder<'_>, page: &MenuPage, x0: f32, y: f32, h: f
                 let icon_w = if has_icon { ih + (6.0 * scale).round() } else { 0.0 };
                 let w = (b.atlas.measure_text(px, &item.label).width + pad * 2.0 + icon_w).round();
                 if *value {
-                    b.push_round_rect(x, cy, w, ch, r, t::alpha(t::ACCENT, 46));
+                    b.push_round_rect(x, cy, w, ch, r, t::alpha(t::SELECT, 46));
                 } else {
                     b.push_round_rect(x, cy, w, ch, r, t::RAISED);
                 }
-                b.push_outline(x, cy, w, ch, r, scale.max(1.0), if focus { t::ACCENT_LINE } else if *value { t::alpha(t::ACCENT, 90) } else { t::HAIRLINE });
+                b.push_outline(x, cy, w, ch, r, scale.max(1.0), if focus { t::SELECT_LINE } else if *value { t::alpha(t::SELECT, 90) } else { t::HAIRLINE });
                 if has_icon {
-                    b.push_icon_tinted(x + pad, cy + ((ch - ih) * 0.5).round(), ih, u32::from(check), t::ACCENT);
+                    b.push_icon_tinted(x + pad, cy + ((ch - ih) * 0.5).round(), ih, u32::from(check), t::SELECT);
                 }
                 let ty = text_y(b);
                 b.push_text(x + pad + icon_w, ty, px, &item.label, if *value { t::TEXT } else { t::TEXT2 }, false);
@@ -1336,7 +1337,7 @@ fn draw_tool_button(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, item: &Menu
     let r = (t::R_CARD * scale).round();
     if sel {
         b.push_round_rect(x, y, w, h, r, SEL_FILL);
-        b.push_outline(x, y, w, h, r, scale.max(1.0), t::ACCENT_LINE);
+        b.push_outline(x, y, w, h, r, scale.max(1.0), t::SELECT_LINE);
     } else {
         b.push_round_rect(x, y, w, h, r, t::RAISED);
         b.push_outline(x, y, w, h, r, scale.max(1.0), t::HAIRLINE);
@@ -1463,10 +1464,10 @@ fn layout_server_browser_split(b: &mut QuadBuilder<'_>, menu: &Menu, page: &Menu
             }
             if is_sel {
                 draw_selection(b, x0, ry, card_w, row_h, scale);
-                b.push_outline(x0, ry, card_w, row_h, r, scale.max(1.0), t::alpha(t::ACCENT, 90));
+                b.push_outline(x0, ry, card_w, row_h, r, scale.max(1.0), t::alpha(t::SELECT, 90));
                 let px = (20.0 * scale).round();
                 let ext = b.atlas.measure_text(px, "\u{203A}");
-                b.push_text(x0 + card_w - (16.0 * scale).round() - ext.width * 0.5, ry + ((row_h - ext.height) * 0.5).round(), px, "\u{203A}", t::ACCENT, false);
+                b.push_text(x0 + card_w - (16.0 * scale).round() - ext.width * 0.5, ry + ((row_h - ext.height) * 0.5).round(), px, "\u{203A}", t::SELECT, false);
             } else {
                 b.push_round_rect(x0, ry, card_w, row_h, r, t::RAISED);
             }
@@ -1550,7 +1551,13 @@ fn draw_key_button(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, key: &str, l
     let w = (pad * 2.0 + kw.max(cap_h) + (10.0 * scale).round() + lw).round();
     let r = (t::R_CARD * scale).round();
     let (fill, text_col) = if !enabled { (t::RAISED, t::DISABLED) } else if primary { (t::ACCENT, t::ON_ACCENT) } else { (t::RAISED_HI, t::TEXT) };
-    b.push_round_rect(x, y, w, h, r, fill);
+    if primary && enabled {
+        // The design's one warm primary button: pink to coral, with the pink glow.
+        b.push_shadow(x, y, w, h, h * 0.5, (14.0 * scale).round(), 0.0, t::alpha(t::VL_PINK, 110));
+        b.push_hgradient(x, y, w, h, h * 0.5, t::GRAD_CTA.0, t::GRAD_CTA.1, false);
+    } else {
+        b.push_round_rect(x, y, w, h, r, fill);
+    }
     if !primary || !enabled {
         b.push_outline(x, y, w, h, r, scale.max(1.0), t::HAIRLINE);
     }
@@ -1580,7 +1587,7 @@ fn draw_server_detail(b: &mut QuadBuilder<'_>, card: Rect, e: &ServerEntry, scal
 
     // Head: the initial in a rose badge, the name, the host and the version.
     let badge = (56.0 * scale).round();
-    b.push_round_rect(x, y, badge, badge, (14.0 * scale).round(), t::alpha(t::ACCENT, 44));
+    b.push_round_rect(x, y, badge, badge, (14.0 * scale).round(), t::alpha(t::SELECT, 44));
     let initial = e.name.chars().find(char::is_ascii_alphanumeric).map_or('#', |c| c.to_ascii_uppercase()).to_string();
     let ipx = (30.0 * scale).round();
     let iext = b.atlas.measure_text(ipx, &initial);
@@ -2022,19 +2029,30 @@ fn layout_confirm_dialog_revamp(b: &mut QuadBuilder<'_>, dlg: &ConfirmDialog, vw
     let gap = (12.0 * scale).round();
     let btn_w = ((inner_w - gap) * 0.5).floor();
     let btn_y = rect.bottom() - pad - btn_h;
-    let r = (t::R_CARD * scale).round();
+    // The design's pill buttons: Confirm is the warm primary (its glow only while chosen), Cancel
+    // the cyan secondary; the chosen one also gets the cyan focus ring.
+    let r = btn_h * 0.5;
     for (i, label) in [&dlg.cancel_label, &dlg.confirm_label].into_iter().enumerate() {
         let bx = rect.x + pad + i as f32 * (btn_w + gap);
         let sel = (i == 1) == dlg.selected_confirm;
+        let primary = i == 1;
         b.hit(Rect::new(bx, btn_y, btn_w, btn_h), HitTarget::Confirm(i == 1));
-        if sel {
-            b.push_round_rect(bx, btn_y, btn_w, btn_h, r, t::ACCENT);
+        if primary {
+            if sel {
+                b.push_shadow(bx, btn_y, btn_w, btn_h, r, (14.0 * scale).round(), 0.0, t::alpha(t::VL_PINK, 110));
+            }
+            b.push_hgradient(bx, btn_y, btn_w, btn_h, r, t::GRAD_CTA.0, t::GRAD_CTA.1, false);
         } else {
-            b.push_round_rect(bx, btn_y, btn_w, btn_h, r, t::RAISED_HI);
-            b.push_outline(bx, btn_y, btn_w, btn_h, r, scale.max(1.0), t::HAIRLINE);
+            b.push_round_rect(bx, btn_y, btn_w, btn_h, r, t::alpha(t::VL_CYAN, 20));
+            b.push_outline(bx, btn_y, btn_w, btn_h, r, (1.5 * scale).max(1.0), t::VL_CYAN);
+        }
+        if sel {
+            let ring = (4.0 * scale).round();
+            b.push_outline(bx - ring, btn_y - ring, btn_w + ring * 2.0, btn_h + ring * 2.0, r + ring, ring, t::alpha(t::VL_CYAN, 40));
         }
         let ext = b.atlas.measure_text(body_px, label);
-        b.push_text(bx + ((btn_w - ext.width) * 0.5).floor(), btn_y + ((btn_h - ext.height) * 0.5).floor(), body_px, label, if sel { t::ON_ACCENT } else { t::TEXT }, false);
+        let col = if primary { t::ON_WARM } else { t::ON_SECONDARY };
+        b.push_text(bx + ((btn_w - ext.width) * 0.5).floor(), btn_y + ((btn_h - ext.height) * 0.5).floor(), body_px, label, col, false);
     }
     rect
 }
@@ -2121,6 +2139,23 @@ impl<'a> QuadBuilder<'a> {
             return;
         }
         self.push_shape(QuadInstance::shape(x, y, w, h, r, crate::quad::FLAG_GRADIENT, 0.0, 0.0, top, bottom));
+    }
+
+    /// A rounded rect fading from `left` to `right` (0.23.0: the design's warm button, bars),
+    /// slanted −12° when `skew`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_hgradient(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, left: Rgba, right: Rgba, skew: bool) {
+        if left.a == 0 && right.a == 0 {
+            return;
+        }
+        let extra = crate::quad::FLAG_GRADIENT | crate::quad::FLAG_GRADIENT_H | if skew { crate::quad::FLAG_SKEW } else { 0 };
+        self.push_shape(QuadInstance::shape(x, y, w, h, r, extra, 0.0, 0.0, left, right));
+    }
+
+    /// A rounded rect slanted −12° (the design's badges and bars).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_skewed(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: Rgba) {
+        self.push_hgradient(x, y, w, h, r, color, color, true);
     }
 
     /// Fills `w` x `h` with image `key`, cropped from its middle to keep its proportions.
@@ -2229,6 +2264,18 @@ impl<'a> QuadBuilder<'a> {
         self.push_text_face(x, y, font_px, text, color, shadow, false);
     }
 
+    /// [`Self::push_text`] leaning forward −12° (the design's Latin badges and numbers). Text with
+    /// any non-Latin letter is drawn upright: Arabic is never slanted.
+    pub(crate) fn push_text_slanted(&mut self, x: f32, y: f32, font_px: f32, text: &str, color: Rgba) {
+        let from = self.quads.len();
+        self.push_text(x, y, font_px, text, color, false);
+        if text.chars().all(|c| c.is_ascii() || ('\u{00C0}'..='\u{024F}').contains(&c)) {
+            for q in &mut self.quads[from..] {
+                q.flags |= crate::quad::FLAG_SKEW;
+            }
+        }
+    }
+
     /// [`Self::push_text`] in the money face (Bahnschrift) when `money`; Segoe UI without it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn push_text_face(&mut self, x: f32, y: f32, font_px: f32, text: &str, color: Rgba, shadow: bool, money: bool) {
@@ -2295,7 +2342,7 @@ impl<'a> QuadBuilder<'a> {
 
 /// The console as a terminal: a dark band across the top of the screen (46 % high), the title and
 /// key hints on top, the log filling the middle (newest at the bottom, long lines wrapped), and the
-/// `>` command line on a darker strip, a rose line under it all. A list tab ([`TerminalView::list`])
+/// `>` command line on a darker strip, the orbit gradient line under it all. A list tab ([`TerminalView::list`])
 /// draws the page's rows first and the newest log lines under them.
 ///
 /// [`TerminalView::list`]: crate::model::TerminalView::list
@@ -2316,7 +2363,7 @@ fn layout_terminal(b: &mut QuadBuilder<'_>, page: &MenuPage, term: &crate::model
             let on = i == term.tab;
             let w = b.atlas().measure_text(hint_px, name).width;
             if on {
-                b.push_round_rect(tx - s(8.0), head_y - s(3.0), w + s(16.0), title_px + s(6.0), s(5.0), t::ACCENT_SOFT);
+                b.push_round_rect(tx - s(8.0), head_y - s(3.0), w + s(16.0), title_px + s(6.0), s(5.0), t::SELECT_SOFT);
                 // The tab row itself selected (Left / Right switch): a rose line under the tab.
                 if term.list && tab_item == Some(page.selected) {
                     b.push_rect(tx - s(8.0), head_y + title_px + s(4.0), w + s(16.0), s(2.0).max(1.0), t::ACCENT);
@@ -2395,7 +2442,8 @@ fn layout_terminal(b: &mut QuadBuilder<'_>, page: &MenuPage, term: &crate::model
         let cx = ix + b.atlas().measure_text(input_px, &before).width + s(1.0);
         b.push_rect(cx.round(), ty, s(2.0).max(1.0), input_px + s(3.0), t::TEXT);
     }
-    b.push_rect(0.0, h, vw, s(3.0).max(2.0), t::ACCENT);
+    // The orbit line (the design: gradients on lines): magenta to coral.
+    b.push_hgradient(0.0, h, vw, s(3.0).max(2.0), 0.0, t::GRAD_ORBIT.0, t::GRAD_ORBIT.1, false);
     Rect::new(0.0, 0.0, vw, h + s(3.0))
 }
 
@@ -2426,7 +2474,7 @@ fn terminal_rows(b: &mut QuadBuilder<'_>, page: &MenuPage, tab_item: Option<usiz
         let it = &page.items[i];
         let sel = i == page.selected && it.is_selectable();
         if sel {
-            b.push_round_rect(pad - s(8.0), y, vw - pad * 2.0 + s(16.0), row_h, s(5.0), t::ACCENT_SOFT);
+            b.push_round_rect(pad - s(8.0), y, vw - pad * 2.0 + s(16.0), row_h, s(5.0), t::SELECT_SOFT);
         }
         let ty = (y + (row_h - px) * 0.5 - s(1.0)).round();
         if sel {

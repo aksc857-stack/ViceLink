@@ -128,6 +128,8 @@ VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     QuadInstance q = gQuads[iid];
     float2 corner = float2(float(vid & 1u), float(vid >> 1u));
     float2 px = q.pos_px + q.size_px * corner;
+    // Forward slant (flag 128): the top leans right, the middle stays where it was.
+    if ((q.flags & 128u) != 0u) px.x += (0.5 - corner.y) * q.size_px.y * 0.21255656;
     float2 ndc = float2(px.x * gInvViewport.x * 2.0 - 1.0,
                         1.0 - px.y * gInvViewport.y * 2.0);
     float2 uv0 = unpack_uv(q.uv_min);
@@ -222,7 +224,8 @@ float4 PSMain(VSOut i) : SV_Target {
         float cov = shape ? 1.0 : gAtlas.SampleLevel(gSamp, i.uv, 0.0).r;
         float4 col = i.color;
         if ((i.flags & 32u) != 0u) {
-            col = lerp(i.color, unpack_rgba(i.raw.y), saturate(i.local.y / max(i.half_size.y * 2.0, 1.0)));
+            float k = ((i.flags & 64u) != 0u) ? i.local.x / max(i.half_size.x * 2.0, 1.0) : i.local.y / max(i.half_size.y * 2.0, 1.0);
+            col = lerp(i.color, unpack_rgba(i.raw.y), saturate(k));
         }
         if ((i.flags & 4u) != 0u) {
             // Rounded rect: signed distance to the corner arcs, one pixel of anti-aliasing.

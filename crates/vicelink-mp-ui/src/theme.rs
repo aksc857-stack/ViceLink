@@ -1,43 +1,87 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Vice Link design system (0.15.0): one calm dark-glass look for every panel the mod draws.
+//! Vice Link Design System v1.0 (0.23.0; the owner's design, `brand/design-system/tokens.css`).
 //!
-//! - Surfaces: neutral dark glass (`#0F1218` ~88%) with a soft shadow and a 1 px light hairline,
-//!   corners 12 px (panels) / 8 px (cards, rows, buttons) / 6 px (chips) / round (pills).
-//! - One accent (Vice rose `#FF6FA3`) for the selection and the main key; cyan only as the second
-//!   side in duels and for information. Green / amber / red / blue each mean one thing.
-//! - Selection is a 15% rose tint plus a 3 px rose bar, never an inverted row.
-//! - Type (1080p px, times `resolution_scale`): 26 semibold titles, 18, 14 body, 12 captions,
-//!   11 micro caps; countdown numbers 40 semibold.
-//! - 4 px spacing grid; panel padding 20.
+//! The design's tokens first, under its own names, then what each screen part uses them for.
+//! Rules kept here: neon on night; pink and coral are Vice (warm), cyan is Link (cold); links,
+//! selection and focus are cyan; one warm primary button and at most one glow per screen;
+//! gradients on letters and lines, not whole areas; the −12° slant only on Latin badges, bars and
+//! numbers, never on Arabic.
+
+// The design's whole token set is here under its own names; not every token is drawn yet.
+#![allow(dead_code)]
 
 use crate::layout::QuadBuilder;
 use crate::quad::Rgba;
 
-pub(crate) const SURFACE: Rgba = Rgba::new(15, 18, 24, 224);
+// ---- Design tokens (tokens.css, same names) ----
+pub(crate) const VL_PINK: Rgba = Rgba::new(0xFF, 0x4F, 0xA3, 255);
+pub(crate) const VL_BLUSH: Rgba = Rgba::new(0xFF, 0xD3, 0xE2, 255);
+pub(crate) const VL_CORAL: Rgba = Rgba::new(0xFF, 0x8A, 0x5C, 255);
+pub(crate) const VL_MAGENTA: Rgba = Rgba::new(0xC0, 0x3C, 0xE0, 255);
+pub(crate) const VL_VIOLET: Rgba = Rgba::new(0x7B, 0x5C, 0xFF, 255);
+pub(crate) const VL_CYAN: Rgba = Rgba::new(0x38, 0xD6, 0xF5, 255);
+pub(crate) const VL_OCEAN: Rgba = Rgba::new(0x3A, 0x8D, 0xF0, 255);
+pub(crate) const BG: Rgba = Rgba::new(0x0B, 0x0A, 0x10, 255);
+pub(crate) const SURFACE_TOKEN: Rgba = Rgba::new(0x15, 0x13, 0x1C, 255);
+pub(crate) const SURFACE_2: Rgba = Rgba::new(0x1E, 0x1B, 0x28, 255);
+pub(crate) const LINE: Rgba = Rgba::new(0x2E, 0x2A, 0x3B, 255);
+pub(crate) const TEXT_SUBTLE: Rgba = Rgba::new(0x8A, 0x83, 0x99, 255);
+pub(crate) const TEXT_MUTED: Rgba = Rgba::new(0xAB, 0xA4, 0xBA, 255);
+pub(crate) const TEXT: Rgba = Rgba::new(0xF6, 0xF2, 0xFA, 255);
+pub(crate) const SUCCESS: Rgba = Rgba::new(0x3E, 0xE6, 0xA8, 255);
+pub(crate) const WARNING: Rgba = Rgba::new(0xFF, 0xC3, 0x4D, 255);
+pub(crate) const DANGER: Rgba = Rgba::new(0xFF, 0x5C, 0x7A, 255);
+pub(crate) const ON_WARM: Rgba = Rgba::new(0x1A, 0x08, 0x12, 255);
+pub(crate) const ON_COOL: Rgba = Rgba::new(0x06, 0x18, 0x20, 255);
+/// Text on the cyan secondary button.
+pub(crate) const ON_SECONDARY: Rgba = Rgba::new(0xA9, 0xEE, 0xFC, 255);
+/// `grad-cta` (100°, drawn left to right): the one warm primary button.
+pub(crate) const GRAD_CTA: (Rgba, Rgba) = (VL_PINK, VL_CORAL);
+/// `grad-orbit` ends (90°): top arcs and lines.
+pub(crate) const GRAD_ORBIT: (Rgba, Rgba) = (VL_MAGENTA, VL_CORAL);
+/// `grad-link` ends: cold lines and the switch when on.
+pub(crate) const GRAD_LINK: (Rgba, Rgba) = (VL_CYAN, VL_OCEAN);
+/// `grad-signature` ends: glowing borders, the user card.
+pub(crate) const GRAD_SIGNATURE: (Rgba, Rgba) = (VL_PINK, VL_CYAN);
+/// Spacing steps (base 4) and radii at 1080p.
+pub(crate) const SPACE: [f32; 9] = [4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 64.0, 96.0];
+pub(crate) const RADIUS_SM: f32 = 8.0;
+pub(crate) const RADIUS_MD: f32 = 12.0;
+pub(crate) const RADIUS_LG: f32 = 20.0;
+/// Motion (ms) and the `ease-orbit` curve `cubic-bezier(.2,.8,.2,1)`.
+pub(crate) const MOTION_FAST_MS: u32 = 140;
+pub(crate) const MOTION_BASE_MS: u32 = 240;
+pub(crate) const MOTION_SLOW_MS: u32 = 480;
+
+// ---- What the screens use them for ----
+/// Panels float over the game: night surface, mostly opaque.
+pub(crate) const SURFACE: Rgba = alpha(SURFACE_TOKEN, 236);
 /// Dialogs and cards that sit on top of other panels.
-pub(crate) const SURFACE_SOLID: Rgba = Rgba::new(18, 21, 28, 244);
-pub(crate) const RAISED: Rgba = Rgba::new(255, 255, 255, 11);
-pub(crate) const RAISED_HI: Rgba = Rgba::new(255, 255, 255, 22);
-pub(crate) const HAIRLINE: Rgba = Rgba::new(255, 255, 255, 22);
-pub(crate) const DIVIDER: Rgba = Rgba::new(255, 255, 255, 14);
-pub(crate) const SHADOW: Rgba = Rgba::new(0, 0, 0, 120);
+pub(crate) const SURFACE_SOLID: Rgba = alpha(SURFACE_2, 248);
+pub(crate) const RAISED: Rgba = alpha(SURFACE_2, 200);
+pub(crate) const RAISED_HI: Rgba = Rgba::new(0x2A, 0x26, 0x38, 230);
+pub(crate) const HAIRLINE: Rgba = LINE;
+pub(crate) const DIVIDER: Rgba = alpha(LINE, 200);
+pub(crate) const SHADOW: Rgba = Rgba::new(0, 0, 0, 150);
 
-pub(crate) const TEXT: Rgba = Rgba::new(242, 244, 248, 255);
-pub(crate) const TEXT2: Rgba = Rgba::new(194, 200, 210, 255);
-pub(crate) const MUTED: Rgba = Rgba::new(140, 149, 164, 255);
-pub(crate) const DISABLED: Rgba = Rgba::new(92, 100, 114, 255);
+pub(crate) const TEXT2: Rgba = TEXT_MUTED;
+pub(crate) const MUTED: Rgba = TEXT_SUBTLE;
+pub(crate) const DISABLED: Rgba = Rgba::new(0x5E, 0x58, 0x6B, 255);
 
-pub(crate) const ACCENT: Rgba = Rgba::new(255, 111, 163, 255);
-pub(crate) const ACCENT_SOFT: Rgba = Rgba::new(255, 111, 163, 38);
-pub(crate) const ACCENT_LINE: Rgba = Rgba::new(255, 111, 163, 150);
-pub(crate) const ON_ACCENT: Rgba = Rgba::new(34, 10, 22, 255);
-pub(crate) const CYAN: Rgba = Rgba::new(98, 210, 232, 255);
+/// Warm accent (Vice): the primary key, overlines, the one highlight.
+pub(crate) const ACCENT: Rgba = VL_PINK;
+pub(crate) const ON_ACCENT: Rgba = ON_WARM;
+pub(crate) const CYAN: Rgba = VL_CYAN;
+/// Selection and focus (Link, cyan): a soft tint and a ring.
+pub(crate) const SELECT: Rgba = VL_CYAN;
+pub(crate) const SELECT_SOFT: Rgba = alpha(VL_CYAN, 30);
+pub(crate) const SELECT_LINE: Rgba = alpha(VL_CYAN, 170);
 
-pub(crate) const GOOD: Rgba = Rgba::new(91, 214, 138, 255);
-pub(crate) const WARN: Rgba = Rgba::new(242, 184, 75, 255);
-pub(crate) const BAD: Rgba = Rgba::new(242, 109, 109, 255);
-pub(crate) const INFO: Rgba = Rgba::new(111, 168, 240, 255);
-pub(crate) const BAR_OFF: Rgba = Rgba::new(255, 255, 255, 34);
+pub(crate) const GOOD: Rgba = SUCCESS;
+pub(crate) const WARN: Rgba = WARNING;
+pub(crate) const BAD: Rgba = DANGER;
+pub(crate) const INFO: Rgba = VL_OCEAN;
+pub(crate) const BAR_OFF: Rgba = alpha(LINE, 255);
 
 /// Panel / card / chip corner radii at 1080p.
 pub(crate) const R_PANEL: f32 = 12.0;
@@ -72,14 +116,24 @@ pub(crate) fn panel(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, rad
     b.push_outline(x, y, w, h, r, scale.max(1.0), fade(HAIRLINE, a));
 }
 
-/// A small rounded label (`"HOST"`, `"v0.15.0"`): tinted fill, colored text. Returns its width.
+/// A small badge (`"HOST"`, `"v0.15.0"`): tinted fill, colored text, slanted −12° as the design's
+/// badges (upright when the text is not Latin). Returns its width.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn chip(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, px: f32, text: &str, color: Rgba, scale: f32) -> f32 {
     let pad = (7.0 * scale).round();
     let ext = b.atlas().measure_text(px, text);
     let w = (ext.width + pad * 2.0).round();
-    b.push_round_rect(x, y, w, h, (R_CHIP * scale).round(), alpha(color, ((u16::from(color.a) * 40) / 255) as u8));
-    b.push_text(x + pad, (y + (h - ext.height) * 0.5).round(), px, text, color, false);
+    let fill = alpha(color, ((u16::from(color.a) * 40) / 255) as u8);
+    let r = (R_CHIP * scale).round();
+    if text.is_ascii() {
+        // Inset by the lean so the slanted badge stays inside the width it reports.
+        let lean = (h * 0.5 * crate::quad::SKEW_TAN).ceil();
+        b.push_skewed(x + lean, y, w - lean * 2.0, h, r, fill);
+        b.push_text_slanted(x + pad, (y + (h - ext.height) * 0.5).round(), px, text, color);
+    } else {
+        b.push_round_rect(x, y, w, h, r, fill);
+        b.push_text(x + pad, (y + (h - ext.height) * 0.5).round(), px, text, color, false);
+    }
     w
 }
 
@@ -121,7 +175,12 @@ pub(crate) fn key_cap(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, px: f32, 
 /// A switch: rounded track, round knob (right + colored when on).
 pub(crate) fn switch(b: &mut QuadBuilder<'_>, x: f32, y: f32, on: bool, scale: f32) -> f32 {
     let (w, h) = ((30.0 * scale).round(), (16.0 * scale).round());
-    b.push_round_rect(x, y, w, h, h * 0.5, if on { GOOD } else { Rgba::new(255, 255, 255, 40) });
+    // The design's switch: on = the Link gradient, off = `line`.
+    if on {
+        b.push_hgradient(x, y, w, h, h * 0.5, GRAD_LINK.0, GRAD_LINK.1, false);
+    } else {
+        b.push_round_rect(x, y, w, h, h * 0.5, LINE);
+    }
     let k = h - (4.0 * scale).round().max(2.0);
     let kx = if on { x + w - k - (2.0 * scale).round() } else { x + (2.0 * scale).round() };
     b.push_round_rect(kx, y + ((h - k) * 0.5).round(), k, k, k * 0.5, if on { TEXT } else { Rgba::new(220, 224, 232, 255) });

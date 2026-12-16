@@ -638,11 +638,11 @@ mod tests {
             .iter()
             .filter(|q| q.uv_min == white_uv && !q.is_shadowed_text())
             .count();
-        // 0.15.0: editing rings the box in rose (outline) and shows a rose caret; neither is
+        // 0.23.0: editing rings the box in cyan (outline) and shows a cyan caret; neither is
         // drawn before editing. (Key caps are now rounded shapes, so plain-rect counts no longer
         // tell the editing state apart.)
-        let accent_ring = |o: &LayoutOutput| o.quads.iter().any(|q| q.flags & quad::FLAG_OUTLINE != 0 && Rgba::from_u32(q.rgba) == crate::theme::ACCENT_LINE);
-        let caret = |o: &LayoutOutput| o.quads.iter().any(|q| q.flags == 0 && q.uv_min == white_uv && Rgba::from_u32(q.rgba) == crate::theme::ACCENT);
+        let accent_ring = |o: &LayoutOutput| o.quads.iter().any(|q| q.flags & quad::FLAG_OUTLINE != 0 && Rgba::from_u32(q.rgba) == crate::theme::SELECT_LINE);
+        let caret = |o: &LayoutOutput| o.quads.iter().any(|q| q.flags == 0 && q.uv_min == white_uv && Rgba::from_u32(q.rgba) == crate::theme::SELECT);
         assert!(!accent_ring(&before_edit) && !caret(&before_edit));
         assert!(accent_ring(&while_editing) && caret(&while_editing));
         assert!(rects_editing > rects_before);
@@ -774,7 +774,7 @@ mod tests {
         // plus crisp unshadowed glyphs.
         let white_uv = atlas.white_uv();
         let has_sel_card = out_1080.quads.iter().any(|q| {
-            q.flags & quad::FLAG_ROUNDED != 0 && q.flags & quad::FLAG_OUTLINE == 0 && Rgba::from_u32(q.rgba) == crate::theme::ACCENT_SOFT
+            q.flags & quad::FLAG_ROUNDED != 0 && q.flags & quad::FLAG_OUTLINE == 0 && Rgba::from_u32(q.rgba) == crate::theme::SELECT_SOFT
         });
         assert!(has_sel_card, "expected the rose selection card");
 
@@ -799,11 +799,11 @@ mod tests {
             .iter()
             .filter(|q| q.uv_min == white_uv && !q.is_shadowed_text())
             .count();
-        // 0.15.0: editing rings the box in rose (outline) and shows a rose caret; neither is
+        // 0.23.0: editing rings the box in cyan (outline) and shows a cyan caret; neither is
         // drawn before editing. (Key caps are now rounded shapes, so plain-rect counts no longer
         // tell the editing state apart.)
-        let accent_ring = |o: &LayoutOutput| o.quads.iter().any(|q| q.flags & quad::FLAG_OUTLINE != 0 && Rgba::from_u32(q.rgba) == crate::theme::ACCENT_LINE);
-        let caret = |o: &LayoutOutput| o.quads.iter().any(|q| q.flags == 0 && q.uv_min == white_uv && Rgba::from_u32(q.rgba) == crate::theme::ACCENT);
+        let accent_ring = |o: &LayoutOutput| o.quads.iter().any(|q| q.flags & quad::FLAG_OUTLINE != 0 && Rgba::from_u32(q.rgba) == crate::theme::SELECT_LINE);
+        let caret = |o: &LayoutOutput| o.quads.iter().any(|q| q.flags == 0 && q.uv_min == white_uv && Rgba::from_u32(q.rgba) == crate::theme::SELECT);
         assert!(!accent_ring(&before_edit) && !caret(&before_edit));
         assert!(accent_ring(&while_editing) && caret(&while_editing));
         assert!(rects_editing > rects_before);

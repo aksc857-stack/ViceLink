@@ -13,7 +13,7 @@ use crate::model::{RaceCard, RaceHud, RaceInviteCard, RacePanel, RaceRow};
 use crate::quad::Rgba;
 use crate::theme::{self as t, fade};
 
-const RED: Rgba = Rgba::new(255, 82, 96, 255);
+const RED: Rgba = crate::theme::DANGER;
 
 pub(crate) fn draw(b: &mut QuadBuilder<'_>, r: &RaceHud, vw: f32, vh: f32, scale: f32) {
     if let Some(p) = &r.panel {
@@ -53,7 +53,7 @@ fn row_tone(tone: u8) -> Rgba {
 fn row(b: &mut QuadBuilder<'_>, r: &RaceRow, x: f32, y: f32, w: f32, scale: f32) -> f32 {
     let h = (26.0 * scale).round();
     if r.me {
-        b.push_round_rect(x, y, w, h, (t::R_CARD * scale).round(), t::ACCENT_SOFT);
+        b.push_round_rect(x, y, w, h, (t::R_CARD * scale).round(), t::SELECT_SOFT);
         b.push_round_rect(x, y + (5.0 * scale).round(), (3.0 * scale).round().max(2.0), h - (10.0 * scale).round(), 1.0, t::ACCENT);
     }
     let px = (13.0 * scale).round();

@@ -10,7 +10,7 @@
 
 use crate::font::FontAtlas;
 use crate::icons::IconAtlas;
-use crate::quad::{FLAG_GRADIENT, FLAG_ICON, FLAG_OUTLINE, FLAG_ROUNDED, FLAG_SOFT, FLAG_TEXT_SHADOW, QuadInstance, Rgba, SHAPE_FLAGS};
+use crate::quad::{FLAG_GRADIENT, FLAG_GRADIENT_H, FLAG_ICON, FLAG_OUTLINE, FLAG_ROUNDED, FLAG_SKEW, FLAG_SOFT, FLAG_TEXT_SHADOW, QuadInstance, Rgba, SHAPE_FLAGS, SKEW_TAN};
 use crate::renderer::DEFAULT_SHADOW_ALPHA;
 
 /// Draws `state` over the made-up scene at `w` x `h` with the icon atlas set now, as a PNG.
@@ -124,14 +124,21 @@ impl Canvas {
         let raw_x = u32::from(q.uv_min[0]) | (u32::from(q.uv_min[1]) << 16);
         let raw_y = u32::from(q.uv_max[0]) | (u32::from(q.uv_max[1]) << 16);
         let (aw, ah) = (atlas.width(), atlas.height());
-        let x0 = (x - 0.5).ceil().max(0.0) as u32;
+        // Slanted quads (FLAG_SKEW): each row shifts right by (h/2 - row) * tan(12°).
+        let lean = if q.flags & FLAG_SKEW != 0 { h * 0.5 * SKEW_TAN } else { 0.0 };
+        let x0 = (x - lean - 0.5).ceil().max(0.0) as u32;
         let y0 = (y - 0.5).ceil().max(0.0) as u32;
-        let x1 = ((x + w - 0.5).ceil().max(0.0) as u32).min(self.w);
+        let x1 = ((x + w + lean - 0.5).ceil().max(0.0) as u32).min(self.w);
         let y1 = ((y + h - 0.5).ceil().max(0.0) as u32).min(self.h);
         let half = [w * 0.5, h * 0.5];
         for py in y0..y1 {
             for px in x0..x1 {
-                let local = [px as f32 + 0.5 - x, py as f32 + 0.5 - y];
+                let ly = py as f32 + 0.5 - y;
+                let shift = if lean != 0.0 { (h * 0.5 - ly) * SKEW_TAN } else { 0.0 };
+                let local = [px as f32 + 0.5 - x - shift, ly];
+                if local[0] < 0.0 || local[0] >= w {
+                    continue;
+                }
                 let t = [local[0] / w, local[1] / h];
                 let uv = [lerp(uv0[0], uv1[0], t[0]), lerp(uv0[1], uv1[1], t[1])];
                 // Premultiplied output (rgb * a, a).
@@ -159,7 +166,7 @@ impl Canvas {
                     let mut col = color;
                     if q.flags & FLAG_GRADIENT != 0 {
                         let b = unpack(raw_y);
-                        let k = (local[1] / (h).max(1.0)).clamp(0.0, 1.0);
+                        let k = if q.flags & FLAG_GRADIENT_H != 0 { local[0] / w.max(1.0) } else { local[1] / h.max(1.0) }.clamp(0.0, 1.0);
                         col = [0, 1, 2, 3].map(|i| lerp(color[i], b[i], k));
                     }
                     if q.flags & FLAG_ROUNDED != 0 {
@@ -812,5 +819,23 @@ mod tests {
         let g = QuadInstance::shape(20.0, 20.0, 20.0, 20.0, 0.0, FLAG_GRADIENT, 0.0, 0.0, Rgba::new(255, 0, 0, 255), Rgba::new(0, 0, 0, 255));
         c.draw(&[g], &atlas, None);
         assert!(at(&c, 30, 20) > 0.9 && at(&c, 30, 39) < 0.1);
+    }
+
+    /// 0.23.0: the sideways gradient runs left to right, and a slanted quad's top leans right.
+    #[test]
+    fn sideways_gradient_and_slant() {
+        let atlas = FontAtlas::builtin();
+        let mut c = Canvas { w: 80, h: 40, px: vec![[0.0; 3]; 3200] };
+        let g = QuadInstance::shape(0.0, 0.0, 40.0, 10.0, 0.0, FLAG_GRADIENT | FLAG_GRADIENT_H, 0.0, 0.0, Rgba::new(255, 0, 0, 255), Rgba::new(0, 0, 255, 255));
+        c.draw(&[g], &atlas, None);
+        let (l, r) = (c.px[(5 * 80 + 1) as usize], c.px[(5 * 80 + 38) as usize]);
+        assert!(l[0] > 0.9 && l[2] < 0.1 && r[2] > 0.9 && r[0] < 0.1, "red on the left, blue on the right: {l:?} {r:?}");
+        let mut c = Canvas { w: 80, h: 40, px: vec![[0.0; 3]; 3200] };
+        let s = QuadInstance::shape(30.0, 0.0, 20.0, 40.0, 0.0, FLAG_GRADIENT | FLAG_GRADIENT_H | FLAG_SKEW, 0.0, 0.0, Rgba::new(255, 255, 255, 255), Rgba::new(255, 255, 255, 255));
+        c.draw(&[s], &atlas, None);
+        let lean = (20.0 * SKEW_TAN).round() as u32;
+        assert!(c.px[(1 * 80 + 30 + lean + 1) as usize][0] > 0.9, "the top leans right");
+        assert!(c.px[(1 * 80 + 31) as usize][0] < 0.1, "nothing left of the top");
+        assert!(c.px[(38 * 80 + 30 - lean + 1) as usize][0] > 0.9, "the bottom leans left");
     }
 }

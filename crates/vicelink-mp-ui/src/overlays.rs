@@ -383,7 +383,7 @@ fn scoreboard(b: &mut QuadBuilder<'_>, sb: &Scoreboard, vw: f32, vh: f32, scale:
     for (i, row) in sb.rows.iter().enumerate() {
         let (rx, rw) = (x + pad - (4.0 * scale).round(), w - pad * 2.0 + (8.0 * scale).round());
         if row.is_local {
-            b.push_round_rect(rx, ry, rw, row_h, r, t::ACCENT_SOFT);
+            b.push_round_rect(rx, ry, rw, row_h, r, t::SELECT_SOFT);
             let bar_w = (3.0 * scale).round().max(2.0);
             let inset = (row_h * 0.26).round();
             b.push_round_rect(rx + (4.0 * scale).round(), ry + inset, bar_w, row_h - inset * 2.0, bar_w * 0.5, t::ACCENT);

@@ -61,7 +61,7 @@ pub struct NameplateEntry {
     pub waypoint: bool,
 }
 
-const BAR_ARMOR: Rgba = Rgba::new(96, 170, 255, 240);
+const BAR_ARMOR: Rgba = crate::theme::alpha(crate::theme::VL_OCEAN, 240);
 
 /// How strongly a plate is drawn at `dist_m`: full up close, down to 55% at the far limit.
 fn distance_alpha(dist_m: f32) -> u8 {
@@ -167,14 +167,14 @@ fn draw_waypoint_pin(b: &mut QuadBuilder<'_>, e: &NameplateEntry, ax: f32, ay: f
 }
 
 /// The waypoint pin's colour: a calm gold, apart from the rose of the menus.
-const WAYPOINT: Rgba = Rgba::new(242, 196, 84, 245);
+const WAYPOINT: Rgba = crate::theme::alpha(crate::theme::WARNING, 245);
 
 /// Friend name color (matches the menu's signal green).
-pub const COLOR_NAMEPLATE_FRIEND: Rgba = Rgba::new(120, 230, 150, 245);
+pub const COLOR_NAMEPLATE_FRIEND: Rgba = crate::theme::alpha(crate::theme::SUCCESS, 245);
 const BAR_BG: Rgba = Rgba::new(8, 10, 14, 170);
-const BAR_GREEN: Rgba = Rgba::new(91, 214, 138, 240);
-const BAR_AMBER: Rgba = Rgba::new(242, 184, 75, 240);
-const BAR_RED: Rgba = Rgba::new(242, 109, 109, 240);
+const BAR_GREEN: Rgba = crate::theme::alpha(crate::theme::SUCCESS, 240);
+const BAR_AMBER: Rgba = crate::theme::alpha(crate::theme::WARNING, 240);
+const BAR_RED: Rgba = crate::theme::alpha(crate::theme::DANGER, 240);
 
 /// Fill color of a health bar at `pct`.
 pub fn health_bar_color(pct: u8) -> Rgba {

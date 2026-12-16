@@ -15,8 +15,8 @@ use crate::theme::{self as t, fade};
 
 const PINK: Rgba = crate::theme::ACCENT;
 const CYAN: Rgba = crate::theme::CYAN;
-const GOLD: Rgba = Rgba::new(255, 210, 110, 255);
-const RED: Rgba = Rgba::new(255, 82, 96, 255);
+const GOLD: Rgba = crate::theme::WARNING;
+const RED: Rgba = crate::theme::DANGER;
 const TEXT: Rgba = crate::theme::TEXT;
 const MUTED: Rgba = crate::theme::MUTED;
 const PIP_OFF: Rgba = Rgba::new(255, 255, 255, 34);
