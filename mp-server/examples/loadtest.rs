@@ -83,6 +83,7 @@ Options:
                         max_players = bots) and report its CPU, packets/s and tick times;
                         --addr is then ignored
   --no-pose             Disable PlayerPose transmission (for A/B comparison)
+  --password <TEXT>     The server's join password (also read from VICELINK_LOADTEST_PASSWORD)
   --resources <DIR>     With --server-exe: copy these resources into the server's folder and
                         print the server's script, dimension and refusal log lines
   --help, -h            Show this help message";
@@ -183,6 +184,9 @@ fn parse_args() -> Args {
             }
             "--server-exe" => server_exe = Some(PathBuf::from(val("a path"))),
             "--resources" => resources = Some(PathBuf::from(val("a folder"))),
+            "--password" => {
+                let _ = PASSWORD.set(val("a password"));
+            }
             "--no-pose" => enable_pose = false,
             "--remote" => remote = true,
             "--help" | "-h" => {
@@ -1441,7 +1445,7 @@ impl Bot {
                         mp_version: MP_VERSION.into(),
                         player_name: self.name.clone(),
                         caps: caps::ALL_V3,
-                        password: String::new(),
+                        password: PASSWORD.get().cloned().unwrap_or_default(),
                         host_key: None,
                     });
                     self.send_packet(hello, epoch, now, false, live);
@@ -1839,8 +1843,14 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()>
     Ok(())
 }
 
+/// The join password for every bot (`--password`, or `VICELINK_LOADTEST_PASSWORD`).
+static PASSWORD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 fn main() {
     let mut args = parse_args();
+    if let Ok(p) = std::env::var("VICELINK_LOADTEST_PASSWORD") {
+        let _ = PASSWORD.set(p); // --password, read first, wins
+    }
     CLUSTERS.store(args.clusters, Ordering::Relaxed);
     let mut server = args.server_exe.clone().map(|exe| match SpawnedServer::start(&exe, args.bots, args.resources.as_deref()) {
         Ok((s, addr)) => {
