@@ -456,8 +456,13 @@ fn render_real_menus() {
     let icons = std::env::var("VICELINK_PREVIEW_ICONS").ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| IconAtlas::parse(&b));
     set_icon_atlas(IconAtlas::with_banner(icons).with_news_image(&picture()).expect("picture size"));
     WITH_FRIEND.store(true, std::sync::atomic::Ordering::Relaxed);
+    // VICELINK_PREVIEW_LANG=ar draws them in Arabic (0.23.0).
+    let arabic = std::env::var("VICELINK_PREVIEW_LANG").is_ok_and(|l| l == "ar");
     for (name, c) in screens() {
+        // After building: each controller applies its own config (English) when made.
+        vicelink_mp_ui::i18n::set_arabic(arabic);
         std::fs::write(dir.join(format!("{name}.png")), vicelink_mp_ui::preview::render_png(&c.ui, 1920, 1080)).expect("write png");
         println!("{name}");
     }
+    vicelink_mp_ui::i18n::set_arabic(false);
 }

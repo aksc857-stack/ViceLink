@@ -95,6 +95,8 @@ fn stat_bar(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, row_h: f32, pct: u8
 /// a friend), then a heart with the health bar and a shield with the armour bar. Text and bars
 /// carry their own shadow; it all fades with distance.
 fn draw_player_card(b: &mut QuadBuilder<'_>, e: &NameplateEntry, ax: f32, ay: f32, font_px: f32, scale: f32) {
+    // Names are drawn as written, never translated.
+    let _raw = crate::i18n::raw();
     use crate::icons::ui;
     use crate::theme::{self as t, fade};
     let a = distance_alpha(e.dist_m);
@@ -142,6 +144,8 @@ fn draw_player_card(b: &mut QuadBuilder<'_>, e: &NameplateEntry, ax: f32, ay: f3
 /// The waypoint: the game's own map pin in rose over the spot, the distance on a glass pill
 /// above it. Without the icons file a drawn pin stands in.
 fn draw_waypoint_pin(b: &mut QuadBuilder<'_>, e: &NameplateEntry, ax: f32, ay: f32, font_px: f32, scale: f32) {
+    // Names are drawn as written, never translated.
+    let _raw = crate::i18n::raw();
     // 0.20.0 (after the test): the game's pin in a calm gold, the distance as plain text with a
     // shadow above it, no card: like the money, it sits on the world instead of covering it.
     let s = |v: f32| (v * scale).round();
@@ -230,6 +234,8 @@ pub fn build_nameplate_quads(
     viewport_h: u32,
     max_quads: usize,
 ) -> Vec<QuadInstance> {
+    // Names are drawn as written, never translated.
+    let _raw = crate::i18n::raw();
     if entries.is_empty() || viewport_w == 0 || viewport_h == 0 || max_quads == 0 {
         return Vec::new();
     }

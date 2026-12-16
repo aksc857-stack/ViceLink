@@ -211,6 +211,8 @@ pub struct MpConfig {
     pub nameplates: bool,
     /// Show other players on the map and radar at any distance (default `true`).
     pub player_blips: bool,
+    /// The menus and HUD in Arabic (`language = ar`); English by default.
+    pub arabic: bool,
     /// On-screen anchor preset for the F11 MP menu (default `Left`).
     pub ui_anchor: MenuAnchor,
     /// Horizontal offset from anchor in percent of screen width (`-40..=40`, default `0`).
@@ -313,6 +315,7 @@ impl Default for MpConfig {
             duel_decline_key: DEFAULT_DUEL_DECLINE_KEY_VK,
             nameplates: true,
             player_blips: true,
+            arabic: false,
             ui_anchor: MenuAnchor::Left,
             ui_offset_x: 0,
             ui_offset_y: -25,
@@ -484,6 +487,11 @@ impl MpConfig {
                         cfg.player_blips = b;
                     }
                 }
+                "language" => match val.trim().to_ascii_lowercase().as_str() {
+                    "ar" | "arabic" => cfg.arabic = true,
+                    "en" | "english" => cfg.arabic = false,
+                    _ => {}
+                },
                 "ui_anchor" | "menu_anchor" | "menu_position" => {
                     if let Some(anchor) = MenuAnchor::parse(val) {
                         cfg.ui_anchor = anchor;
@@ -709,6 +717,7 @@ impl MpConfig {
         ));
         out.push_str(&format!("nameplates = {}\r\n", self.nameplates));
         out.push_str(&format!("player_blips = {}\r\n", self.player_blips));
+        out.push_str(&format!("language = {} ; en or ar: the menus and HUD\r\n", if self.arabic { "ar" } else { "en" }));
         out.push_str(&format!(
             "ui_anchor = {} ; top-left, top-center, top-right, left, center, right, bottom-left, bottom-center, bottom-right\r\n",
             self.ui_anchor.as_ini_str()
@@ -792,6 +801,7 @@ impl MpConfig {
         crate::sync::players::seat::set_enter_anim_enabled(self.enter_vehicle_anim);
         crate::sync::markers::set_nameplates_enabled(self.nameplates);
         crate::sync::markers::set_player_blips_enabled(self.player_blips);
+        vicelink_mp_ui::i18n::set_arabic(self.arabic);
         crate::friends::set_my_id(self.friend_key);
         crate::friends::set_friends(self.friends.clone());
     }
@@ -1141,6 +1151,8 @@ mod tests {
             duel_decline_key: 0x4B,
             nameplates: false,
             player_blips: false,
+            // Stays English: loading applies it to the whole overlay (and every test in this run).
+            arabic: false,
             ui_anchor: MenuAnchor::TopRight,
             ui_offset_x: -10,
             ui_offset_y: 15,
@@ -1356,5 +1368,16 @@ mod tests {
         let log = c.to_log_string();
         assert!(!log.contains("198.51.100") && !log.contains("10.0.0."), "addresses are hidden in the log");
         assert_eq!(parse_server_list("a:1 a:1 ;x b:2", 8), vec!["a:1".to_owned(), "b:2".to_owned()]);
+    }
+
+    #[test]
+    fn language_round_trips_through_the_ini_text() {
+        let ar = MpConfig { arabic: true, ..MpConfig::default() };
+        let text = ar.to_ini_string();
+        assert!(text.contains("language = ar"), "{text}");
+        assert!(MpConfig::parse_ini(&text).arabic);
+        assert!(!MpConfig::parse_ini(&MpConfig::default().to_ini_string()).arabic);
+        assert!(MpConfig::parse_ini("language = Arabic").arabic);
+        assert!(!MpConfig::parse_ini("language = klingon").arabic, "unknown: English");
     }
 }

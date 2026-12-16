@@ -169,6 +169,8 @@ fn glow_text(b: &mut QuadBuilder<'_>, x: f32, y: f32, px: f32, text: &str, col: 
 /// Who is talking: right edge, a bit above the middle, one small pill per talker with a headset
 /// icon in rose (you) or cyan (others).
 fn voice(b: &mut QuadBuilder<'_>, rows: &[VoiceRow], vw: f32, vh: f32, scale: f32) {
+    // Names are drawn as written, never translated.
+    let _raw = crate::i18n::raw();
     if rows.is_empty() {
         return;
     }
@@ -209,9 +211,11 @@ fn banner(b: &mut QuadBuilder<'_>, p: &PlayerBanner, vw: f32, scale: f32, top: f
     let pad = (14.0 * scale).round();
     let badge = (40.0 * scale).round();
     let col = if p.joined { t::CYAN } else { t::MUTED };
+    // What happened, in the overlay's language; the name as written.
+    let what = crate::i18n::tr(&p.what).to_uppercase();
+    let _raw = crate::i18n::raw();
     let name = b.atlas().truncate_to_width(name_px, &p.name, 360.0 * scale);
     let nw = b.atlas().measure_text(name_px, &name).width;
-    let what = p.what.to_uppercase();
     let ww = b.atlas().measure_text(small, &what).width;
     let w = (pad * 2.0 + badge + (12.0 * scale).round() + nw.max(ww) + pad * 0.5).round();
     let h = (badge + pad * 2.0).round();
@@ -395,11 +399,17 @@ fn scoreboard(b: &mut QuadBuilder<'_>, sb: &Scoreboard, vw: f32, vh: f32, scale:
         let nx = x + pad + (12.0 * scale).round();
         let host_w = if row.is_host { t::chip_width(b, micro, "HOST", scale) + (8.0 * scale).round() } else { 0.0 };
         let name_w = col_k - nx - (16.0 * scale).round() - host_w;
-        let name = b.atlas().truncate_to_width(px, &row.name, name_w);
-        b.push_text(nx, ty, px, &name, t::TEXT, true);
+        let name_px_w = {
+            let _raw = crate::i18n::raw();
+            let name = b.atlas().truncate_to_width(px, &row.name, name_w);
+            b.push_text(nx, ty, px, &name, t::TEXT, true);
+            let w = b.atlas().measure_text(px, &name).width;
+            w
+        };
+
         if row.is_host {
             let chip_h = (18.0 * scale).round();
-            t::chip(b, nx + b.atlas().measure_text(px, &name).width + (8.0 * scale).round(), ry + ((row_h - chip_h) / 2.0).round(), chip_h, micro, "HOST", t::GOOD, scale);
+            t::chip(b, nx + name_px_w + (8.0 * scale).round(), ry + ((row_h - chip_h) / 2.0).round(), chip_h, micro, "HOST", t::GOOD, scale);
         }
         b.push_text(col_k, ty, px, &row.kills.to_string(), t::TEXT, true);
         b.push_text(col_d, ty, px, &row.deaths.to_string(), t::TEXT2, true);

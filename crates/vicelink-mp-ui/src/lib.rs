@@ -10,6 +10,7 @@
 //!   single `DrawInstanced(4, N, 0, 0)` pass with atomic zero-work bypass and SDR/sRGB/HDR support.
 
 pub mod arabic;
+pub mod i18n;
 pub mod font;
 pub mod icons;
 pub mod input;

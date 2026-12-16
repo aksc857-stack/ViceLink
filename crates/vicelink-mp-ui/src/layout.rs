@@ -327,6 +327,8 @@ pub fn build_layout(
             None => (gap, (vh * 0.30).round()),
         };
         let max_line_w = (vw - x - gap).max(80.0);
+        // Chat is what players wrote: never translated.
+        let _raw = crate::i18n::raw();
         for line in &state.hud.chat {
             let fitted = atlas.truncate_to_width(font_px, line, max_line_w);
             // "Name: message": the name gets its own stable color, the message stays white.
@@ -423,16 +425,20 @@ fn draw_header(b: &mut QuadBuilder<'_>, body: Rect, pad_x: f32, page: &MenuPage,
     let inner_w = (body.w - pad_x * 2.0).max(80.0);
     let eyebrow = if page.id == "root" { "VICE LINK  \u{00B7}  MULTIPLAYER" } else { "VICE LINK" };
     let ey = body.y + (14.0 * scale).round();
-    b.push_text(body.x + pad_x, ey, eyebrow_px, eyebrow, t::ACCENT, false);
+    // Arabic reads from the right: the eyebrow and title there, the readout on the left.
+    let (l, r) = (body.x + pad_x, body.right() - pad_x);
+    let at = |w: f32, start: bool| if crate::i18n::arabic() == start { (r - w).floor().max(l) } else { l };
+    let ew = b.atlas.measure_text(eyebrow_px, eyebrow).width;
+    b.push_text(at(ew, true), ey, eyebrow_px, eyebrow, t::ACCENT, false);
     if !right_readout.is_empty() {
         let px = (12.0 * scale).round();
         let fitted = b.atlas.truncate_to_width(px, right_readout, (inner_w * 0.5).max(40.0));
         let ext = b.atlas.measure_text(px, &fitted);
-        let rx = (body.right() - pad_x - ext.width).floor().max(body.x + pad_x);
-        b.push_text(rx, ey - (1.0 * scale).round(), px, &fitted, t::MUTED, false);
+        b.push_text(at(ext.width, false), ey - (1.0 * scale).round(), px, &fitted, t::MUTED, false);
     }
     let title = b.atlas.truncate_to_width(title_px, &page.title, inner_w);
-    b.push_text(body.x + pad_x, body.y + (28.0 * scale).round(), title_px, &title, t::TEXT, false);
+    let tw = b.atlas.measure_text(title_px, &title).width;
+    b.push_text(at(tw, true), body.y + (28.0 * scale).round(), title_px, &title, t::TEXT, false);
     b.push_rect(body.x + pad_x, body.y + header_h - 1.0, body.w - pad_x * 2.0, scale.round().max(1.0), t::DIVIDER);
     header_h
 }
@@ -669,8 +675,20 @@ fn draw_revamp_footer(b: &mut QuadBuilder<'_>, panel: Rect, pad_x: f32, y: f32, 
     let cap_h = (22.0 * scale).round();
     let cap_y = y + ((footer_h - cap_h) * 0.5).floor();
     let mut x = panel.x + pad_x;
+    // Arabic: the hints run from the right edge (each drawn, then moved into place).
+    let mut right = panel.right() - pad_x;
     for (i, (key, what)) in revamp_footer_keys(menu, page).iter().enumerate() {
-        x += t::key_hint(b, x, cap_y, cap_h, px, key, what, i == 0, scale, 255) + (18.0 * scale).round();
+        let from = b.quads.len();
+        let w = t::key_hint(b, x, cap_y, cap_h, px, key, what, i == 0, scale, 255);
+        if crate::i18n::arabic() {
+            let dx = (right - w - x).floor();
+            for q in &mut b.quads[from..] {
+                q.pos_px[0] += dx;
+            }
+            right -= w + (18.0 * scale).round();
+        } else {
+            x += w + (18.0 * scale).round();
+        }
     }
 }
 
@@ -723,7 +741,9 @@ fn draw_selection(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, scale
     b.push_round_rect(x, y, w, h, (t::R_CARD * scale).round(), SEL_FILL);
     let bar_w = (3.0 * scale).round().max(2.0);
     let inset = (h * 0.26).round();
-    b.push_round_rect(x + (4.0 * scale).round(), y + inset, bar_w, h - inset * 2.0, bar_w * 0.5, t::SELECT);
+    // On the side reading starts from: the right in Arabic.
+    let bx = if crate::i18n::arabic() { x + w - (4.0 * scale).round() - bar_w } else { x + (4.0 * scale).round() };
+    b.push_round_rect(bx, y + inset, bar_w, h - inset * 2.0, bar_w * 0.5, t::SELECT);
 }
 
 fn layout_menu_page_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPage, vw: f32, vh: f32, scale: f32) -> Rect {
@@ -859,6 +879,8 @@ fn layout_menu_tiles_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPag
         for (i, item) in page.items.iter().take(hero_n).enumerate() {
             let sel = i == page.selected && item.is_selectable();
             let hx = panel.x + pad_x + i as f32 * (w + gap);
+            // Arabic: the first card on the right.
+            let hx = if crate::i18n::arabic() { panel.x + pad_x + inner - (hx - panel.x - pad_x) - w } else { hx };
             draw_hero_card(b, hx, top, w, hero_h, item, sel, scale);
             if item.is_selectable() {
                 b.hit(Rect::new(hx, top, w, hero_h), HitTarget::Item(i));
@@ -873,6 +895,7 @@ fn layout_menu_tiles_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPag
         let in_row = if page.hero { (rest - row * cols).min(cols) } else { cols };
         let tile_w = ((inner - gap * (in_row as f32 - 1.0)) / in_row as f32).floor();
         let x = panel.x + pad_x + c as f32 * (tile_w + gap);
+        let x = if crate::i18n::arabic() { panel.x + pad_x + inner - (x - panel.x - pad_x) - tile_w } else { x };
         let y = (top + row as f32 * (tile_h + gap)).round();
         draw_small_tile(b, x, y, tile_w, tile_h, item, j == page.selected && item.is_selectable(), scale);
         if item.is_selectable() {
@@ -897,26 +920,30 @@ fn draw_small_tile(b: &mut QuadBuilder<'_>, x: f32, y: f32, tile_w: f32, tile_h:
         b.push_round_rect(x, y, tile_w, tile_h, r, t::RAISED);
     }
     let (icon, text) = split_leading_icon(&item.label);
+    // Arabic mirrors the card: badge on the right, text right-aligned before it.
+    let m = |left: f32, w: f32| if crate::i18n::arabic() { (2.0 * x + tile_w - left - w).floor() } else { left };
     let bx = x + (12.0 * scale).round();
     let by = y + ((tile_h - badge) * 0.5).round();
     let mut tx = x + (14.0 * scale).round();
     if let Some(key) = icon.filter(|&k| crate::icons::icon_atlas().is_some_and(|a| a.uv(k).is_some())) {
-        b.push_round_rect(bx, by, badge, badge, (8.0 * scale).round(), if sel { t::alpha(t::SELECT, 60) } else { Rgba::new(255, 255, 255, 14) });
+        b.push_round_rect(m(bx, badge), by, badge, badge, (8.0 * scale).round(), if sel { t::alpha(t::SELECT, 60) } else { Rgba::new(255, 255, 255, 14) });
         let icol = if !item.enabled { t::DISABLED } else if sel { t::TEXT } else { t::ACCENT };
-        b.push_icon_tinted(bx + ((badge - icon_h) * 0.5).round(), by + ((badge - icon_h) * 0.5).round(), icon_h, key, icol);
+        b.push_icon_tinted(m(bx, badge) + ((badge - icon_h) * 0.5).round(), by + ((badge - icon_h) * 0.5).round(), icon_h, key, icol);
         tx = bx + badge + (12.0 * scale).round();
     }
     let text_w = (x + tile_w - tx - (8.0 * scale).round()).max(20.0);
     let label = b.atlas.truncate_to_width(label_px, text, text_w);
     let (label_col, detail_col) = if !item.enabled { (t::DISABLED, t::DISABLED) } else if sel { (t::TEXT, t::TEXT2) } else { (t::TEXT, t::MUTED) };
     let mid = y + (tile_h * 0.5).round();
+    let lw = b.atlas.measure_text(label_px, &label).width;
     if item.detail.is_empty() {
         let ext = b.atlas.measure_text(label_px, &label);
-        b.push_text(tx, y + ((tile_h - ext.height) * 0.5).floor(), label_px, &label, label_col, false);
+        b.push_text(m(tx, lw), y + ((tile_h - ext.height) * 0.5).floor(), label_px, &label, label_col, false);
     } else {
-        b.push_text(tx, mid - (19.0 * scale).round(), label_px, &label, label_col, false);
+        b.push_text(m(tx, lw), mid - (19.0 * scale).round(), label_px, &label, label_col, false);
         let detail = b.atlas.truncate_to_width(detail_px, &item.detail, text_w);
-        b.push_text(tx, mid + (2.0 * scale).round(), detail_px, &detail, detail_col, false);
+        let dw = b.atlas.measure_text(detail_px, &detail).width;
+        b.push_text(m(tx, dw), mid + (2.0 * scale).round(), detail_px, &detail, detail_col, false);
     }
 }
 
@@ -937,19 +964,22 @@ fn draw_hero_card(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, item:
     let (icon, text) = split_leading_icon(&item.label);
     let badge = (60.0 * scale).round();
     let (bx, by) = (x + pad, y + pad);
+    // Arabic mirrors the card: badge and text on the right, the chip on the left.
+    let card_w = w;
+    let m = |left: f32, iw: f32| if crate::i18n::arabic() { (2.0 * x + card_w - left - iw).floor() } else { left };
     let off = !item.enabled;
     if let Some(key) = icon.filter(|&k| crate::icons::icon_atlas().is_some_and(|a| a.uv(k).is_some())) {
-        b.push_round_rect(bx, by, badge, badge, (14.0 * scale).round(), if sel { t::alpha(t::SELECT, 80) } else { Rgba::new(255, 255, 255, 16) });
+        b.push_round_rect(m(bx, badge), by, badge, badge, (14.0 * scale).round(), if sel { t::alpha(t::SELECT, 80) } else { Rgba::new(255, 255, 255, 16) });
         let ih = (34.0 * scale).round();
         let icol = if off { t::DISABLED } else if sel { t::TEXT } else { t::ACCENT };
-        b.push_icon_tinted(bx + ((badge - ih) * 0.5).round(), by + ((badge - ih) * 0.5).round(), ih, key, icol);
+        b.push_icon_tinted(m(bx, badge) + ((badge - ih) * 0.5).round(), by + ((badge - ih) * 0.5).round(), ih, key, icol);
     }
     if let Some((chip, level)) = &item.chip {
         let px = (12.0 * scale).round();
         let ch = (24.0 * scale).round();
         let cw = t::chip_width(b, px, chip, scale);
         let cx = (x + w - pad - cw).max(bx + badge + (8.0 * scale).round());
-        t::chip(b, cx, by, ch, px, chip, if off { t::MUTED } else { chip_color(*level) }, scale);
+        t::chip(b, m(cx, cw), by, ch, px, chip, if off { t::MUTED } else { chip_color(*level) }, scale);
     }
     let text_w = (w - pad * 2.0).max(40.0);
     // A long name ("Host a Free Roam Game") steps down a little before it is cut.
@@ -960,13 +990,15 @@ fn draw_hero_card(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, item:
     }
     let title = b.atlas.truncate_to_width(title_px, text, text_w);
     let ty = by + badge + (22.0 * scale).round();
-    b.push_text(bx, ty, title_px, &title, if off { t::DISABLED } else { t::TEXT }, false);
+    let title_w = b.atlas.measure_text(title_px, &title).width;
+    b.push_text(m(bx, title_w), ty, title_px, &title, if off { t::DISABLED } else { t::TEXT }, false);
     let dpx = (14.0 * scale).round();
     let line_h = (20.0 * scale).round();
     let mut dy = ty + (40.0 * scale).round();
     let dcol = if off { t::DISABLED } else if sel { t::TEXT2 } else { t::MUTED };
     for line in b.atlas.wrap_text(dpx, &item.detail, text_w).iter().take(2) {
-        b.push_text(bx, dy, dpx, line, dcol, false);
+        let lw = b.atlas.measure_text(dpx, line).width;
+        b.push_text(m(bx, lw), dy, dpx, line, dcol, false);
         dy += line_h;
     }
 }
@@ -979,13 +1011,26 @@ fn draw_section_header(b: &mut QuadBuilder<'_>, x: f32, right_edge: f32, y: f32,
     let base = y + row_h - (10.0 * scale).round();
     let mut tx = x;
     if let Some(key) = icon {
-        tx += b.push_icon_tinted(x, base - icon_h + (2.0 * scale).round(), icon_h, key, t::ACCENT) + (8.0 * scale).round();
+        // Arabic: the icon sits at the right edge (the title follows it leftwards below).
+        let ix = if crate::i18n::arabic() { right_edge - icon_h } else { x };
+        tx += b.push_icon_tinted(ix, base - icon_h + (2.0 * scale).round(), icon_h, key, t::ACCENT) + (8.0 * scale).round();
     }
-    let title = text.to_uppercase();
+    let title = crate::i18n::tr(text).to_uppercase();
     let ext = b.atlas.measure_text(px, &title);
+    let line_y = base - (ext.height * 0.5).round();
+    if crate::i18n::arabic() {
+        // Mirrored: the icon at the right edge (drawn above), the title left of it, the line
+        // running on to the left.
+        let title_x = (right_edge - (tx - x) - ext.width).floor();
+        b.push_text(title_x, base - ext.height, px, &title, t::MUTED, false);
+        let line_end = title_x - (12.0 * scale).round();
+        if line_end > x {
+            b.push_rect(x, line_y, line_end - x, scale.round().max(1.0), t::DIVIDER);
+        }
+        return;
+    }
     b.push_text(tx, base - ext.height, px, &title, t::MUTED, false);
     let line_x = tx + ext.width + (12.0 * scale).round();
-    let line_y = base - (ext.height * 0.5).round();
     if right_edge > line_x {
         b.push_rect(line_x, line_y, right_edge - line_x, scale.round().max(1.0), t::DIVIDER);
     }
@@ -1041,22 +1086,24 @@ fn layout_standard_row_revamp(b: &mut QuadBuilder<'_>, x: f32, right_edge: f32, 
     let label = b.atlas.truncate_to_width(item_px, label_text, label_max_w);
     let label_ext = b.atlas.measure_text(item_px, &label);
     let ty = y + ((row_h - label_ext.height) * 0.5).floor();
+    // Arabic mirrors the row: icon and label from the right, the value and switch on the left.
+    let m = |left: f32, w: f32| if crate::i18n::arabic() { (x + right_edge - left - w).floor() } else { left };
     if let Some(key) = icon {
         let icon_col = if !item.enabled { t::DISABLED } else if is_selected { t::ACCENT } else { t::MUTED };
-        b.push_icon_tinted(x, y + ((row_h - icon_h) * 0.5).floor(), icon_h, key, icon_col);
+        b.push_icon_tinted(m(x, icon_h), y + ((row_h - icon_h) * 0.5).floor(), icon_h, key, icon_col);
     }
-    b.push_text(x + icon_w, ty, item_px, &label, label_col, false);
+    b.push_text(m(x + icon_w, label_ext.width), ty, item_px, &label, label_col, false);
 
     let mut rx_end = right_edge;
     if let MenuItemKind::Toggle { value, .. } = item.kind {
         let sh = (16.0 * scale).round();
-        t::switch(b, (right_edge - switch_w).floor(), y + ((row_h - sh) * 0.5).floor(), value, scale);
+        t::switch(b, m((right_edge - switch_w).floor(), switch_w), y + ((row_h - sh) * 0.5).floor(), value, scale);
         rx_end -= switch_pad;
     }
     if let Some((rt, rcol)) = fitted_right.filter(|(text, _)| !text.is_empty()) {
         let rt_ext = b.atlas.measure_text(item_px, &rt);
         let rx = (rx_end - rt_ext.width).floor().max(x);
-        b.push_text(rx, ty, item_px, &rt, rcol, false);
+        b.push_text(m(rx, rt_ext.width), ty, item_px, &rt, rcol, false);
     }
 }
 
@@ -1080,6 +1127,8 @@ fn layout_text_input_row_revamp(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32,
 
     let text_pad = (10.0 * scale).round();
     let inner_w = (w - text_pad * 2.0).max(16.0);
+    // What was typed is drawn as typed (never translated); the hint is.
+    let _raw = (!field.value.is_empty() || field.editing).then(crate::i18n::raw);
     let (display, color, show_cursor) = if field.value.is_empty() && !field.editing {
         (b.atlas.truncate_to_width(item_px, &field.placeholder, inner_w), t::MUTED, false)
     } else {
@@ -1328,7 +1377,13 @@ fn draw_tool_button(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, item: &Menu
         }),
         _ => None,
     };
-    let value = value.map(|v| b.atlas.truncate_to_width(px, &v, 260.0 * scale));
+    // Typed search text stays as typed (marked so later measuring and drawing keep it).
+    let typed = matches!(&item.kind, MenuItemKind::TextInput(f) if f.editing || !f.value.is_empty());
+    let value = value.map(|v| {
+        let _raw = typed.then(crate::i18n::raw);
+        let v = b.atlas.truncate_to_width(px, &v, 260.0 * scale);
+        if typed { crate::i18n::typed(&v) } else { v }
+    });
     let ih = (px * 1.3).round();
     let icon_w = icon.filter(|&k| crate::icons::icon_atlas().is_some_and(|a| a.uv(k).is_some())).map_or(0.0, |_| ih + gap);
     let lw = b.atlas.measure_text(px, label).width;
@@ -2269,7 +2324,7 @@ impl<'a> QuadBuilder<'a> {
     pub(crate) fn push_text_slanted(&mut self, x: f32, y: f32, font_px: f32, text: &str, color: Rgba) {
         let from = self.quads.len();
         self.push_text(x, y, font_px, text, color, false);
-        if text.chars().all(|c| c.is_ascii() || ('\u{00C0}'..='\u{024F}').contains(&c)) {
+        if crate::i18n::tr(text).chars().all(|c| c.is_ascii() || ('\u{00C0}'..='\u{024F}').contains(&c)) {
             for q in &mut self.quads[from..] {
                 q.flags |= crate::quad::FLAG_SKEW;
             }
@@ -2282,8 +2337,9 @@ impl<'a> QuadBuilder<'a> {
         if text.is_empty() || color.a == 0 {
             return;
         }
-        // Arabic: joined forms, drawn in screen order (unchanged without Arabic).
-        let text = &*crate::arabic::visual(text, None);
+        // The overlay's language, then Arabic joined and in screen order (no change in English).
+        let text = crate::i18n::tr(text);
+        let text = &*crate::arabic::visual(&text, None);
         let atlas_w = self.atlas.width();
         let atlas_h = self.atlas.height();
         let extra_uv = if shadow { 1.0 } else { 0.0 };
@@ -2439,6 +2495,7 @@ fn layout_terminal(b: &mut QuadBuilder<'_>, page: &MenuPage, term: &crate::model
         let what = b.atlas().truncate_to_width(input_px, &what, vw - ix - pad);
         b.push_text(ix, ty, input_px, &what, t::MUTED, false);
     } else if let Some(f) = field {
+        let _raw = crate::i18n::raw();
         b.push_text(ix, ty, input_px, &f.value, t::TEXT, false);
         let before: String = f.value.chars().take(f.cursor).collect();
         let cx = ix + b.atlas().measure_text(input_px, &before).width + s(1.0);
@@ -2494,7 +2551,12 @@ fn terminal_rows(b: &mut QuadBuilder<'_>, page: &MenuPage, tab_item: Option<usiz
         };
         let detail_w = if it.detail.is_empty() { 0.0 } else { b.atlas().measure_text(px, &it.detail).width.min((right - lx) * 0.4) };
         let vx = if it.label.is_empty() { lx } else { lx + label_w + s(28.0) };
-        let value = b.atlas().truncate_to_width(px, &value, (right - vx - detail_w - s(16.0)).max(0.0));
+        let typed = matches!(&it.kind, MenuItemKind::TextInput(f) if f.editing || !f.value.is_empty());
+        let value = {
+            let _raw = typed.then(crate::i18n::raw);
+            b.atlas().truncate_to_width(px, &value, (right - vx - detail_w - s(16.0)).max(0.0))
+        };
+        let value = if typed { crate::i18n::typed(&value) } else { value };
         b.push_text(vx, ty, px, &value, value_c, false);
         if detail_w > 0.0 {
             let detail = b.atlas().truncate_to_width(px, &it.detail, detail_w);

@@ -1661,6 +1661,14 @@ impl MpMenuController {
                     fx.save_config = true;
                 }
             }
+            UiAction::ChoiceChanged { id, index, .. } if id == "settings_language" => {
+                let on = index == 1;
+                if self.config.arabic != on {
+                    self.config.arabic = on;
+                    vicelink_mp_ui::i18n::set_arabic(on);
+                    fx.save_config = true;
+                }
+            }
             UiAction::ChoiceChanged { id, index, .. } if id == "settings_pad_combo" => {
                 if let Some(&(combo, _)) = PAD_COMBO_CHOICES.get(index)
                     && self.config.pad_combo != combo
@@ -2549,6 +2557,8 @@ fn build_mp_menu(
             ),
             MenuItem::toggle("settings_nameplates", "Nameplates", config.nameplates),
             MenuItem::toggle("settings_player_blips", "Player Blips", config.player_blips),
+            // Each language names itself, so it is found in either.
+            MenuItem::choice("settings_language", "Language", vec!["English".to_owned(), "\u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064A}\u{0629}".to_owned()], usize::from(config.arabic)),
             MenuItem::choice(
                 "settings_menu_key",
                 "Menu Key",
@@ -2617,6 +2627,7 @@ fn build_mp_menu(
                     ui::SETTINGS,
                     "Screen",
                     &[
+                        ("settings_language", ui::FLAG),
                         ("settings_ui_anchor", ui::LOCATION),
                         ("settings_ui_move", ui::ARROW),
                         ("settings_browser_anchor", ui::LOCATION),

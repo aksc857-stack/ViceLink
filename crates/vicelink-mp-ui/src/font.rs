@@ -290,7 +290,8 @@ impl FontAtlas {
 
     /// [`Self::measure_text`] in the money face when `money`.
     pub fn measure_text_face(&self, target_px: f32, text: &str, money: bool) -> TextExtent {
-        let text = &*crate::arabic::visual(text, None);
+        let text = crate::i18n::tr(text);
+        let text = &*crate::arabic::visual(&text, None);
         let (tier, scale) = self.pick(target_px, money);
         let tm = self.tiers[tier.index()];
         let mut width = 0.0f32;
@@ -314,6 +315,7 @@ impl FontAtlas {
 
     /// Word-wraps `text` into lines that fit within `max_width_px`.
     pub fn wrap_text(&self, target_px: f32, text: &str, max_width_px: f32) -> Vec<String> {
+        let text = &*crate::i18n::tr(text);
         if text.is_empty() {
             return Vec::new();
         }
@@ -376,6 +378,7 @@ impl FontAtlas {
 
     /// Truncates `text` with `"..."` if its measured width exceeds `max_width_px`.
     pub fn truncate_to_width(&self, target_px: f32, text: &str, max_width_px: f32) -> String {
+        let text = &*crate::i18n::tr(text);
         if self.measure_text(target_px, text).width <= max_width_px {
             return text.to_string();
         }

@@ -125,7 +125,8 @@ pub(crate) fn chip(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, px: f32, tex
     let w = (ext.width + pad * 2.0).round();
     let fill = alpha(color, ((u16::from(color.a) * 40) / 255) as u8);
     let r = (R_CHIP * scale).round();
-    if text.is_ascii() {
+    // Judged on what is drawn: a translated badge is Arabic, and Arabic never slants.
+    if crate::i18n::tr(text).is_ascii() {
         // Inset by the lean so the slanted badge stays inside the width it reports.
         let lean = (h * 0.5 * crate::quad::SKEW_TAN).ceil();
         b.push_skewed(x + lean, y, w - lean * 2.0, h, r, fill);
