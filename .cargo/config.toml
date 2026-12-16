@@ -1,0 +1,6 @@
+# Link the C and C++ runtime into every Windows binary (the mod DLL, the server and the master).
+# The Luau and SQLite crates compile C++/C code; with the shared runtime the DLL would need
+# MSVCP140.dll / VCRUNTIME140.dll on the player's PC. Static linking removes that need.
+# tools: build_public.sh passes the same flag (RUSTFLAGS replaces this file's rustflags).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

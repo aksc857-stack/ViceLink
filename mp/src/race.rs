@@ -443,6 +443,11 @@ pub fn hold_still(now: Instant) -> bool {
     with(|s| s.race.as_ref().and_then(|r| r.go).is_some_and(|go| now < go))
 }
 
+/// Keep us in our car: from the countdown until we finish (or the race ends for us).
+pub fn keep_in_car() -> bool {
+    with(|s| s.race.as_ref().is_some_and(|r| r.go.is_some() && r.mine.is_none()))
+}
+
 /// Where the next checkpoint is and what its pin says, while racing; the grid spot in the lobby.
 pub fn marker() -> Option<([f32; 3], String)> {
     with(|s| {

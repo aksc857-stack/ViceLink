@@ -43,6 +43,28 @@ use crate::config::{
 /// Shared lock-free input suppression state registered with `HookHub`.
 pub static MP_INPUT_STATE: InputSuppressState = InputSuppressState::new(DEFAULT_MENU_KEY_VK);
 
+/// Set every game frame (0.23.0): we sit in a car that moves. The menu and quick chat do not open
+/// then (they take the game's controls away from the driver).
+pub static DRIVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Faster than this the car counts as driving; it stops counting under [`DRIVING_STOP_MPS`].
+pub const DRIVING_START_MPS: f32 = 2.0;
+pub const DRIVING_STOP_MPS: f32 = 1.0;
+
+/// Driving with hysteresis: `was` the last answer, `in_car` and the car's speed this frame.
+pub fn driving_now(was: bool, in_car: bool, speed_mps: f32) -> bool {
+    in_car && speed_mps > if was { DRIVING_STOP_MPS } else { DRIVING_START_MPS }
+}
+
+#[cfg(test)]
+#[test]
+fn driving_starts_fast_and_stops_slow() {
+    assert!(!driving_now(false, true, 1.5), "rolling slowly is not driving yet");
+    assert!(driving_now(false, true, 3.0));
+    assert!(driving_now(true, true, 1.5), "slowing down still counts until almost stopped");
+    assert!(!driving_now(true, true, 0.5));
+    assert!(!driving_now(true, false, 30.0), "on foot (thrown out of a fast car) is never driving");
+}
+
 /// Short post-close latch so `Esc` / `Backspace` / `Enter` closing the MP menu or ending a text
 /// prompt never leaks into GTA VI's pause menu on the same frame (S2 §4.2 Layer 2).
 static CLOSE_LATCH_UNTIL_MS: AtomicU64 = AtomicU64::new(0);

@@ -1051,6 +1051,7 @@ impl SyncModule for PlayerSyncModule {
 
     fn on_session_end(&mut self, reason: &str) {
         clear_remote_diagnostics();
+        leave_race_hold();
         self.combat.reset(0);
         crate::sync::combat::set_session_pvp(false);
         crate::sync::combat::forget_remote_health(None);
@@ -4013,12 +4014,47 @@ fn clear_remote_diagnostics() {
     *LOCAL_CARRIED.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// The car we hold still during a race countdown (0 = none).
-static RACE_HELD_CAR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The car we hold still during a race countdown: its pointer and script handle.
+static RACE_HELD_CAR: std::sync::Mutex<Option<(u64, vicelink_game::entity::ScriptHandle)>> = std::sync::Mutex::new(None);
+/// A held car the session left behind (it ended mid-countdown): let go on the next game frame.
+static RACE_ORPHAN_CAR: std::sync::Mutex<Option<vicelink_game::entity::ScriptHandle>> = std::sync::Mutex::new(None);
+/// The game's controls that leave a car (named controls are hashed by the game).
+const LEAVE_CAR_CONTROLS: [u32; 2] = [
+    vicelink_game::ped::pose::joaat_lower_const(b"input_veh_exit"),
+    vicelink_game::ped::pose::joaat_lower_const(b"input_enter"),
+];
+/// `PAD::DISABLE_CONTROL_ACTION(pad, control, flag)`, per frame (`0xF863094301664992`).
+const DISABLE_CONTROL_ACTION: u64 = 0x04BC_94F0;
+/// Under this up-vector height a car lies on its side or roof: leaving it is allowed.
+const FLIPPED_UP_Z: f32 = 0.5;
+/// Under this height the car is in the sea: leaving it is allowed.
+const SUNK_Z: f32 = -0.5;
 
-/// Races (0.23.0): checkpoint claims and "ready" go out; the car is held still during the count.
+/// Freeze or free a car by its script handle, only while the game still has it.
+fn race_freeze(gt: &GameThread, base: u64, rvas: &vicelink_game::rva::RvaTable, h: vicelink_game::entity::ScriptHandle, on: bool) -> bool {
+    use vicelink_game::natives::{Arg, call, ret_bool, rva};
+    let exists = call(gt, base, rvas.get("native.does_entity_exist").unwrap_or(rva::DOES_ENTITY_EXIST), &[Arg::Handle(h)]).is_some_and(ret_bool);
+    exists && call(gt, base, rvas.get("native.freeze_entity_position").unwrap_or(rva::FREEZE_ENTITY_POSITION), &[Arg::Handle(h), Arg::Bool(on)]).is_some()
+}
+
+/// The session ended: a car still held is let go on the next game frame (by [`release_orphan_race_car`]).
+fn leave_race_hold() {
+    if let Some((_, h)) = RACE_HELD_CAR.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        *RACE_ORPHAN_CAR.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+    }
+}
+
+/// Every game frame, in a session or not: frees a car a finished session left held still.
+pub fn release_orphan_race_car(gt: &GameThread, base: u64, rvas: &vicelink_game::rva::RvaTable) -> Option<String> {
+    let h = RACE_ORPHAN_CAR.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+    let ok = race_freeze(gt, base, rvas, h, false);
+    Some(format!("[race] session ended during the countdown: our car {}", if ok { "let go" } else { "is gone: nothing to let go" }))
+}
+
+/// Races (0.23.0): checkpoint claims and "ready" go out; the car is held still during the count,
+/// and we stay in it until we finish (0.23.0: leaving the car is blocked, except from a car on its
+/// side or roof or in the sea).
 fn tick_local_race(log: Option<&LogHandle>, gt: &GameThread, local: &vicelink_game::ped::LocalPedState, ctx: &mut TickCtx<'_>) {
-    use std::sync::atomic::Ordering;
     let in_car = local.vehicle_ptr != 0;
     let (cmds, lines) = crate::race::tick_local(local.pos, in_car, ctx.now);
     for line in lines {
@@ -4029,30 +4065,56 @@ fn tick_local_race(log: Option<&LogHandle>, gt: &GameThread, local: &vicelink_ga
             log_line(log, format!("[race] could not send '{text}' (the send queue is full)"));
         }
     }
-    let freeze = |car: u64, on: bool| {
-        vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, car).and_then(|h| {
-            vicelink_game::natives::call(
-                gt,
-                ctx.title_base,
-                ctx.rvas.get("native.freeze_entity_position").unwrap_or(vicelink_game::natives::rva::FREEZE_ENTITY_POSITION),
-                &[vicelink_game::natives::Arg::Handle(h), vicelink_game::natives::Arg::Bool(on)],
-            )
-        })
-    };
-    let held = RACE_HELD_CAR.load(Ordering::Relaxed);
+    let mut held = RACE_HELD_CAR.lock().unwrap_or_else(|e| e.into_inner());
     let want = if crate::race::hold_still(ctx.now) { local.vehicle_ptr } else { 0 };
+    // Let go first: the count ended, we left the car or we sit in another one. By handle, and
+    // only while the game still has the car (a pointer may already belong to something else).
+    if let Some((car, h)) = *held
+        && car != want
+    {
+        let ok = race_freeze(gt, ctx.title_base, ctx.rvas, h, false);
+        let why = if want == 0 && local.vehicle_ptr == car { "GO" } else if local.vehicle_ptr == 0 { "we left it during the count" } else { "we changed cars" };
+        log_line(log, format!("[race] {why}: our car {car:#x} {}", if ok { "let go" } else { "is gone: nothing to let go" }));
+        *held = None;
+    }
     if want != 0 {
         // Every frame while it counts: a teleport letting go must not free the car early.
-        let ok = freeze(want, true).is_some();
-        if held != want {
+        let h = held.map(|(_, h)| h).or_else(|| vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, want));
+        let ok = h.is_some_and(|h| race_freeze(gt, ctx.title_base, ctx.rvas, h, true));
+        if held.is_none() {
             log_line(log, format!("[race] countdown: our car {want:#x} held still ({})", if ok { "done" } else { "FAILED: it can roll before GO" }));
         }
-    } else if held != 0 {
-        // Only the car we still sit in: an old pointer may be gone.
-        let ok = held == local.vehicle_ptr && freeze(held, false).is_some();
-        log_line(log, format!("[race] GO: our car {held:#x} {}", if ok { "let go" } else { "not ours any more: nothing to let go" }));
+        *held = h.map(|h| (want, h));
     }
-    RACE_HELD_CAR.store(want, Ordering::Relaxed);
+    drop(held);
+    tick_keep_in_car(log, gt, local, ctx);
+}
+
+/// Whether leaving the car is blocked now (logged on change).
+static KEEPING_IN_CAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn tick_keep_in_car(log: Option<&LogHandle>, gt: &GameThread, local: &vicelink_game::ped::LocalPedState, ctx: &mut TickCtx<'_>) {
+    use std::sync::atomic::Ordering;
+    let car = local.vehicle_ptr;
+    let stuck = car != 0
+        && vicelink_game::entity::read_matrix_veh(car as usize, ctx.rvas)
+            .is_some_and(|m| m.up[2] < FLIPPED_UP_Z || m.pos[2] < SUNK_Z);
+    let keep = car != 0 && !stuck && crate::race::keep_in_car();
+    if keep {
+        let f = ctx.rvas.get("native.disable_control_action").unwrap_or(DISABLE_CONTROL_ACTION);
+        for c in LEAVE_CAR_CONTROLS {
+            let _ = vicelink_game::natives::call(gt, ctx.title_base, f, &[vicelink_game::natives::Arg::I32(0), vicelink_game::natives::Arg::U32(c), vicelink_game::natives::Arg::Bool(true)]);
+        }
+    }
+    if KEEPING_IN_CAR.swap(keep, Ordering::Relaxed) != keep {
+        log_line(log, if keep {
+            "[race] racing: leaving the car is blocked until we finish".to_owned()
+        } else if stuck {
+            "[race] our car is on its side, on its roof or in the sea: leaving it is allowed".to_owned()
+        } else {
+            "[race] leaving the car is allowed again".to_owned()
+        });
+    }
 }
 
 /// Game speed, read for 0.13.0: `SET_TIME_SCALE` (`0x3E91720` -> `0x3E957B0`) keeps one scale per

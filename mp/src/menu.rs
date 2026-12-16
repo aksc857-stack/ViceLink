@@ -606,6 +606,9 @@ impl MpMenuController {
             self.ui.set_menu_placement(self.config.menu_placement());
             self.set_item_label("settings", "settings_ui_move", "Move menu");
         }
+        if matches!(event, InputEvent::ToggleOpen) && !self.ui.menu.is_open() && self.driving_blocks_menu() {
+            return MenuSideEffects::default();
+        }
         let was_open = self.ui.menu.is_open();
         let was_typing = self.ui.is_typing_text();
         let is_paste = matches!(event, InputEvent::Paste(_));
@@ -644,6 +647,16 @@ impl MpMenuController {
         }
         self.refresh_hud();
         fx
+    }
+
+    /// The menu stays shut while we drive (0.23.0): it would take the car's controls away. Says
+    /// why once per press.
+    fn driving_blocks_menu(&mut self) -> bool {
+        let driving = crate::input::DRIVING.load(std::sync::atomic::Ordering::Relaxed);
+        if driving {
+            crate::toasts::push(crate::toasts::ToastKind::Info, "Stop the car to open the menu", std::time::Instant::now());
+        }
+        driving
     }
 
     /// True while Settings waits for a key press to rebind a key.
@@ -763,7 +776,7 @@ impl MpMenuController {
     /// The console key (backtick or F1, 0.20.0): the console drops from the top on its command
     /// line. While connected and with the menu closed; the same key closes it again.
     pub fn open_console(&mut self) -> bool {
-        if !self.session.is_connected() {
+        if !self.session.is_connected() || (!self.ui.menu.is_open() && self.driving_blocks_menu()) {
             return false;
         }
         if self.ui.menu.is_open() {
@@ -797,7 +810,7 @@ impl MpMenuController {
     }
 
     pub fn open_chat(&mut self) -> bool {
-        if !self.session.is_connected() || self.ui.menu.is_open() {
+        if !self.session.is_connected() || self.ui.menu.is_open() || self.driving_blocks_menu() {
             return false;
         }
         let opened = self.ui.with_menu_mut(|m| {

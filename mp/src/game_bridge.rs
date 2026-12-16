@@ -83,6 +83,8 @@ pub struct GameTickContext {
     /// When the main tick last ran, and when the pause tick last moved the map blips (ms since `epoch`).
     last_main_ms: AtomicU64,
     pause_blips_ms: AtomicU64,
+    /// Our car, its position and when, for the driving speed (`note_driving`).
+    driving_sample: std::sync::Mutex<Option<(u64, [f32; 3], Instant)>>,
 }
 
 impl GameTickContext {
@@ -109,6 +111,7 @@ impl GameTickContext {
             controls_gated: std::sync::atomic::AtomicBool::new(false),
             last_main_ms: AtomicU64::new(0),
             pause_blips_ms: AtomicU64::new(0),
+            driving_sample: std::sync::Mutex::new(None),
         }
     }
 
@@ -129,6 +132,12 @@ impl GameTickContext {
         let game = unsafe { GameThread::assert_current_thread() };
         self.last_main_ms.store(self.epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
         self.gate_controls(&game);
+        self.note_driving(now);
+        if let Some(line) = crate::sync::players::release_orphan_race_car(&game, self.title_base, &self.rvas)
+            && let Some(l) = &self.logger
+        {
+            l.info(line);
+        }
 
         if let Ok(mut driver) = self.driver.try_lock() {
             driver.sync_from_bridge(self.bridge, Some(self.profiler));
@@ -244,6 +253,43 @@ impl GameTickContext {
             } else {
                 "[input] menu and console closed: the game's controls are free again".to_owned()
             });
+        }
+    }
+}
+
+impl GameTickContext {
+    /// Whether we drive (0.23.0): our car's speed from its position over the last frames. The
+    /// menu thread reads [`crate::input::DRIVING`] and keeps the menu shut while it is set.
+    fn note_driving(&self, now: Instant) {
+        let car = if self.rvas.current_vehicle != 0 {
+            self.title_base
+                .checked_add(self.rvas.current_vehicle)
+                .and_then(|a| veh_read::<u64>(a as usize))
+                .filter(|&v| (v as usize) >= USER_MIN_ADDR)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let pos = (car != 0).then(|| vicelink_game::entity::read_position_veh(car as usize, &self.rvas)).flatten();
+        let mut last = self.driving_sample.lock().unwrap_or_else(|e| e.into_inner());
+        let speed = match (*last, pos) {
+            (Some((c, p, t)), Some(q)) if c == car => {
+                let dt = now.saturating_duration_since(t).as_secs_f32();
+                if dt < 0.2 {
+                    return; // sample about 5 times a second: one frame's step is too noisy
+                }
+                ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2)).sqrt() / dt
+            }
+            _ => 0.0,
+        };
+        *last = pos.map(|q| (car, q, now));
+        let was = crate::input::DRIVING.load(Ordering::Relaxed);
+        let is = crate::input::driving_now(was, pos.is_some(), speed);
+        if was != is {
+            crate::input::DRIVING.store(is, Ordering::Relaxed);
+            if let Some(l) = &self.logger {
+                l.info(format!("[input] {} ({speed:.1} m/s): the menu {}", if is { "driving" } else { "not driving" }, if is { "stays shut" } else { "can open" }));
+            }
         }
     }
 }

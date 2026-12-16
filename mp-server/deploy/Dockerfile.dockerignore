@@ -4,6 +4,7 @@
 !crates/vicelink-mp-proto/
 !crates/vicelink-report/
 !crates/vicelink-diag/
+!crates/vicelink-luau/
 !mp-server/
 !mp/src/weapons_table.rs
 **/target/
