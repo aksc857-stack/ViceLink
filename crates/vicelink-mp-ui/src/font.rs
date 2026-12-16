@@ -290,6 +290,7 @@ impl FontAtlas {
 
     /// [`Self::measure_text`] in the money face when `money`.
     pub fn measure_text_face(&self, target_px: f32, text: &str, money: bool) -> TextExtent {
+        let text = &*crate::arabic::visual(text, None);
         let (tier, scale) = self.pick(target_px, money);
         let tm = self.tiers[tier.index()];
         let mut width = 0.0f32;
@@ -1151,8 +1152,14 @@ mod gdi_bake {
                     }
                 }
 
-                for &ch in tier_chars {
+                // Arabic (0.23.0): every joined form, after Latin; the big tiers last of all, so a
+                // full atlas drops them first and they draw from the small tier scaled up.
+                let arabic = if money { Vec::new() } else { crate::arabic::atlas_chars() };
+                for &ch in tier_chars.iter().chain(arabic.iter()) {
                     let prio = match tier {
+                        _ if crate::arabic::is_rtl(ch) || ('\u{0660}'..='\u{0669}').contains(&ch) => {
+                            if tier == FontTier::Small { 1 } else { 4 }
+                        }
                         FontTier::Small => 0,
                         // Last, so it never pushes out a Segoe UI glyph.
                         FontTier::Money => 3,

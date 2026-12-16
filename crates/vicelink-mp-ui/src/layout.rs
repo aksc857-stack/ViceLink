@@ -2282,6 +2282,8 @@ impl<'a> QuadBuilder<'a> {
         if text.is_empty() || color.a == 0 {
             return;
         }
+        // Arabic: joined forms, drawn in screen order (unchanged without Arabic).
+        let text = &*crate::arabic::visual(text, None);
         let atlas_w = self.atlas.width();
         let atlas_h = self.atlas.height();
         let extra_uv = if shadow { 1.0 } else { 0.0 };

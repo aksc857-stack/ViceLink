@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Minimal D3D12 instanced overlay renderer:
-//! - One `256 × 128` `DXGI_FORMAT_R8_UNORM` glyph atlas (32 KiB) uploaded ONCE at init.
+//! - One `512 × 512` `DXGI_FORMAT_R8_UNORM` glyph atlas (256 KiB) uploaded ONCE at init.
 //! - One persistently mapped `256 KiB` instance upload ring (`4 × 2048 × 32 B`).
 //! - One PSO (per swapchain RTV format) and ONE `DrawInstanced(4, N, 0, 0)` per frame.
 //! - Zero work when nothing is shown (atomic `quad_count` / `wants_draw` check).

@@ -419,6 +419,15 @@ mod tests {
         spent.set_hud(h);
         v.push(("07c-money-spent", spent, vec![]));
 
+        // Arabic (0.23.0): joined letters, right to left, Latin names and numbers inside.
+        let mut ar = UiState::new();
+        let mut h = hud_base()
+            .with_chat(vec!["Kai: مين جاهز لسباق عند الرصيف؟".into(), "نورة: جاية بعد 5 دقائق".into()])
+            .with_overlays(vec![Toast { tone: ToastTone::Good, text: "انضم Kai إلى اللعبة".into(), alpha: 255, slide: 0 }], None, None);
+        h.announcement = Some(crate::model::Announcement { text: "لقاء السيارات عند الرصيف بعد 5 دقائق: هاتوا أفضل سياراتكم".into(), alpha: 255, slide: 0 });
+        ar.set_hud(h);
+        v.push(("07d-arabic", ar, vec![NameplateEntry { label: "سارة".into(), x_by_aspect: -0.3, ndc_y: 0.05, dist_m: 12.0, health_pct: Some(70), player_id: 4, ..Default::default() }]));
+
         let mut sb = UiState::new();
         sb.set_hud(hud_base().with_overlays(
             vec![],

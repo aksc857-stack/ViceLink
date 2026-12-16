@@ -9,6 +9,7 @@
 //! - **Renderer ([`renderer`]):** Windows D3D12 single-PSO, 256 KiB persistently mapped ring,
 //!   single `DrawInstanced(4, N, 0, 0)` pass with atomic zero-work bypass and SDR/sRGB/HDR support.
 
+pub mod arabic;
 pub mod font;
 pub mod icons;
 pub mod input;
@@ -64,7 +65,7 @@ mod tests {
         assert_eq!(atlas.height(), ATLAS_HEIGHT);
         assert_eq!(atlas.pixels().len(), ATLAS_BYTE_SIZE);
         // 0.15.0: 512 x 256 (128 KiB) to hold the 30 px semibold display tier.
-        assert_eq!(ATLAS_BYTE_SIZE, 128 * 1024);
+        assert_eq!(ATLAS_BYTE_SIZE, 256 * 1024);
 
         // Verify 2×2 opaque white texel at (0, 0)..(2, 2) and 1 px transparent gutter.
         let w = atlas.width() as usize;
@@ -146,6 +147,14 @@ mod tests {
         // Every canonical char also has a display glyph (Latin-1 fits too at 512 x 256).
         let missing: Vec<char> = canonical_charset().into_iter().filter(|&c| atlas.glyph_in_tier(FontTier::Display, c).is_none()).collect();
         assert!(missing.is_empty(), "display tier missing {missing:?}");
+        // Arabic: every joined form in the small tier (the big tiers may scale it up).
+        let arabic_missing: Vec<char> = crate::arabic::atlas_chars().into_iter().filter(|&c| atlas.glyph_in_tier(FontTier::Small, c).is_none()).collect();
+        assert!(arabic_missing.is_empty(), "small tier missing Arabic {arabic_missing:?}");
+        // ... and in the big tiers too (512 x 512 holds them), so a word never mixes sizes.
+        for tier in [FontTier::Large, FontTier::Display] {
+            let gone: Vec<char> = crate::arabic::atlas_chars().into_iter().filter(|&c| atlas.glyph_in_tier(tier, c).is_none()).collect();
+            assert!(gone.is_empty(), "{tier:?} missing Arabic {gone:?}");
+        }
         assert_eq!(atlas.choose_tier(28.0).0, FontTier::Display);
         assert_eq!(atlas.choose_tier(18.0).0, FontTier::Large);
         // Bahnschrift ships with Windows 10/11: the whole money tier or none of it.

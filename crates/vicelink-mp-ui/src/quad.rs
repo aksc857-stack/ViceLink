@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! GPU-ready quad instance and color primitives shared between layout and D3D12 rendering.
 
-/// Atlas dimensions: `512 × 256` `DXGI_FORMAT_R8_UNORM` = 128 KiB VRAM (0.15.0: + display tier).
+/// Atlas dimensions: `512 × 512` `DXGI_FORMAT_R8_UNORM` = 256 KiB VRAM (0.23.0: + every Arabic form in all three tiers).
 pub const ATLAS_WIDTH: u32 = 512;
-pub const ATLAS_HEIGHT: u32 = 256;
+pub const ATLAS_HEIGHT: u32 = 512;
 pub const ATLAS_BYTE_SIZE: usize = (ATLAS_WIDTH as usize) * (ATLAS_HEIGHT as usize);
 
 /// Maximum quads per draw call (`2048 × 32 B = 64 KiB` per ring slot; 4 slots = 256 KiB total).
