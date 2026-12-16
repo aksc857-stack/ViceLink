@@ -2397,3 +2397,24 @@ fn camera_pos_event_roundtrips_both_ways() {
     let msg = ReliableEventsMsg { events: vec![ReliableEvent { event_seq: 3, sender_id: 0, payload: nan }] };
     assert!(Packet::new(1, 0, 0, 0, Payload::ReliableEvents(msg)).encode().is_err());
 }
+
+#[test]
+fn content_events_roundtrip_and_refuse_bad_ranges() {
+    let full = EventPayload::ContentChunk { hash: [7; 32], offset: 1_000, total: 5_000, data: vec![9; MAX_CONTENT_CHUNK] };
+    let want = EventPayload::ContentWant { hashes: vec![[1; 32]; MAX_CONTENT_WANT] };
+    for ev in [full, want] {
+        let msg = ReliableEventsMsg { events: vec![ReliableEvent { event_seq: 1, sender_id: 0, payload: ev.clone() }] };
+        let bytes = Packet::new(1, 0, 0, 0, Payload::ReliableEvents(msg.clone())).encode().expect("fits one packet");
+        assert!(bytes.len() <= MAX_PACKET_SIZE);
+        assert_eq!(Packet::decode(&bytes).unwrap().payload, Payload::ReliableEvents(msg));
+    }
+    for bad in [
+        EventPayload::ContentChunk { hash: [7; 32], offset: 4_990, total: 5_000, data: vec![0; 20] },
+        EventPayload::ContentChunk { hash: [7; 32], offset: 0, total: 5_000, data: vec![0; MAX_CONTENT_CHUNK + 1] },
+        EventPayload::ContentWant { hashes: vec![] },
+        EventPayload::ContentWant { hashes: vec![[1; 32]; MAX_CONTENT_WANT + 1] },
+    ] {
+        let msg = ReliableEventsMsg { events: vec![ReliableEvent { event_seq: 1, sender_id: 0, payload: bad }] };
+        assert!(Packet::new(1, 0, 0, 0, Payload::ReliableEvents(msg)).encode().is_err());
+    }
+}

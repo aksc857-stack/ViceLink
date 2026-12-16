@@ -60,7 +60,7 @@ pub use conn::{
 pub use events::{
     EventPayload, INITIAL_RTO_MS, MAX_CHAT_BYTES, MAX_EVENTS_PER_PACKET, MAX_PED_LOOKS_BYTES,
     MAX_PED_LOOKS_ITEMS, MAX_REORDER_WINDOW, MAX_RTO_MS, MAX_UNKNOWN_EVENT_BYTES,
-    MAX_HIT_DAMAGE, MAX_LOADOUT_WEAPONS, MAX_PARKED_PER_PLAYER, PARK_ORDER_SLACK_MS, MAX_WEAPON_MODS, MAX_VEHICLE_LOOKS_BYTES, MAX_VEHICLE_LOOKS_PARTS, MIN_RTO_MS,
+    MAX_CONTENT_CHUNK, MAX_CONTENT_WANT, MAX_HIT_DAMAGE, MAX_LOADOUT_WEAPONS, MAX_PARKED_PER_PLAYER, PARK_ORDER_SLACK_MS, MAX_WEAPON_MODS, MAX_VEHICLE_LOOKS_BYTES, MAX_VEHICLE_LOOKS_PARTS, MIN_RTO_MS,
     PedLooksItem, PedLooksState, ReliableChannel, ReliableEvent, ReliableEventsMsg,
     VehicleLooksPart, VehicleLooksState, WorldState, anim, is_seq_acked,
     vlook_flag, wflag,
@@ -233,6 +233,10 @@ pub mod caps {
     /// Camera position (0.23.0): the client sends [`crate::EventPayload::CameraPos`] while its
     /// camera is far from its body, and the server sends it full detail near the camera too.
     pub const CAMERA_POS: u32 = 1 << 26;
+    /// Server content (0.23.0): the client fetches a server's package files by SHA-256 with
+    /// [`crate::EventPayload::ContentWant`] / `ContentChunk` and keeps them in its cache, instead
+    /// of getting whole resources in chat lines.
+    pub const CONTENT: u32 = 1 << 27;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY
@@ -260,7 +264,8 @@ pub mod caps {
         | VEHICLE_PARK
         | RESOURCES
         | FAR_STATES
-        | CAMERA_POS;
+        | CAMERA_POS
+        | CONTENT;
 }
 
 /// Returns `true` if wrapping 16-bit sequence `a` is strictly newer than `b`.

@@ -22,6 +22,7 @@ use crate::config::{Config, POSE_FAR_NEAREST, POSE_RANK_REFRESH, PoseRelayTier, 
 use crate::registry::EntityRegistry;
 
 mod commands;
+mod content; // files for players by hash (0.23.0, `caps::CONTENT`)
 mod control; // restart, shutdown, cancel, mods, save, backup, status (0.20.0)
 
 /// Password check whose time does not depend on where the two first differ.
@@ -192,6 +193,8 @@ pub struct Client {
     pub far_sent: (Option<Instant>, HashMap<u16, u16>),
     /// Where this player's camera is while it is far from their body ([`caps::CAMERA_POS`]).
     pub cam: Option<[f32; 3]>,
+    /// Files this player's mod asked for (0.23.0, [`caps::CONTENT`]).
+    pub downloads: content::Downloads,
 }
 
 /// Street car states go only to players this near the car (0.23.0).
@@ -934,6 +937,7 @@ impl Server {
             last_state_stamp: (0, 0),
             far_sent: (None, HashMap::new()),
             cam: None,
+            downloads: Default::default(),
         });
         let new_idx = self.clients.len() - 1;
 
@@ -1770,6 +1774,12 @@ impl Server {
         }
         // Zone states come from the server only.
         delivered.retain(|ev| !matches!(ev.payload, EventPayload::ZoneState { .. }));
+        // File requests are for the server only (0.23.0).
+        let wants: Vec<[u8; 32]> = delivered.iter().filter_map(|ev| if let EventPayload::ContentWant { hashes } = &ev.payload { Some(hashes.clone()) } else { None }).flatten().collect();
+        if !wants.is_empty() && self.clients[idx].caps & caps::CONTENT != 0 {
+            self.content_on_want(idx, &wants);
+        }
+        delivered.retain(|ev| !matches!(ev.payload, EventPayload::ContentWant { .. } | EventPayload::ContentChunk { .. }));
         // Our camera's place is for the server only (0.23.0).
         delivered.retain(|ev| {
             let EventPayload::CameraPos { pos } = ev.payload else { return true };
@@ -2267,6 +2277,7 @@ impl Server {
         out.extend({ let _s = D.step("srv.resources"); self.res_tick(now) });
         out.extend({ let _s = D.step("srv.park"); self.park_tick(now) });
         out.extend({ let _s = D.step("srv.far"); self.far_states_tick(now) });
+        out.extend({ let _s = D.step("srv.content"); self.content_tick(now) });
         let now_ms = self.server_time_ms_u64(now);
 
         // 1. Check client timeouts.

@@ -1042,6 +1042,18 @@ fn run_ui_input_loop(
             let log = logger.clone();
             crate::account::request_join_ticket(ctrl.config.master_url.clone(), move |line| { let _ = tx.send(line); }, move |m| log.warn(m));
         }
+        // Server content (0.23.0): consent, the cache, and the files still to ask for.
+        crate::content::pump(Instant::now());
+        for l in crate::content::take_log() {
+            logger.info(l);
+        }
+        let wants = crate::content::take_wants();
+        for part in wants.chunks(vicelink_mp_proto::MAX_CONTENT_WANT) {
+            if !bridge.send_reliable_event(vicelink_mp_proto::EventPayload::ContentWant { hashes: part.to_vec() }) {
+                logger.warn("[content] a file request not sent (not connected)");
+                break;
+            }
+        }
         // Resource client scripts' events (docs/MODDING.md): straight to the server, never shown.
         for line in crate::resources::take_outbox() {
             if !bridge.send_reliable_event(vicelink_mp_proto::EventPayload::Chat { text: line }) {
@@ -1310,6 +1322,7 @@ fn run_ui_input_loop(
                                 },
                                 password: ctrl.join_password_for(&raw),
                                 known_servers: Some(paths.data_dir.join(crate::net::known_servers::FILE_NAME)),
+                                // (the content cache lives next to it: `crate::content`)
                                 listed_key,
                                 ..NetConfig::default()
                             };

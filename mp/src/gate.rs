@@ -18,6 +18,9 @@ pub enum View {
     Account { note: String },
     /// The rules (all lines arrived), to agree to.
     Rules { version: String, lines: Vec<String> },
+    /// What this server's packages will do (0.23.0, `crate::content`), to allow before anything
+    /// is fetched. Ours, not the server's: the server does not hold us for it.
+    Content { lines: Vec<String> },
 }
 
 #[derive(Default)]
@@ -28,6 +31,8 @@ struct State {
     /// Commands for the server.
     outbox: Vec<String>,
     changed: bool,
+    /// The content question (0.23.0), shown once the server's own steps are done.
+    content: Option<Vec<String>>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -78,7 +83,27 @@ pub fn on_notice(ev: &SessionEvent) -> bool {
 }
 
 pub fn view() -> View {
-    with(|s| s.view.clone())
+    with(|s| match (&s.view, &s.content) {
+        (View::None, Some(lines)) => View::Content { lines: lines.clone() },
+        (v, _) => v.clone(),
+    })
+}
+
+/// Ask the player about this server's content (`crate::content`): after the rules and account.
+pub fn ask_content(lines: Vec<String>) {
+    with(|s| {
+        s.content = Some(lines);
+        s.changed = true;
+    });
+}
+
+/// The content question is answered (or no longer needed).
+pub fn content_done() {
+    with(|s| {
+        if s.content.take().is_some() {
+            s.changed = true;
+        }
+    });
 }
 
 /// Whether the page needs a rebuild since the last call.
@@ -89,7 +114,7 @@ pub fn take_changed() -> bool {
 /// The session ended: nothing to show or send.
 pub fn reset() {
     with(|s| {
-        if s.view != View::None || s.parts.is_some() || !s.outbox.is_empty() {
+        if s.view != View::None || s.parts.is_some() || !s.outbox.is_empty() || s.content.is_some() {
             *s = State { changed: true, ..State::default() };
         }
     });

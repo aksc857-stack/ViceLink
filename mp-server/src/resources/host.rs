@@ -35,6 +35,8 @@ pub struct ResPlayer {
     pub admin: bool,
     /// Their mod runs client scripts (`caps::RESOURCES`).
     pub runs_scripts: bool,
+    /// Their mod fetches files by hash (`caps::CONTENT`, 0.23.0): `start` names files, not texts.
+    pub fetches: bool,
 }
 
 /// Something a resource asked the server to do.
@@ -116,12 +118,43 @@ pub struct ResourceHost {
     joiners: HashMap<u16, Joiner>,
     buckets: HashMap<u16, Bucket>,
     dropped: HashMap<u16, u32>,
+    /// Every running resource's client file by SHA-256: (resource, path).
+    by_hash: HashMap<[u8; 32], (String, String)>,
 }
 
 impl ResourceHost {
     /// Resources in `dir` (none if `None`); databases in `db_dir`. Nothing starts until [`Self::start_all`].
     pub fn new(dir: Option<PathBuf>, db_dir: Option<PathBuf>, logger: Logger) -> ResourceHost {
-        ResourceHost { dir, db_dir, logger, running: BTreeMap::new(), shared: Rc::default(), joiners: HashMap::new(), buckets: HashMap::new(), dropped: HashMap::new() }
+        ResourceHost { dir, db_dir, logger, running: BTreeMap::new(), shared: Rc::default(), joiners: HashMap::new(), buckets: HashMap::new(), dropped: HashMap::new(), by_hash: HashMap::new() }
+    }
+
+    /// The bytes of a running resource's client file, by SHA-256 (the content channel, 0.23.0).
+    pub fn file_by_hash(&self, hash: &[u8; 32]) -> Option<&[u8]> {
+        let (res, path) = self.by_hash.get(hash)?;
+        self.running.get(res)?.res.client_files.get(path).map(Vec::as_slice)
+    }
+
+    fn reindex(&mut self) {
+        self.by_hash = self.running.values().flat_map(|r| r.res.client_hashes().into_iter().map(|(p, h)| (h, (r.res.name.clone(), p)))).collect();
+    }
+
+    /// `start` to every player who runs scripts, in the form their mod takes.
+    fn send_start(&mut self, res: &manifest::Resource, only: Option<u16>) {
+        let players: Vec<ResPlayer> = self.shared.borrow().players.iter().filter(|p| p.runs_scripts && only.is_none_or(|id| id == p.id)).cloned().collect();
+        for p in players {
+            if !p.fetches && !res.fits_chat_lines() {
+                self.logger.info(format!(
+                    "[res] {}: {} (id={}) has an older mod (no file fetching): it is {} KiB or has binary files, so they do not get it",
+                    res.name,
+                    p.name,
+                    p.id,
+                    res.client_bytes().div_ceil(1024)
+                ));
+                continue;
+            }
+            let msg = start_message(res, p.fetches);
+            self.shared.borrow_mut().send(Some(p.id), &msg);
+        }
     }
 
     pub fn is_active(&self) -> bool {
@@ -210,11 +243,12 @@ impl ResourceHost {
         let mut errors = r.vm.fire("resource_started", &[json!(name)]);
         errors.extend(pump(&mut r));
         self.report(&mut r, errors);
-        if r.res.has_client() {
-            let msg = start_message(&r.res);
-            self.shared.borrow_mut().send(None, &msg);
-        }
+        let res = r.res.clone();
         self.running.insert(name, r);
+        self.reindex();
+        if res.has_client() {
+            self.send_start(&res, None);
+        }
         self.list_commands();
         Ok(())
     }
@@ -230,6 +264,7 @@ impl ResourceHost {
             self.shared.borrow_mut().send(None, &json!({ "t": "stop", "r": name }));
         }
         self.logger.info(format!("[res] {name} stopped"));
+        self.reindex();
         self.list_commands();
         true
     }
@@ -264,9 +299,14 @@ impl ResourceHost {
     /// What a player joining gets: the client part of every running resource.
     pub fn on_join(&mut self, p: &ResPlayer) {
         if p.runs_scripts {
-            let msgs: Vec<Json> = self.running.values().filter(|r| r.res.has_client()).map(|r| start_message(&r.res)).collect();
-            for m in msgs {
-                self.shared.borrow_mut().send(Some(p.id), &m);
+            let all: Vec<manifest::Resource> = self.running.values().filter(|r| r.res.has_client()).map(|r| r.res.clone()).collect();
+            // The joiner may not be in the player list yet.
+            let known = self.shared.borrow().players.iter().any(|q| q.id == p.id);
+            if !known {
+                self.shared.borrow_mut().players.push(p.clone());
+            }
+            for r in &all {
+                self.send_start(r, Some(p.id));
             }
         } else if self.running.values().any(|r| r.res.has_client()) {
             self.logger.info(format!("[res] {} (id={}) has a mod without client scripts: they get no resource scripts", p.name, p.id));
@@ -610,8 +650,25 @@ impl Store {
     }
 }
 
-fn start_message(res: &manifest::Resource) -> Json {
-    json!({ "t": "start", "r": res.name, "s": res.client_scripts, "f": res.client_files })
+/// `start` for one player: the files themselves for an older mod (chat lines, text only), or for a
+/// mod that fetches (0.23.0) each file's SHA-256 with the size, title and needs for the consent
+/// screen.
+fn start_message(res: &manifest::Resource, fetches: bool) -> Json {
+    if !fetches {
+        return json!({ "t": "start", "r": res.name, "s": res.client_scripts, "f": res.client_texts() });
+    }
+    let hashes: serde_json::Map<String, Json> = res.client_hashes().into_iter().map(|(p, h)| (p, json!(manifest::hex(&h)))).collect();
+    json!({
+        "t": "start",
+        "r": res.name,
+        "s": res.client_scripts,
+        "h": hashes,
+        "n": res.client_bytes(),
+        "title": res.title,
+        "v": res.manifest.version,
+        "by": res.authors,
+        "needs": res.needs,
+    })
 }
 
 /// A server player record; `full` adds the position (not in `player_joined` / `player_left`).

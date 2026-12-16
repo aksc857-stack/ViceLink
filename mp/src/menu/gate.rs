@@ -48,6 +48,13 @@ impl MpMenuController {
                 items.push(MenuItem::action("gate_leave", "Leave Server"));
                 ("Server Rules", items)
             }
+            View::Content { lines } => {
+                let mut items: Vec<MenuItem> =
+                    lines.iter().flat_map(|l| wrap(l)).enumerate().map(|(i, r)| MenuItem::action(format!("gate_line_{i}"), r)).collect();
+                items.push(MenuItem::action("gate_allow", "Allow and Join").with_detail("Downloads what it needs; asked again only if it wants more"));
+                items.push(MenuItem::action("gate_leave", "Leave Server"));
+                ("Server Content", items)
+            }
             View::Account { note } => (
                 "Server Account",
                 vec![
@@ -97,11 +104,16 @@ impl MpMenuController {
                 true
             }
             UiAction::Triggered(id) if id.starts_with("gate_line_") => true,
+            UiAction::Triggered(id) if id == "gate_allow" => {
+                crate::content::answer(true);
+                true
+            }
             UiAction::Triggered(id) if id == "gate_agree" => {
                 crate::gate::agree();
                 true
             }
             UiAction::Triggered(id) if id == "gate_leave" => {
+                crate::content::answer(false);
                 fx.session_action = Some(MenuSessionAction::Leave);
                 true
             }

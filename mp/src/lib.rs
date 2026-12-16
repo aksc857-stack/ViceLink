@@ -54,6 +54,7 @@ pub mod stats;
 pub mod story_saves;
 pub mod weapons;
 pub mod free_tools;
+pub mod content;
 pub mod gate;
 pub mod resources;
 pub mod cars_table;

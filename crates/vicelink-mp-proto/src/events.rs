@@ -407,8 +407,10 @@ mod ev_tag {
     pub const VEHICLE_RELEASE: u8 = 25;
     pub const VEHICLE_PARKED: u8 = 26;
     pub const CAMERA_POS: u8 = 27;
+    pub const CONTENT_WANT: u8 = 28;
+    pub const CONTENT_CHUNK: u8 = 29;
     /// Highest known tag; anything above decodes as [`super::EventPayload::Unknown`].
-    pub const LAST_KNOWN: u8 = CAMERA_POS;
+    pub const LAST_KNOWN: u8 = CONTENT_CHUNK;
 }
 
 /// Largest health damage one [`EventPayload::PlayerHit`] may carry.
@@ -419,6 +421,10 @@ const HIT_HAS_BONE: u16 = 0x8000;
 /// Most parked cars one player keeps announced (0.21.0, [`EventPayload::VehicleParked`]): the
 /// owner drops its oldest past this, and the server too (oldest per owner first).
 pub const MAX_PARKED_PER_PLAYER: usize = 4;
+/// Most file hashes in one [`EventPayload::ContentWant`].
+pub const MAX_CONTENT_WANT: usize = 32;
+/// Most bytes of a file in one [`EventPayload::ContentChunk`] (one chunk fits a packet).
+pub const MAX_CONTENT_CHUNK: usize = 960;
 /// A `VehicleState` that arrives within this long after a car's `VehicleParked` may have been
 /// sent before it (states are unreliable, the park is reliable): it does not wake the car.
 pub const PARK_ORDER_SLACK_MS: u64 = 1_000;
@@ -493,6 +499,11 @@ pub enum EventPayload {
     /// body (sky camera, spectating) at `Some(pos)`, or back with it (`None`). The server counts
     /// the nearer of the two when it thins other players' states for us. Never relayed.
     CameraPos { pos: Option<[f32; 3]> },
+    /// Client -> server only (0.23.0, [`crate::caps::CONTENT`]): send me these files (by SHA-256).
+    ContentWant { hashes: Vec<[u8; 32]> },
+    /// Server -> one client (0.23.0, [`crate::caps::CONTENT`]): `data` is the file `hash`'s bytes
+    /// from `offset`, of `total`. Chunks of one file come in order (the reliable channel's order).
+    ContentChunk { hash: [u8; 32], offset: u32, total: u32, data: Vec<u8> },
     /// Unrecognized future event tag preserved opaquely so older clients ignore it without
     /// breaking the reliable channel and servers can relay it unchanged.
     Unknown { tag: u8, data: Vec<u8> },
@@ -524,6 +535,8 @@ impl EventPayload {
             Self::VehicleRelease { .. } => 4,
             Self::VehicleParked(s) => crate::VehicleState::BASE_SIZE + usize::from(s.doors_open != 0),
             Self::CameraPos { pos } => if pos.is_some() { 13 } else { 1 },
+            Self::ContentWant { hashes } => 1 + 32 * hashes.len(),
+            Self::ContentChunk { data, .. } => 32 + 4 + 4 + 2 + data.len(),
             Self::Unknown { data, .. } => data.len(),
         }
     }
@@ -659,6 +672,21 @@ impl EventPayload {
                     return Err(EncodeError::InvalidValue("vehicle release net_id cannot be 0"));
                 }
                 w.u8(ev_tag::VEHICLE_RELEASE).u32(*net_id);
+            }
+            Self::ContentWant { hashes } => {
+                if hashes.is_empty() || hashes.len() > MAX_CONTENT_WANT {
+                    return Err(EncodeError::TooManyItems { count: hashes.len(), max: MAX_CONTENT_WANT });
+                }
+                w.u8(ev_tag::CONTENT_WANT).u8(hashes.len() as u8);
+                for h in hashes {
+                    w.bytes(h);
+                }
+            }
+            Self::ContentChunk { hash, offset, total, data } => {
+                if data.len() > MAX_CONTENT_CHUNK || u64::from(*offset) + data.len() as u64 > u64::from(*total) {
+                    return Err(EncodeError::InvalidValue("invalid content chunk"));
+                }
+                w.u8(ev_tag::CONTENT_CHUNK).bytes(hash).u32(*offset).u32(*total).u16(data.len() as u16).bytes(data);
             }
             Self::CameraPos { pos } => {
                 w.u8(ev_tag::CAMERA_POS);
@@ -812,6 +840,27 @@ impl EventPayload {
                     return Err(DecodeError::Malformed("vehicle release net_id cannot be 0"));
                 }
                 Self::VehicleRelease { net_id }
+            }
+            ev_tag::CONTENT_WANT => {
+                let n = usize::from(r.u8()?);
+                if n == 0 || n > MAX_CONTENT_WANT {
+                    return Err(DecodeError::Malformed("content want count"));
+                }
+                let mut hashes = Vec::with_capacity(n);
+                for _ in 0..n {
+                    hashes.push(r.take::<32>()?);
+                }
+                Self::ContentWant { hashes }
+            }
+            ev_tag::CONTENT_CHUNK => {
+                let hash = r.take::<32>()?;
+                let offset = r.u32()?;
+                let total = r.u32()?;
+                let len = usize::from(r.u16()?);
+                if len > MAX_CONTENT_CHUNK || u64::from(offset) + len as u64 > u64::from(total) {
+                    return Err(DecodeError::Malformed("content chunk out of range"));
+                }
+                Self::ContentChunk { hash, offset, total, data: r.slice(len)?.to_vec() }
             }
             ev_tag::CAMERA_POS => match r.u8()? {
                 0 => Self::CameraPos { pos: None },

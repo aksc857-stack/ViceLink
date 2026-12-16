@@ -326,6 +326,7 @@ impl SessionDriver {
         let Some(queues) = self.queues.as_ref() else {
             // After Leave there is no connection: the wind-down ticks still have to run.
             crate::resources::stop_all();
+            crate::content::on_leave();
             self.wind_down_tick(game, title_base, rvas, budget, profiler, now, dt_secs);
             return;
         };
@@ -535,6 +536,7 @@ impl SessionDriver {
                                 crate::gate::View::Rules { version, lines } => format!("[gate] server rules shown ({} lines, version {version})", lines.len()),
                                 crate::gate::View::Account { .. } => "[gate] the server asks to sign in to its own account".to_owned(),
                                 crate::gate::View::None if matches!(notice, Sev::GateDone) => "[gate] rules agreed and signed in: playing".to_owned(),
+                                crate::gate::View::Content { .. } => "[gate] rules agreed and signed in; the server's content is asked about next".to_owned(),
                                 crate::gate::View::None => continue,
                             });
                         }

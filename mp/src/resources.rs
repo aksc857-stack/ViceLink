@@ -79,7 +79,7 @@ pub fn tick(me: Option<(u16, String)>, players: Vec<(u16, String)>, latency_ms: 
     HOST.with(|h| {
         let mut h = h.borrow_mut();
         let Some(host) = h.as_mut() else { return };
-        if host.names().is_empty() {
+        if host.names().is_empty() && !host.has_waiting() {
             return;
         }
         host.set_world(ClientWorld {
@@ -100,7 +100,17 @@ pub fn tick(me: Option<(u16, String)>, players: Vec<(u16, String)>, latency_ms: 
                 ClientAction::Notify { text, .. } => crate::toasts::push(crate::toasts::ToastKind::Info, text, now),
                 ClientAction::Teleport { pos, ground } => crate::sync::sky_camera::request_travel(pos, "a script's place".into(), ground),
                 ClientAction::Send(line) => OUTBOX.lock().unwrap_or_else(|e| e.into_inner()).push(line),
+                ClientAction::Fetch(req) => crate::content::add_job(req, now),
             }
+        }
+        let (ready, refused) = crate::content::take_ready();
+        for (name, files) in ready {
+            if let Err(e) = host.provide(&name, files) {
+                crate::toasts::push(crate::toasts::ToastKind::Info, format!("{name} did not start: {e}"), now);
+            }
+        }
+        for (name, why) in refused {
+            host.refuse(&name, &why);
         }
         *COMMANDS.lock().unwrap_or_else(|e| e.into_inner()) = host.command_names();
     });

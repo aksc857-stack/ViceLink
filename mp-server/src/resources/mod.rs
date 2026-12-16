@@ -27,6 +27,7 @@ mod off {
         pub pos: Option<[f32; 3]>,
         pub admin: bool,
         pub runs_scripts: bool,
+        pub fetches: bool,
     }
 
     #[derive(Clone, Debug, PartialEq)]
@@ -72,6 +73,9 @@ mod off {
         }
         pub fn on_client_line(&mut self, _sender: u16, _line: &str, _now: Instant) {}
         pub fn tick(&mut self, _now: Instant) {}
+        pub fn file_by_hash(&self, _hash: &[u8; 32]) -> Option<&[u8]> {
+            None
+        }
     }
 }
 #[cfg(not(feature = "scripts"))]

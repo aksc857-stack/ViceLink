@@ -15,6 +15,12 @@ pub fn addr(n: u8) -> SocketAddr {
 }
 
 /// Joins simulated player `n` with `caps`; returns its player id.
+/// Joins simulated player `n` and returns what the server sent at once.
+pub fn join_out(srv: &mut Server, n: u8, name: &str, caps: u32, now: Instant) -> Vec<Datagram> {
+    let h = Hello { nonce: u32::from(n), mp_version: MP_VERSION.into(), player_name: name.into(), caps, password: String::new(), host_key: None };
+    srv.on_datagram(addr(n), &Packet::new(1, 0, 0, 10, Payload::Hello(h)).encode().unwrap(), now)
+}
+
 pub fn join(srv: &mut Server, n: u8, name: &str, caps: u32, now: Instant) -> u16 {
     let h = Hello { nonce: u32::from(n), mp_version: MP_VERSION.into(), player_name: name.into(), caps, password: String::new(), host_key: None };
     let _ = srv.on_datagram(addr(n), &Packet::new(1, 0, 0, 10, Payload::Hello(h)).encode().unwrap(), now);

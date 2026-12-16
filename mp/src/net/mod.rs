@@ -1160,6 +1160,11 @@ fn run_net_thread(
                             ClientStep::Done { session, server_key } => {
                                 match known_servers::check_listed(cfg.known_servers.as_deref(), &target, cfg.listed_key.as_ref(), &server_key) {
                                     Ok(note) => {
+                                        // Server content (0.23.0): its cache sits beside the known-servers file.
+                                        if let Some(dir) = cfg.known_servers.as_deref().and_then(std::path::Path::parent) {
+                                            crate::content::set_dir(dir);
+                                        }
+                                        crate::content::on_secure(server_key.as_ref());
                                         if let (Some(log), Some(note)) = (logger.as_ref(), note) {
                                             log.info(format!("mp-net {}", crate::logger::mask_ips(&note)));
                                         }
@@ -1310,6 +1315,13 @@ fn run_net_thread(
                         *last_rx = rx_time;
                         let delivered = reliable.on_receive(&pkt.header, &msg.events, rx_ms);
                         for ev in delivered {
+                            // Server content (0.23.0): put together here, never queued for the game.
+                            if let EventPayload::ContentChunk { hash, offset, total, data } = &ev.payload {
+                                if ev.sender_id == 0 {
+                                    crate::content::on_chunk(*hash, *offset, *total, data);
+                                }
+                                continue;
+                            }
                             if let Some(sev) = decode_session_event(&ev) {
                                 match sev {
                                     SessionEvent::PlayerJoined { player_id, name } => {

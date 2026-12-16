@@ -7,6 +7,11 @@
 //! `{"t":"start","r":name,"s":[scripts],"f":{path:text}}`, `{"t":"stop","r":name}` and
 //! `{"t":"ev","e":event,"a":[args]}`. Player to server: chat lines `$VLMP:XC:<wire line>`
 //! carrying `{"e":event,"a":[args]}`.
+//!
+//! 0.23.0 (`caps::CONTENT`): `start` may name its files by SHA-256 instead
+//! (`"h":{path:hex},"n":bytes,"title","v","by","needs"`). The host then asks the game for them
+//! ([`ClientAction::Fetch`]); the game asks the player (consent), takes what its cache has, fetches
+//! the rest, and hands them in with [`ClientHost::provide`], which checks every hash first.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,6 +70,30 @@ pub enum ClientAction {
     Teleport { pos: [f32; 3], ground: bool },
     /// A chat line to send to the server as it is (a `$VLMP:XC:` line).
     Send(String),
+    /// A resource named its files by hash (0.23.0): get them (after the player's consent), then
+    /// [`ClientHost::provide`] them, or [`ClientHost::refuse`] it.
+    Fetch(FetchRequest),
+}
+
+/// What a resource needs before it can start (0.23.0).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FetchRequest {
+    pub resource: String,
+    pub title: String,
+    pub version: String,
+    pub authors: Vec<String>,
+    /// Its `[client]` needs (`natives`, `ui`, `audio`, ...), for the consent screen.
+    pub needs: Json,
+    /// Bytes of all its files (paths included).
+    pub bytes: u64,
+    /// Each file and its SHA-256.
+    pub files: BTreeMap<String, [u8; 32]>,
+}
+
+/// A resource waiting for its files.
+struct Waiting {
+    scripts: Vec<String>,
+    files: BTreeMap<String, [u8; 32]>,
 }
 
 #[derive(Default)]
@@ -92,12 +121,13 @@ pub struct ClientHost {
     joiner: Joiner,
     next_msg: u32,
     log: Rc<dyn Fn(String)>,
+    waiting: BTreeMap<String, Waiting>,
 }
 
 impl ClientHost {
     /// `log` gets one line per load, refusal, error and `print`.
     pub fn new(log: impl Fn(String) + 'static) -> ClientHost {
-        ClientHost { running: BTreeMap::new(), shared: Rc::default(), joiner: Joiner::new(MAX_FROM_SERVER, 8), next_msg: 1, log: Rc::new(log) }
+        ClientHost { running: BTreeMap::new(), shared: Rc::default(), joiner: Joiner::new(MAX_FROM_SERVER, 8), next_msg: 1, log: Rc::new(log), waiting: BTreeMap::new() }
     }
 
     pub fn set_world(&mut self, world: ClientWorld) {
@@ -130,12 +160,16 @@ impl ClientHost {
         };
         let name = msg["r"].as_str().unwrap_or_default().to_owned();
         match msg["t"].as_str() {
+            Some("start") if msg["h"].is_object() => self.on_start_by_hash(&name, &msg),
             Some("start") => {
                 let scripts: Vec<String> = msg["s"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect();
                 let files: BTreeMap<String, String> = msg["f"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
                 self.start(&name, &scripts, files);
             }
-            Some("stop") => self.stop(&name),
+            Some("stop") => {
+                self.waiting.remove(&name);
+                self.stop(&name);
+            }
             Some("ev") => {
                 let event = msg["e"].as_str().unwrap_or_default();
                 let args = msg["a"].as_array().cloned().unwrap_or_default();
@@ -147,6 +181,77 @@ impl ClientHost {
                 }
             }
             other => (self.log)(format!("[res] refused from the server: unknown message {other:?}")),
+        }
+    }
+
+    fn on_start_by_hash(&mut self, name: &str, msg: &Json) {
+        if !crate::manifest::valid_name(name) {
+            return (self.log)(format!("[res] refused from the server: a resource named {name:?}"));
+        }
+        let scripts: Vec<String> = msg["s"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect();
+        let mut files = BTreeMap::new();
+        for (path, h) in msg["h"].as_object().into_iter().flatten() {
+            let Some(hash) = h.as_str().and_then(crate::manifest::from_hex) else {
+                return (self.log)(format!("[res] {name} refused: {path} has no proper hash"));
+            };
+            if !crate::manifest::valid_path(path) || !crate::manifest::client_type_ok(path) {
+                return (self.log)(format!("[res] {name} refused: {path:?} is not a file a server may send"));
+            }
+            files.insert(path.clone(), hash);
+        }
+        if files.len() > crate::manifest::MAX_PACKAGE_FILES {
+            return (self.log)(format!("[res] {name} refused: more than {} files", crate::manifest::MAX_PACKAGE_FILES));
+        }
+        if let Some(s) = scripts.iter().find(|s| !files.contains_key(*s)) {
+            return (self.log)(format!("[res] {name} refused: its script {s} is not among its files"));
+        }
+        let bytes = msg["n"].as_u64().unwrap_or(0);
+        if bytes > crate::manifest::MAX_PACKAGE_BYTES as u64 {
+            return (self.log)(format!("[res] {name} refused: {} MiB is over the {} MiB a package may be", bytes >> 20, crate::manifest::MAX_PACKAGE_BYTES >> 20));
+        }
+        let text = |k: &str| msg[k].as_str().unwrap_or_default().chars().take(80).collect::<String>();
+        let req = FetchRequest {
+            resource: name.to_owned(),
+            title: if text("title").is_empty() { name.to_owned() } else { text("title") },
+            version: text("v"),
+            authors: msg["by"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(|s| s.chars().take(120).collect())).take(8).collect(),
+            needs: msg["needs"].clone(),
+            bytes,
+            files: files.clone(),
+        };
+        (self.log)(format!("[res] {name}: {} files, {} KiB to check against the cache", files.len(), bytes.div_ceil(1024)));
+        self.waiting.insert(name.to_owned(), Waiting { scripts, files });
+        self.shared.borrow_mut().actions.push(ClientAction::Fetch(req));
+    }
+
+    /// The files of a resource that asked for them ([`ClientAction::Fetch`]). Every file must be
+    /// there with its hash; then it starts. The error says what was wrong (it does not start).
+    pub fn provide(&mut self, name: &str, files: BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+        let Some(w) = self.waiting.remove(name) else { return Err(format!("{name} is not waiting for files")) };
+        let mut texts = BTreeMap::new();
+        for (path, want) in &w.files {
+            let Some(bytes) = files.get(path) else { return Err(format!("{name}: {path} is missing")) };
+            if crate::manifest::sha256(bytes) != *want {
+                return Err(format!("{name}: {path} is not the file the server named (hash differs)"));
+            }
+            // Binary files (images, sounds, fonts) are checked and kept by the game; scripts read text ones.
+            if let Ok(t) = std::str::from_utf8(bytes) {
+                texts.insert(path.clone(), t.to_owned());
+            }
+        }
+        self.start(name, &w.scripts, texts);
+        Ok(())
+    }
+
+    /// Whether a resource waits for its files.
+    pub fn has_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// The player said no (or the files could not be had): it never starts.
+    pub fn refuse(&mut self, name: &str, why: &str) {
+        if self.waiting.remove(name).is_some() {
+            (self.log)(format!("[res] {name} not started: {why}"));
         }
     }
 
@@ -198,6 +303,7 @@ impl ClientHost {
 
     /// Stops everything (left the server).
     pub fn stop_all(&mut self) {
+        self.waiting.clear();
         for name in self.names() {
             self.stop(&name);
         }

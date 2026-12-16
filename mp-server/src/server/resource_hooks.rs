@@ -26,6 +26,7 @@ impl Server {
             pos: c.pos(),
             admin: self.role_of(c.id).0 >= role::ADMIN,
             runs_scripts: c.caps & caps::RESOURCES != 0,
+            fetches: c.caps & caps::RESOURCES != 0 && c.caps & caps::CONTENT != 0,
         }
     }
 
@@ -231,8 +232,8 @@ mod tests {
         std::fs::write(res.join("c.luau"), "net.on(\"echo:back\", function(n) ui.notify(\"hi \" .. n) end)").unwrap();
         let t0 = Instant::now();
         let mut srv = Server::new(Config { resources_dir: Some(dir.join("resources")), ..Config::default() }, t0);
-        // Ana's mod runs scripts; Ben's is older.
-        let out_ana = srv.on_datagram(addr(1), &hello(1, "Ana", caps::ALL_V3), t0);
+        // Ana's mod runs scripts (the chat-line way: no file fetching); Ben's is older.
+        let out_ana = srv.on_datagram(addr(1), &hello(1, "Ana", caps::ALL_V3 & !caps::CONTENT), t0);
         let out_ben = srv.on_datagram(addr(2), &hello(2, "Ben", caps::ALL_V3 & !caps::RESOURCES), t0);
         let lines = resource_lines(&out_ana, 1);
         assert!(!lines.is_empty(), "Ana gets echo's client part");
