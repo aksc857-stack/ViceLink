@@ -266,6 +266,10 @@ fn init_main() {
 
     // 2a. Player profile (the MP character).
     crate::free_tools::init(&paths.data_dir);
+    for step in crate::crash_guard::init(&paths.data_dir, vicelink_mp_proto::MP_VERSION) {
+        crate::toasts::push(crate::toasts::ToastKind::Warn, crate::crash_guard::NOTICE, std::time::Instant::now());
+        logger.warn(format!("[safety] '{step}' is off after the last crash"));
+    }
     crate::wallet::init(&paths.data_dir);
     let prof = crate::profile::init(&paths.data_dir);
     match &prof.character {
@@ -1663,6 +1667,8 @@ fn shutdown_inner(join_threads: bool) {
         // 1. Unregister all HookHub callbacks first (drops wait for in_flight == 0).
         g.pose_debug = None;
         crate::pose::shutdown_shared_pose_hooks();
+        // The field-notify entry jumps into this DLL: put it back before it goes.
+        crate::script_thread::unhook();
         vicelink_game::traffic_gate::uninstall();
         crate::coop::set_pause_tick_ready(false);
         crate::crash_log::uninstall();

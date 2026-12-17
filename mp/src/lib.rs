@@ -52,6 +52,8 @@ pub mod race;
 pub mod tdm;
 pub mod economy;
 pub mod wallet;
+pub mod crash_guard;
+pub mod script_thread;
 pub mod money_probe;
 pub mod phone;
 pub mod calls;

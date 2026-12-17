@@ -33,12 +33,13 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 - **Teleport Locations:** four worlds outside the map, the game's own arcade worlds (Street Trash III, Time Jackers, Tenebrae Lux, Bang! For Your Buck). The teleport looks for the ground and gives up with a reason after 12 seconds.
 - **New death screen and end screens:** no box, the killer's name big, a smooth comeback bar; lines rise one after another.
 - **Sounds** for countdowns, kills, the last minute, results and messages, from a licensed sound library (**Settings → Sound → Vice Link Sounds**).
-- **Safety valve:** an error in any part of the mod or the server is caught and skipped instead of taking the game down, with a message asking you to send your logs.
+- **Safety valve:** an error in any part of the mod or the server is caught and skipped instead of taking the game down, with a message asking you to send your logs. Parts that call into the game's own code leave a marker while they run: if the game ever closes there, the next start turns that part off (listed in `mods\ViceLink\turned-off.txt`) and says so, until the next Vice Link version.
 
 ### Fixed
 - **Ammo is kept:** every weapon comes back with its ammo (it came back empty after a reload of the game).
 - **Arabic numbers:** amounts like `$1,250,000`, times like `12:30` and `50%` no longer come out reversed in Arabic text.
 - **"Your player number"** is now called **Player ID** everywhere.
+- **Connecting to a server could close the game** while the server's money was put on the game's screen: the screen is now told from the game's own script thread.
 
 ### Logs (send them with `/sendlogs`)
 - Mod: `[phone] taken out / put away ... (Player IDs known: N, pictures shown: N)`, `[phone] choice: ...` for every phone choice, `[phone] the game's phone button opens the Vice Link phone` the first time (or why it could not), `[avatars] picture ...: ready / not shown (<why>)`, `[safety] ...` for every caught error.

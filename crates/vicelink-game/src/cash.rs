@@ -13,6 +13,10 @@
 //!   fields of one script object (class type `0x8DEBFB98`), bank right after wallet. After a
 //!   change that object is found in script memory by the old totals, written, and the UI is told
 //!   of each changed field, as the script does; then the game's own "wallet updated" broadcast.
+//! - The UI's field notify reads the calling script's context: call [`refresh_display`] with
+//!   `notify_ui` only on the script thread (inside a script native). From the game thread it
+//!   reads through a null pointer and closes the game (0.25.0: crash on the first connect); there
+//!   only the plain writes are made (`notify_ui = false`).
 //!
 //! Every function used is compared with the bytes 1.0.2.1 has there before the first use; on
 //! another build nothing is called ([`resolve`] says why).
@@ -168,7 +172,10 @@ pub fn inventory_id(_gt: &GameThread, base: u64) -> Option<u32> {
 
 /// `(wallet, bank)` as the game counts them; `None` without an inventory.
 pub fn totals(_gt: &GameThread, base: u64) -> Option<(i64, i64)> {
-    let base = resolve(base).ok()?;
+    totals_at(resolve(base).ok()?)
+}
+
+fn totals_at(base: usize) -> Option<(i64, i64)> {
     let inv = local_inventory(base)?;
     // SAFETY: compared: `(inventory, item, pathset) -> summed quantity`.
     let sum = unsafe { std::mem::transmute::<usize, extern "system" fn(usize, u32, u32) -> i64>(base + QUANTITY_SUM) };
@@ -253,11 +260,11 @@ pub fn set(gt: &GameThread, base: u64, pathset: u32, target: i64) -> SetResult {
 }
 
 /// Puts the new totals on the HUD after [`set`]: the HUD script's copy (found by the totals it
-/// held before), each changed field told to the UI, then the game's own "wallet updated".
-/// Returns what was done, for the log.
-pub fn refresh_display(gt: &GameThread, base: u64, before: (i64, i64), field: &mut usize) -> &'static str {
+/// held before); with `notify_ui` (script thread only, see the module notes) each changed field
+/// is told to the UI, then the game's own "wallet updated". Returns what was done, for the log.
+pub fn refresh_display(base: u64, before: (i64, i64), field: &mut usize, notify_ui: bool) -> &'static str {
     let Ok(b) = resolve(base) else { return "not this game build" };
-    let Some(after) = totals(gt, base) else { return "no inventory" };
+    let Some(after) = totals_at(b) else { return "no inventory" };
     let mut what = "the HUD already showed it";
     if after != before {
         let ok = (*field != 0 && holds(*field, before)) || {
@@ -274,9 +281,15 @@ pub fn refresh_display(gt: &GameThread, base: u64, before: (i64, i64), field: &m
                 *((*field - 4) as *mut i32) = w;
                 *(*field as *mut i32) = k;
             }
+            if !notify_ui {
+                return "the HUD's copy was written (shown the next time the game draws money)";
+            }
             let told = (after.0 == before.0 || notify(b, *field - 4)) && (after.1 == before.1 || notify(b, *field));
             if told { "the HUD shows it" } else { "the HUD's copy was written but the UI was not told" }
         };
+    }
+    if !notify_ui {
+        return what;
     }
     // SAFETY: compared: `() -> i64` totals and `(total, cash, stash, bank)`.
     unsafe {

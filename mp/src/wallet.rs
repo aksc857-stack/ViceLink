@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use vicelink_game::cash;
@@ -40,8 +41,13 @@ struct State {
     tries: u32,
     /// The target the tries are for (a new one starts them over).
     tries_for: Option<Option<Money>>,
-    display_field: usize,
 }
+
+/// The HUD script's money field once found (used from the script thread too).
+static DISPLAY_FIELD: AtomicUsize = AtomicUsize::new(0);
+/// Crash-marker names ([`crate::crash_guard`]).
+const GUARD_MONEY: &str = "wallet-money";
+const GUARD_SCREEN: &str = "wallet-screen";
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
@@ -200,15 +206,19 @@ fn step(gt: &GameThread, base: u64) {
 
 /// Sets both amounts; `true` when the game holds them after.
 fn write(gt: &GameThread, base: u64, s: &mut State, before: Money, t: Money) -> bool {
-    let w = cash::set(gt, base, cash::WALLET, t.0);
-    let b = cash::set(gt, base, cash::BANK, t.1);
+    let Some((w, b)) = crate::crash_guard::run(GUARD_MONEY, || (cash::set(gt, base, cash::WALLET, t.0), cash::set(gt, base, cash::BANK, t.1))) else {
+        if s.tries == 0 {
+            note("[wallet] writing the game's money is turned off after a crash: the server's money stays on the server only".into());
+        }
+        s.tries = MAX_TRIES;
+        return false;
+    };
     let after = cash::totals(gt, base);
     let ok = after == Some(t);
     if let Some(a) = after {
         s.written = Some(a);
         if a != before {
-            let shown = cash::refresh_display(gt, base, before, &mut s.display_field);
-            note(format!("[wallet] wallet {} bank {} ({shown})", a.0, a.1));
+            show(base, before, a);
         }
     }
     if !ok {
@@ -218,6 +228,28 @@ fn write(gt: &GameThread, base: u64, s: &mut State, before: Money, t: Money) -> 
         }
     }
     ok
+}
+
+/// The new amounts on the game's screen: on the script thread (the UI is told at once) when the
+/// hook is there, else plain writes the screen picks up the next time it draws money.
+fn show(base: u64, before: Money, a: Money) {
+    let queued = !crate::crash_guard::is_off(GUARD_SCREEN)
+        && crate::script_thread::ensure(base)
+        && crate::script_thread::later(move |_| {
+            let shown = crate::crash_guard::run(GUARD_SCREEN, || {
+                let mut field = DISPLAY_FIELD.load(Ordering::Acquire);
+                let shown = cash::refresh_display(base, before, &mut field, true);
+                DISPLAY_FIELD.store(field, Ordering::Release);
+                shown
+            });
+            note(format!("[wallet] wallet {} bank {} ({}, on the script thread)", a.0, a.1, shown.unwrap_or("turned off after a crash")));
+        });
+    if !queued {
+        let mut field = DISPLAY_FIELD.load(Ordering::Acquire);
+        let shown = cash::refresh_display(base, before, &mut field, false);
+        DISPLAY_FIELD.store(field, Ordering::Release);
+        note(format!("[wallet] wallet {} bank {} ({shown})", a.0, a.1));
+    }
 }
 
 #[cfg(test)]

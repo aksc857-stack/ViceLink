@@ -135,9 +135,8 @@ pub(crate) fn prepare(base: usize, list: &[(&Entry, usize)]) -> Result<Ready, St
 
 /// Changes the entries (once their trampolines are where the hooks find them).
 pub(crate) fn commit(ready: Ready) -> Result<Hooked, String> {
-    for (at, j) in &ready.jumps {
-        crate::phone::pool::patch(*at, j);
-    }
+    // Never while a thread is inside the bytes that change.
+    crate::pose::frame::patch_code_safely(&ready.jumps.iter().map(|(a, j)| (*a, &j[..])).collect::<Vec<_>>())?;
     let hooked = Hooked { restore: ready.restore };
     for (at, j) in &ready.jumps {
         let mut now = vec![0u8; j.len()];
@@ -151,9 +150,7 @@ pub(crate) fn commit(ready: Ready) -> Result<Hooked, String> {
 
 /// The entries as they were; then time for calls already in ours to leave.
 pub(crate) fn restore(hooked: &Hooked) {
-    for (at, bytes) in &hooked.restore {
-        crate::phone::pool::patch(*at, bytes);
-    }
+    let _ = crate::pose::frame::patch_code_safely(&hooked.restore.iter().map(|(a, b)| (*a, &b[..])).collect::<Vec<_>>());
     std::thread::sleep(std::time::Duration::from_millis(200));
 }
 

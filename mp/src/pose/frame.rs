@@ -531,6 +531,12 @@ pub fn install(base: u64) -> Result<String, String> {
     Ok(how.join("; "))
 }
 
+/// Writes game code with every other thread stopped, never while one of them is inside the bytes
+/// that change (it would resume in the middle of a new instruction): tries again for a second.
+pub(crate) fn patch_code_safely(edits: &[(usize, &[u8])]) -> Result<(), &'static str> {
+    sys::patch_code(edits)
+}
+
 /// Puts both entries back as they were (on unload). Threads inside our hooks finish first.
 pub fn uninstall() {
     clear();
