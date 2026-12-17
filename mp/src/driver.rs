@@ -322,6 +322,10 @@ impl SessionDriver {
             .map(|prev| now.saturating_duration_since(prev).as_secs_f32().clamp(0.0, 0.25))
             .unwrap_or(0.0);
         self.last_tick_at = Some(now);
+        if let Some(gt) = game {
+            // The server's money in the game's wallet, or the story's back (0.25.0).
+            crate::wallet::tick(gt, title_base, now);
+        }
 
         let Some(queues) = self.queues.as_ref() else {
             // After Leave there is no connection: the wind-down ticks still have to run.
@@ -383,6 +387,7 @@ impl SessionDriver {
                             welcome.negotiated_caps & vicelink_mp_proto::caps::ECONOMY_KEYS != 0,
                             welcome.negotiated_caps & vicelink_mp_proto::caps::AMMO != 0,
                         );
+                        crate::wallet::on_connected(welcome.negotiated_caps & vicelink_mp_proto::caps::WALLET != 0);
                         crate::duel::on_connected(
                             welcome.player_id,
                             welcome.negotiated_caps & vicelink_mp_proto::caps::DUEL != 0,

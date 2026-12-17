@@ -1142,7 +1142,6 @@ impl MpMenuController {
                 .with_duel(duel, prompt)
                 .with_race(race)
                 .with_tdm(tdm)
-                .with_money(crate::economy::money_view(now))
                 .with_announcement(crate::toasts::announcement(now));
             let hud = hud.with_server_notice(notice, notice_ms);
             self.ui.set_hud(match status {

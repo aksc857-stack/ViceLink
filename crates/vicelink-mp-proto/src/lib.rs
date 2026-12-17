@@ -243,6 +243,9 @@ pub mod caps {
     /// Saved ammo (0.25.0): the client reports each carried weapon's rounds (`/ammo`) and reads
     /// the saved ones (`$VLMP:EA:`) before its weapons come back. Not in [`ALL_V3`].
     pub const AMMO: u32 = 1 << 29;
+    /// The game's own wallet (0.25.0): the client shows the server's money there and reports
+    /// money that left it in the game (`/spent <n>`). Not in [`ALL_V3`].
+    pub const WALLET: u32 = 1 << 31;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY

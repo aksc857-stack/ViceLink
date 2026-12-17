@@ -387,6 +387,24 @@ impl Server {
     }
 
     /// The player's attachments on `weapon` (their own `WeaponMods` report).
+    /// `/spent <n>` (0.25.0, `caps::WALLET`): money left the game's own wallet (a shop). Taken
+    /// from cash, then the bank, never below 0; silent. Only ever lowers the balance, so it needs
+    /// no trust; the new balance goes back and sets the game's wallet.
+    pub(super) fn econ_on_spent(&mut self, id: u16, n: Option<i64>, now: Instant) -> Vec<Datagram> {
+        let Some(n) = n.filter(|&n| n > 0) else { return Vec::new() };
+        if !self.econ_on(id) {
+            return Vec::new();
+        }
+        self.update_account(id, |a| {
+            let cash = n.min(a.cash);
+            a.cash -= cash;
+            a.bank -= (n - cash).min(a.bank);
+        });
+        let name = self.name_of(id);
+        self.cfg.logger.info(format!("[economy] {name} spent {n} in the game"));
+        self.send_balance(id, now)
+    }
+
     pub(super) fn econ_on_mods(&mut self, id: u16, weapon: u32, keys: &[u32]) {
         if let Some(c) = self.clients.iter_mut().find(|c| c.id == id) {
             c.econ.mods.insert(weapon, keys.to_vec());
@@ -514,6 +532,7 @@ impl Server {
                 self.econ_on_ammo(sender, words.first().copied().unwrap_or(""), now);
                 Vec::new()
             }
+            "/spent" => self.econ_on_spent(sender, words.first().and_then(|w| parse_amount(w)), now),
             "/drop" => self.on_drop(sender, &words, now),
             "/pickup" => self.on_pickup(sender, words.first().and_then(|w| w.parse().ok()), now),
             _ => return None,
@@ -873,6 +892,34 @@ mod tests {
             let i = srv.clients.iter().position(|c| c.id == ana).unwrap();
             srv.clients[i].econ.key = None;
             assert!(notices(&srv.econ_attach(ana, later), 1).iter().all(|e| !matches!(e, SessionEvent::SavedAmmo { .. })));
+        }
+
+        #[test]
+        fn money_spent_in_the_game_comes_off_cash_then_bank() {
+            let t0 = Instant::now();
+            let (mut srv, _ana, ben) = two_players(caps::ALL_V3 | caps::WALLET, t0);
+            srv.update_account(ben, |a| {
+                a.cash = 100;
+                a.bank = 50;
+            });
+            let out = srv.run_command(ben, "/spent 30", t0);
+            let got: Vec<SessionEvent> = out
+                .iter()
+                .filter_map(|(_, b)| Packet::decode(b).ok())
+                .filter_map(|p| if let Payload::ReliableEvents(ReliableEventsMsg { events }) = p.payload { Some(events) } else { None })
+                .flatten()
+                .filter_map(|e| decode_session_event(&e))
+                .collect();
+            assert_eq!(got, vec![SessionEvent::Balance { cash: 70, bank: 50 }], "only the new balance, no chat");
+            let _ = srv.run_command(ben, "/spent 100", t0);
+            assert_eq!((srv.account_of(ben).cash, srv.account_of(ben).bank), (0, 20));
+            let _ = srv.run_command(ben, "/spent 999", t0);
+            assert_eq!((srv.account_of(ben).cash, srv.account_of(ben).bank), (0, 0), "never below 0");
+            for bad in ["/spent -5", "/spent 0", "/spent abc", "/spent"] {
+                srv.update_account(ben, |a| a.cash = 10);
+                let _ = srv.run_command(ben, bad, t0);
+                assert_eq!(srv.account_of(ben).cash, 10, "{bad}");
+            }
         }
     }
 

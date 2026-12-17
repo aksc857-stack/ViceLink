@@ -266,6 +266,7 @@ fn init_main() {
 
     // 2a. Player profile (the MP character).
     crate::free_tools::init(&paths.data_dir);
+    crate::wallet::init(&paths.data_dir);
     let prof = crate::profile::init(&paths.data_dir);
     match &prof.character {
         Some(c) => logger.info(format!("[profile] character {:#018x} look {:#010x} '{}', {} saved", c.model, c.outfit, c.name, prof.saved.len())),

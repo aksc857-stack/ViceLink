@@ -51,6 +51,7 @@ pub mod duel;
 pub mod race;
 pub mod tdm;
 pub mod economy;
+pub mod wallet;
 pub mod money_probe;
 pub mod sound;
 pub mod stats;

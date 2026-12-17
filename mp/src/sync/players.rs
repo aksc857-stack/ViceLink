@@ -1497,7 +1497,6 @@ impl SyncModule for PlayerSyncModule {
                 {
                     local.weapon_hash = 0;
                 }
-                crate::economy::note_held_weapon(local.weapon_hash, ctx.now);
                 let attack = crate::input::attack_input_down();
                 mark_local_shooting(&mut local, attack);
                 self.combat.local_attack = attack;
@@ -4901,6 +4900,7 @@ fn tick_local_economy(
         let read: Vec<(u32, i32)> = before.iter().filter_map(|&w| wm::ammo_of(gt, ped_ctx.base, h, w).map(|n| (w, n))).collect();
         crate::economy::ammo_lines(&read).into_iter().for_each(send);
     }
+    crate::wallet::take_lines().into_iter().for_each(send);
     let ui_open = crate::input::MP_INPUT_STATE.block_menu_nav.load(std::sync::atomic::Ordering::Acquire);
     if let Some(cmd) = crate::economy::poll_pickup(local.pos, crate::input::key_down(crate::economy::PICKUP_VK), ui_open || dead) {
         send(cmd);

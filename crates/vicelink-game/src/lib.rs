@@ -23,6 +23,7 @@ pub mod attempts;
 pub mod blips;
 pub mod budget;
 pub mod camera;
+pub mod cash;
 pub mod destroy_log;
 pub mod entity;
 pub mod env;
