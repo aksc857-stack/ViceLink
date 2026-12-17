@@ -25,3 +25,8 @@ resolver = "3"
 lto = "thin"
 codegen-units = 1
 opt-level = 3
+
+# Build scripts compile Luau's C++ (luau0-src): its asserts would keep source paths in the
+# binaries and abort the game on a failed check. Release builds leave them out.
+[profile.release.build-override]
+debug-assertions = false
