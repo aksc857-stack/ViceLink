@@ -22,6 +22,9 @@ FLUXER_AUTHORIZE_URL = "https://fluxer.app/oauth2/authorize"
 FLUXER_TOKEN_URL = "https://api.fluxer.app/v1/oauth2/token"
 FLUXER_USERINFO_URL = "https://api.fluxer.app/v1/oauth2/userinfo"
 FLUXER_SCOPE = "identify"
+# Where Fluxer serves profile pictures. When set, each player's picture is kept at sign-in and
+# served at /v1/avatar/{hash}. Leave it out and sign-in works without pictures.
+FLUXER_MEDIA_URL = "https://fluxerusercontent.com"
 
 # Clean old servers and unfinished sign-ins.
 [triggers]

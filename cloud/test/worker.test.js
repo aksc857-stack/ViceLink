@@ -157,7 +157,7 @@ test("Fluxer sign-in, poll, one-use ticket, profile", async () => {
   r = await handle(req("GET", "/v1/profile", undefined, { authorization: "Bearer " + ticket }), env, { now: now + 4000 });
   assert.equal(r.status, 401);
   r = await handle(req("POST", "/v1/auth/verify", { ticket }), env, { now: now + 5000 });
-  assert.deepEqual(await r.json(), { account_id: "fluxer:1234567890", name: "Tide <b>" });
+  assert.deepEqual(await r.json(), { account_id: "fluxer:1234567890", name: "Tide <b>", avatar: null });
   r = await handle(req("POST", "/v1/auth/verify", { ticket }), env, { now: now + 5000 });
   assert.equal(r.status, 401);
   // expired ticket and forged token
@@ -416,4 +416,98 @@ test("peak_today: the most players today (UTC), only when above players, gone af
   assert.equal(await peak(t + 101_000), 5);
   const single = await (await handle(req("GET", "/v1/servers/" + "a".repeat(32)), env, { now: t + 101_000 })).json();
   assert.equal(single.server.peak_today, 5);
+});
+
+// 0.25.0: the Fluxer picture kept at sign-in.
+const MEDIA = "https://media.example.test";
+async function signInWith(env, picture, info = {}) {
+  let r = await handle(req("POST", "/v1/auth/start"), env, { now: 1000 });
+  const s = await r.json();
+  const asked = [];
+  const fakeFetch = async (url, init = {}) => {
+    if (url === env.FLUXER_TOKEN_URL) return Response.json({ access_token: "at-1" });
+    if (url === env.FLUXER_USERINFO_URL) return Response.json({ sub: "42", username: "tide", avatar: "abc123", ...info });
+    asked.push(url);
+    return picture(init);
+  };
+  r = await handle(req("GET", `/v1/auth/callback?state=${s.login_id}&code=c`), env, { now: 2000, fetchImpl: fakeFetch });
+  assert.equal(r.status, 200, "the picture never fails the sign-in");
+  r = await handle(req("POST", "/v1/auth/poll", { login_id: s.login_id, poll_secret: s.poll_secret }), env, { now: 3000 });
+  const { token } = await r.json();
+  r = await handle(req("POST", "/v1/auth/ticket", undefined, { authorization: "Bearer " + token }), env, { now: 4000 });
+  r = await handle(req("POST", "/v1/auth/verify", { ticket: (await r.json()).ticket }), env, { now: 5000 });
+  return { verified: await r.json(), asked };
+}
+
+test("avatars: stored by hash at sign-in, served immutable, given to the game server", async () => {
+  const env = { ...env0(), FLUXER_MEDIA_URL: MEDIA };
+  const pic = png(128, 128);
+  const { verified, asked } = await signInWith(env, () => new Response(pic, { headers: { "content-type": "image/png" } }));
+  assert.deepEqual(asked, [MEDIA + "/avatars/42/abc123.png?size=128&format=png&animated=false"]);
+  assert.match(verified.avatar, /^[0-9a-f]{64}$/);
+  assert.deepEqual([verified.account_id, verified.name], ["fluxer:42", "tide"]);
+  let r = await handle(req("GET", "/v1/avatar/" + verified.avatar), env, { now: 6000 });
+  assert.equal(r.status, 200);
+  assert.deepEqual(new Uint8Array(await r.arrayBuffer()), pic);
+  assert.equal(r.headers.get("content-type"), "image/png");
+  assert.equal(r.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.equal(r.headers.get("x-content-type-options"), "nosniff");
+  r = await handle(req("GET", "/v1/avatar/" + "0".repeat(64)), env, { now: 6000 });
+  assert.equal(r.status, 404);
+  for (const bad of ["xyz", "A".repeat(64), "0".repeat(63)]) {
+    r = await handle(req("GET", "/v1/avatar/" + bad), env, { now: 6000 });
+    assert.equal(r.status, 400, bad);
+  }
+  // Signing in again with no picture clears it; the stored file stays for its hash.
+  const again = await signInWith(env, () => assert.fail("no fetch without a picture"), { avatar: null });
+  assert.equal(again.verified.avatar, null);
+  assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM avatars").get().n, 1);
+});
+
+test("avatars: every bad picture leaves sign-in working with avatar null", async () => {
+  const saved = LIMITS.avatarTimeoutMs;
+  LIMITS.avatarTimeoutMs = 50;
+  try {
+    const big = png(128, 128, LIMITS.avatarMaxBytes);
+    const cases = {
+      "too big (real bytes)": () => new Response(big),
+      "too big (content-length)": () => new Response(png(8, 8), { headers: { "content-length": String(LIMITS.avatarMaxBytes + 1) } }),
+      "not a PNG": () => new Response(new TextEncoder().encode("<svg onload=alert(1)>".padEnd(64))),
+      "too wide": () => new Response(png(2048, 16)),
+      "zero size": () => new Response(png(0, 16)),
+      "HTTP error": () => new Response(png(8, 8), { status: 404 }),
+      "HTTP 204": () => new Response(null, { status: 204 }),
+      "network error": () => { throw new Error("down"); },
+      timeout: (init) => new Promise((_, no) => init.signal.addEventListener("abort", () => no(new Error("aborted")))),
+    };
+    for (const [why, picture] of Object.entries(cases)) {
+      const env = { ...env0(), FLUXER_MEDIA_URL: MEDIA };
+      const { verified, asked } = await signInWith(env, picture);
+      assert.equal(asked.length, 1, why);
+      assert.equal(verified.avatar, null, why);
+      assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM avatars").get().n, 0, why);
+    }
+    // Bad hash from Fluxer, and no media URL: nothing is fetched at all.
+    for (const [env, info] of [
+      [{ ...env0(), FLUXER_MEDIA_URL: MEDIA }, { avatar: "../../etc" }],
+      [{ ...env0(), FLUXER_MEDIA_URL: MEDIA }, { avatar: "x".repeat(65) }],
+      [env0(), {}],
+    ]) {
+      const { verified, asked } = await signInWith(env, () => new Response(png(8, 8)), info);
+      assert.deepEqual([asked.length, verified.avatar], [0, null]);
+    }
+  } finally {
+    LIMITS.avatarTimeoutMs = saved;
+  }
+});
+
+test("migrate-0.25.0-avatars.sql: old accounts keep working, new pictures are kept", async () => {
+  const { readFileSync } = await import("node:fs");
+  const schema = readFileSync(new URL("../schema.sql", import.meta.url), "utf8");
+  const old = schema.replace(/,\s*avatar\s+TEXT[^\n]*\n/, "\n").replace(/CREATE TABLE IF NOT EXISTS avatars[^;]*;/, "");
+  assert.ok(!old.replace(/--[^\n]*/g, "").includes("avatar"), "the old schema has no avatar parts");
+  const mig = readFileSync(new URL("../migrate-0.25.0-avatars.sql", import.meta.url), "utf8");
+  const env = { ...env0(), DB: makeDb(old + mig), FLUXER_MEDIA_URL: MEDIA };
+  const { verified } = await signInWith(env, () => new Response(png(64, 64)));
+  assert.match(verified.avatar, /^[0-9a-f]{64}$/);
 });

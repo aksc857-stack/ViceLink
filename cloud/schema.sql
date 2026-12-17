@@ -51,7 +51,16 @@ CREATE TABLE IF NOT EXISTS accounts (
   created_ms      INTEGER NOT NULL,
   last_login_ms   INTEGER NOT NULL,
   profile         TEXT,               -- validated JSON, at most 20 KB
-  profile_updated INTEGER
+  profile_updated INTEGER,
+  avatar          TEXT                -- 0.25.0: hash in avatars, or NULL; migrate-0.25.0-avatars.sql
+);
+
+-- 0.25.0: Fluxer pictures kept at sign-in (checked PNG, at most 256 KiB and 1024x1024),
+-- served by hash at /v1/avatar/{hash}.
+CREATE TABLE IF NOT EXISTS avatars (
+  hash       TEXT PRIMARY KEY,        -- SHA-256 of png, hex
+  png        BLOB NOT NULL,
+  created_ms INTEGER NOT NULL
 );
 
 -- One row per sign-in in progress: the mod polls with its secret until the browser part ends.

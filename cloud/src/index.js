@@ -23,6 +23,10 @@ export const LIMITS = {
   ticketTtlMs: 120_000,
   // 0.19.0: room for the saved loadout and 12 saved cars with every part (about 16 KB at most).
   maxProfileBytes: 20 * 1024,
+  // 0.25.0: the Fluxer picture kept at sign-in.
+  avatarMaxBytes: 256 * 1024,
+  avatarMaxSide: 1024,
+  avatarTimeoutMs: 5_000,
 };
 
 import { getNews, getNewsImage } from "./news.js";
@@ -450,7 +454,7 @@ async function getServer(env, now, rawId) {
 
 // ---------- server icons (0.20.0) ----------
 
-// The body, or null as soon as it passes `max` bytes (never buffers a huge upload).
+// The body (of a request or a response), or null as soon as it passes `max` bytes (never buffers a huge one).
 async function readCapped(req, max) {
   if (!req.body) return new Uint8Array(0);
   const reader = req.body.getReader();
@@ -598,6 +602,29 @@ export function displayNameOf(info) {
   return [...clean].slice(0, TEXT_MAX).join("") || "Player";
 }
 
+// The player's Fluxer picture as checked PNG bytes, or null. Off when FLUXER_MEDIA_URL is unset.
+async function fetchAvatar(env, sub, avatar, fetchImpl) {
+  if (!env.FLUXER_MEDIA_URL || typeof avatar !== "string" || !/^(a_)?[0-9A-Za-z_-]{1,64}$/.test(avatar)) return null;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), LIMITS.avatarTimeoutMs);
+  try {
+    const url = `${env.FLUXER_MEDIA_URL.replace(/\/+$/, "")}/avatars/${sub}/${avatar}.png?size=128&format=png&animated=false`;
+    const r = await fetchImpl(url, { signal: ac.signal });
+    if (r.status !== 200) return null;
+    if (Number(r.headers.get("content-length") || 0) > LIMITS.avatarMaxBytes) return null;
+    const b = await readCapped(r, LIMITS.avatarMaxBytes);
+    if (!b || b.length < 24) return null;
+    const isPng = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82].every((x, i) => b[i] === x);
+    const be = (i) => ((b[i] << 24) >>> 0) + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3];
+    const ok = (v) => v >= 1 && v <= LIMITS.avatarMaxSide;
+    return isPng && ok(be(16)) && ok(be(20)) ? b : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Step 3 (browser): Fluxer comes back here; exchange the code, store the token for the mod.
 async function authCallback(url, env, now, fetchImpl) {
   const id = url.searchParams.get("state") || "";
@@ -641,6 +668,23 @@ async function authCallback(url, env, now, fetchImpl) {
     `INSERT INTO accounts (id, name, created_ms, last_login_ms) VALUES (?,?,?,?)
      ON CONFLICT(id) DO UPDATE SET name = excluded.name, last_login_ms = excluded.last_login_ms`,
   ).bind(accountId, name, now, now).run();
+  // The picture never fails the sign-in: on any problem the account just has none.
+  let avatarHash = null;
+  try {
+    const png = await fetchAvatar(env, sub, info.avatar, fetchImpl);
+    if (png) {
+      avatarHash = hex(await crypto.subtle.digest("SHA-256", png));
+      await env.DB.prepare("INSERT OR IGNORE INTO avatars (hash, png, created_ms) VALUES (?,?,?)")
+        .bind(avatarHash, png.buffer.slice(png.byteOffset, png.byteOffset + png.length), now).run();
+    }
+  } catch {
+    avatarHash = null;
+  }
+  try {
+    await env.DB.prepare("UPDATE accounts SET avatar = ? WHERE id = ?").bind(avatarHash, accountId).run();
+  } catch {
+    // A database without the 0.25.0 column still signs players in.
+  }
   const token = await signToken(env, { k: "player", sub: accountId, name, exp: now + LIMITS.tokenTtlMs });
   await env.DB.prepare("UPDATE logins SET token = ?, name = ? WHERE id = ?").bind(token, name, id).run();
   return page(200, `Signed in as ${name}. You can close this tab and go back to the game.`);
@@ -698,7 +742,27 @@ async function authVerify(req, env, now) {
   // DELETE ... RETURNING spends it in one step, so two servers cannot both accept it.
   const row = await env.DB.prepare("DELETE FROM tickets WHERE ticket = ? RETURNING account_id, name, exp_ms").bind(t).first();
   if (!row || row.exp_ms <= now) return err(401, "ticket is not valid or was already used");
-  return json(200, { account_id: row.account_id, name: row.name });
+  // A database without the 0.25.0 column answers avatar: null instead of failing the join.
+  const acc = await env.DB.prepare("SELECT avatar FROM accounts WHERE id = ?").bind(row.account_id).first().catch(() => null);
+  return json(200, { account_id: row.account_id, name: row.name, avatar: acc?.avatar ?? null });
+}
+
+// GET /v1/avatar/{sha256}: a stored player picture. Content-addressed, so it never changes.
+async function getAvatar(env, hash) {
+  if (!/^[0-9a-f]{64}$/.test(hash)) return err(400, "avatar must be 64 lowercase hex characters");
+  const r = await env.DB.prepare("SELECT png FROM avatars WHERE hash = ?").bind(hash).first();
+  if (!r) return err(404, "no avatar");
+  return new Response(new Uint8Array(r.png), {
+    status: 200,
+    headers: {
+      "content-type": "image/png",
+      "cache-control": "public, max-age=31536000, immutable",
+      etag: `"${hash}"`,
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+      "cross-origin-resource-policy": "cross-origin",
+    },
+  });
 }
 
 // Profile: a small JSON object of the player's own choice (stats, outfit name, ...).
@@ -750,6 +814,8 @@ export async function handle(req, env, { now = Date.now(), fetchImpl = fetch } =
     mm = /^\/v1\/icon\/([^/]+)$/.exec(path);
     if (mm && m === "PUT") return await putIcon(req, env, now, mm[1]);
     if (mm && m === "GET") return await getIcon(env, now, mm[1]);
+    mm = /^\/v1\/avatar\/([^/]+)$/.exec(path);
+    if (mm && m === "GET") return await getAvatar(env, mm[1]);
     if (path === "/healthz" && m === "GET") {
       const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM servers WHERE last_seen_ms >= ?").bind(now - LIMITS.ttlMs).first();
       return json(200, { status: "ok", active_servers: n, uptime_secs: 0, accounts: !!fluxerConfigured(env) });

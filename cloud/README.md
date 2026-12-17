@@ -148,6 +148,22 @@ name the same address with its own key.
   (next heartbeat from anyone, or the cron), and an expired server's icon is never served.
 - Storage: at most 2,000 servers x 64 KB = 128 MB in D1, inside the free plan's 500 MB.
 
+## Player pictures (0.25.0)
+
+- Off until you set the `FLUXER_MEDIA_URL` var in `wrangler.toml` (where Fluxer serves profile
+  pictures; an example is in the file). Unset, sign-in works exactly as before.
+- At sign-in the Worker asks for the player's picture as a 128 px PNG (5 s timeout). It keeps it
+  only if it is HTTP 200, at most 256 KiB, a real PNG and at most 1024x1024. Any problem: the player
+  just has no picture; sign-in never fails because of it.
+- Pictures are stored once each in the `avatars` table, by SHA-256; `accounts.avatar` holds the hash.
+- `POST /v1/auth/verify` answers `{account_id, name, avatar}`: `avatar` is the hash or `null`.
+- `GET /v1/avatar/{hash}` (64 lowercase hex) serves the PNG with `Content-Type: image/png`,
+  `Cache-Control: public, max-age=31536000, immutable` and `X-Content-Type-Options: nosniff`;
+  400 for a bad hash, 404 when unknown. Like the other reads it has no per-IP limit in the Worker
+  (see "Not done" below).
+- Existing database: run `npx wrangler d1 execute vicelink --remote --file=migrate-0.25.0-avatars.sql`
+  before deploying the 0.25.0 Worker.
+
 ## Test locally
 
 - `npm test` runs the unit tests on Node's built-in SQLite instead of D1.
