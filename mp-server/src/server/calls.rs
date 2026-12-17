@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use super::{Datagram, Server};
-use crate::session_events::{call_state, encode_call, encode_player_number};
+use crate::session_events::{call_state, encode_call, encode_player_avatar, encode_player_number};
 
 /// A ring with no answer ends after this long.
 pub const RING_FOR: Duration = Duration::from_secs(30);
@@ -47,10 +47,13 @@ impl Server {
     pub(super) fn calls_command(&mut self, sender: u16, cmd: &str, rest: &str, now: Instant) -> Option<Vec<Datagram>> {
         Some(match cmd {
             "/phone" => {
-                // A 0.25.0 mod: the Player IDs of everyone here.
+                // A 0.25.0 mod: the Player IDs and account pictures of everyone here.
                 self.calls.phones.insert(sender);
                 let ids: Vec<(u16, u32)> = self.clients.iter().filter_map(|c| Some((c.id, c.number?))).collect();
-                ids.into_iter().flat_map(|(p, n)| self.send_event(sender, 0, encode_player_number(p, n), now)).collect()
+                let pics: Vec<(u16, String)> = self.clients.iter().filter_map(|c| Some((c.id, c.avatar.clone()?))).collect();
+                let mut out: Vec<Datagram> = ids.into_iter().flat_map(|(p, n)| self.send_event(sender, 0, encode_player_number(p, n), now)).collect();
+                out.extend(pics.into_iter().flat_map(|(p, h)| self.send_event(sender, 0, encode_player_avatar(p, &h), now)));
+                out
             }
             "/call" => self.call(sender, rest.trim(), now),
             "/answer" => self.answer(sender, now),
@@ -129,6 +132,12 @@ impl Server {
     pub(super) fn tell_player_number(&mut self, player: u16, number: u32, now: Instant) -> Vec<Datagram> {
         let to: Vec<u16> = self.calls.phones.iter().copied().collect();
         to.into_iter().flat_map(|id| self.send_event(id, 0, encode_player_number(player, number), now)).collect()
+    }
+
+    /// `player`'s account picture is `hash` now: the mods with the phone hear it.
+    pub(super) fn tell_player_avatar(&mut self, player: u16, hash: &str, now: Instant) -> Vec<Datagram> {
+        let to: Vec<u16> = self.calls.phones.iter().copied().collect();
+        to.into_iter().flat_map(|id| self.send_event(id, 0, encode_player_avatar(player, hash), now)).collect()
     }
 
     /// Who hears `id` on a call.
@@ -217,6 +226,32 @@ mod tests {
         got.dedup();
         assert_eq!(got, want);
         assert!(numbers(&out, 2).is_empty(), "Ben never said /phone");
+    }
+
+    #[test]
+    fn account_pictures_reach_only_mods_with_the_phone() {
+        let t = Instant::now();
+        let (mut srv, ids) = server(&["Ana", "Ben", "Cy"], t);
+        let pics = |out: &[Datagram], n: u8| -> Vec<(u16, String)> {
+            out.iter()
+                .filter(|(a, _)| *a == addr(n))
+                .filter_map(|(_, b)| Packet::decode(b).ok())
+                .filter_map(|p| if let Payload::ReliableEvents(ReliableEventsMsg { events }) = p.payload { Some(events) } else { None })
+                .flatten()
+                .filter_map(|e| decode_session_event(&e))
+                .filter_map(|e| if let SessionEvent::PlayerAvatar { player, hash } = e { Some((player, hash)) } else { None })
+                .collect()
+        };
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        srv.clients[0].avatar = Some(a.clone());
+        let out = srv.run_command(ids[1], "/phone", t);
+        assert_eq!(pics(&out, 2), vec![(ids[0], a.clone())], "the phone hears who has a picture");
+        assert!(pics(&out, 1).is_empty() && pics(&out, 3).is_empty());
+        // Cy's ticket is verified: only Ben's phone hears it.
+        srv.clients[2].avatar = Some(b.clone());
+        let out = srv.tell_player_avatar(ids[2], &b, t);
+        assert_eq!(pics(&out, 2), vec![(ids[2], b)]);
+        assert!(pics(&out, 1).is_empty() && pics(&out, 3).is_empty(), "old mods never get it");
     }
 
     #[test]

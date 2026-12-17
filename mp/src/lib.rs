@@ -56,6 +56,7 @@ pub mod money_probe;
 pub mod phone;
 pub mod calls;
 pub mod player_ids;
+pub mod avatars;
 pub mod sound;
 pub mod stats;
 pub mod story_saves;

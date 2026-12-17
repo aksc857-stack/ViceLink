@@ -401,10 +401,13 @@ pub fn build_visible_nameplates(
             ndc_y: proj.ndc_y,
             dist_m: proj.dist_m,
             health_pct,
-            friend: player && (crate::friends::is_friend_player(_player_id) || crate::tdm::is_mate(_player_id)),
+            friend: player && crate::friends::is_friend_player(_player_id),
             armor_pct,
             player_id: if player { crate::player_ids::shown(_player_id) } else { 0 },
             waypoint,
+            player,
+            mate: player && crate::tdm::is_mate(_player_id),
+            avatar_key: if player { crate::avatars::key_for(_player_id) } else { None },
         });
     }
 

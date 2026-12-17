@@ -150,6 +150,9 @@ impl SyncModule for CoopSceneModule {
     }
 
     fn on_tick(&mut self, ctx: &mut TickCtx<'_>) {
+        if crate::phone::apps::game_button(ctx) {
+            self.log(ctx, "[phone] the game's phone button opens the Vice Link phone".to_string());
+        }
         if !coop::active() || ctx.game.is_none() {
             return;
         }

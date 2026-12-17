@@ -48,6 +48,9 @@ pub(crate) fn draw(b: &mut QuadBuilder<'_>, hud: &Hud, vw: f32, vh: f32, scale: 
     if let Some(p) = &hud.banner {
         banner(b, p, vw, scale, top);
     }
+    if let Some(p) = &hud.phone {
+        crate::phone::draw(b, p, vw, vh, scale);
+    }
     if let Some(sb) = &hud.scoreboard {
         scoreboard(b, sb, vw, vh, scale);
     }

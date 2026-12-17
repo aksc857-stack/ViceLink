@@ -220,6 +220,7 @@ const EXACT: &[(&str, &str)] = &[
     ("Player Key (aim + press: their page)", "مفتاح اللاعب (صوّب واضغط: صفحته)"),
     ("Accept 1v1 Key", "مفتاح قبول 1v1"),
     ("Decline 1v1 Key", "مفتاح رفض 1v1"),
+    ("Phone Key", "مفتاح الهاتف"),
     ("1v1 Invite Sound (plays when picked)", "صوت دعوة 1v1 (يُسمع عند الاختيار)"),
     ("Controller Menu Combo", "أزرار القائمة في اليد"),
     ("Press a key (Esc cancels)", "اضغط مفتاحاً (Esc يلغي)"),
@@ -420,7 +421,6 @@ const EXACT: &[(&str, &str)] = &[
     ("Nothing saved yet", "لا شيء محفوظ بعد"),
     ("This server does not allow the tools", "هذا السيرفر لا يسمح بالأدوات"),
     ("Not during a match", "ليس أثناء المباراة"),
-    ("Apps in the Game's Phone", "تطبيقات في هاتف اللعبة"),
     // Events.
     ("Races", "السباقات"),
     ("1v1 Duels", "مبارزات 1v1"),
@@ -576,6 +576,17 @@ const EXACT: &[(&str, &str)] = &[
     ("In a match", "في مباراة"),
     ("Match open", "مباراة مفتوحة"),
     ("Choose a character (Profile) to play a match", "اختر شخصية (الملف الشخصي) لتلعب مباراة"),
+    // The phone (0.25.0).
+    ("Incoming call", "مكالمة واردة"),
+    ("Calling\u{2026}", "جارٍ الاتصال\u{2026}"),
+    ("On call", "في مكالمة"),
+    ("Answer", "رد"),
+    ("Hang up", "إنهاء"),
+    ("Cash", "نقداً"),
+    ("Bank", "البنك"),
+    ("Wallet", "المحفظة"),
+    ("Messages", "الرسائل"),
+    ("Nothing here yet", "لا شيء هنا بعد"),
 ];
 
 /// Patterns: `{}` is a name or a number, kept as it is; `{0}`, `{1}` place them in Arabic.

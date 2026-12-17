@@ -640,6 +640,89 @@ mod tests {
             st.set_hud(hud_base().with_server_notice(Some(&notice), now));
             v.push((name, st, vec![]));
         }
+
+        // The phone (0.25.0).
+        let phone = |screen: PhoneScreen, call: Option<PhoneCall>, hints: &[&str]| {
+            let mut st = UiState::new();
+            st.set_hud(hud_base().with_phone(Some(PhoneView {
+                slide: 255,
+                clock: "21:40".into(),
+                server: "Sunset Drive Free Roam".into(),
+                ping_ms: Some(38),
+                screen,
+                call,
+                hints: hints.iter().map(|h| (*h).to_string()).collect(),
+            })));
+            st
+        };
+        let app = |label: &str, icon: u8, accent: PhoneAccent, badge: u32| PhoneApp { label: label.into(), icon, accent, badge };
+        let apps = vec![
+            app("Players", ui::GANGS, PhoneAccent::Cyan, 0),
+            app("Messages", ui::BRIEF, PhoneAccent::Pink, 3),
+            app("Wallet", ui::CASH, PhoneAccent::Success, 0),
+            app("Map", ui::MAP, PhoneAccent::Ocean, 0),
+            app("Races", ui::RACING, PhoneAccent::Coral, 0),
+            app("Team Match", ui::FLAG, PhoneAccent::Violet, 12),
+            app("Friends", ui::STAR, PhoneAccent::Warning, 1),
+            app("Settings", ui::SETTINGS, PhoneAccent::Violet, 0),
+        ];
+        let home = PhoneScreen::Home { apps, selected: 1 };
+        v.push(("07p1-phone-home", phone(home.clone(), None, &["Enter\tOpen", "Backspace\tClose"]), vec![]));
+        let person = |name: &str, id: u32, friend: bool| PhoneRow { text: name.into(), detail: format!("ID {id}"), kind: PhoneRowKind::Go, person: true, friend, avatar: None, ..Default::default() };
+        let back = PhoneRow { text: "Back".into(), kind: PhoneRowKind::Back, ..Default::default() };
+        let mut people = vec![back.clone()];
+        for (i, (n, f)) in [("Kai", true), ("Remy", false), ("Nova", true), ("Lumi", false), ("Ivo", false), ("Alexandria The Great", true), ("Tide", false), ("Sam", false)].into_iter().enumerate() {
+            people.push(person(n, 1201 + i as u32 * 37, f));
+        }
+        let players = PhonePage { title: "Players".into(), sub: "8 here".into(), icon: ui::GANGS, accent: PhoneAccent::Cyan, card: None, rows: people, selected: 3 };
+        v.push(("07p2-phone-players", phone(PhoneScreen::Page(players), None, &["Enter\tOpen", "Backspace\tBack"]), vec![]));
+        let wallet = PhonePage {
+            title: "Wallet".into(),
+            sub: "Cash and bank".into(),
+            icon: ui::CASH,
+            accent: PhoneAccent::Success,
+            card: Some(PhoneCard::Wallet { cash: 12_450, bank: 1_250_000 }),
+            rows: vec![
+                back.clone(),
+                PhoneRow { text: "Send money".into(), kind: PhoneRowKind::Go, ..Default::default() },
+                PhoneRow { text: "Deposit all".into(), detail: "$12,450".into(), kind: PhoneRowKind::Do, ..Default::default() },
+                PhoneRow { text: "Withdraw $500".into(), kind: PhoneRowKind::Do, ..Default::default() },
+                PhoneRow { text: "Banks: open the map to find one".into(), kind: PhoneRowKind::Info, ..Default::default() },
+            ],
+            selected: 2,
+        };
+        v.push(("07p3-phone-wallet", phone(PhoneScreen::Page(wallet), None, &["Enter\tDo", "Backspace\tBack"]), vec![]));
+        let msg = |n: &str, d: &str, f: bool| PhoneRow { text: n.into(), detail: d.into(), kind: PhoneRowKind::Go, person: true, friend: f, ..Default::default() };
+        let messages = PhonePage {
+            title: "Messages".into(),
+            sub: "3 unread".into(),
+            icon: ui::BRIEF,
+            accent: PhoneAccent::Pink,
+            card: None,
+            rows: vec![back.clone(), msg("Kai", "2 new", true), msg("Remy", "now", false), msg("Lumi", "5 min", false), PhoneRow { text: "New message".into(), kind: PhoneRowKind::Do, ..Default::default() }, PhoneRow { text: "Clear all".into(), kind: PhoneRowKind::Danger, ..Default::default() }],
+            selected: 1,
+        };
+        v.push(("07p4-phone-messages", phone(PhoneScreen::Page(messages), Some(PhoneCall { name: "Remy".into(), state: CallState::Talking, avatar: None, hints: vec![] }), &["Enter\tOpen", "Backspace\tBack"]), vec![]));
+        let ring = PhoneCall { name: "Kai".into(), state: CallState::Incoming, avatar: None, hints: vec!["Y\tAnswer".into(), "X\tDecline".into()] };
+        v.push(("07p5-phone-incoming-call", phone(home.clone(), Some(ring), &["Enter\tOpen", "Backspace\tClose"]), vec![]));
+        v.push(("07p6-phone-calling", phone(home, Some(PhoneCall { name: "Alexandria The Great".into(), state: CallState::Calling, avatar: None, hints: vec!["X\tHang up".into()] }), &["Backspace\tClose"]), vec![]));
+        let mut ar_people = vec![PhoneRow { text: "رجوع".into(), kind: PhoneRowKind::Back, ..Default::default() }];
+        for (i, (n, f)) in [("سارة", true), ("Kai", false), ("نورة", true), ("عمر", false), ("Remy", false), ("خالد", true)].into_iter().enumerate() {
+            ar_people.push(person(n, 1201 + i as u32 * 37, f));
+        }
+        ar_people.push(PhoneRow { text: "خروج".into(), kind: PhoneRowKind::Danger, ..Default::default() });
+        let ar_players = PhonePage { title: "اللاعبون".into(), sub: "6 هنا".into(), icon: ui::GANGS, accent: PhoneAccent::Cyan, card: None, rows: ar_people, selected: 2 };
+        v.push(("ar-07p7-phone-players", phone(PhoneScreen::Page(ar_players), None, &["Enter\tOpen", "Backspace\tBack"]), vec![]));
+        let ar_wallet = PhonePage {
+            title: "المحفظة".into(),
+            sub: "النقود والبنك".into(),
+            icon: ui::CASH,
+            accent: PhoneAccent::Success,
+            card: Some(PhoneCard::Wallet { cash: 12_450, bank: 1_250_000 }),
+            rows: vec![PhoneRow { text: "رجوع".into(), kind: PhoneRowKind::Back, ..Default::default() }, PhoneRow { text: "إرسال المال".into(), kind: PhoneRowKind::Go, ..Default::default() }],
+            selected: 1,
+        };
+        v.push(("ar-07p8-phone-wallet-call", phone(PhoneScreen::Page(ar_wallet), Some(PhoneCall { name: "سارة".into(), state: CallState::Incoming, avatar: None, hints: vec!["Y\tAnswer".into(), "X\tDecline".into()] }), &["Enter\tOpen"]), vec![]));
         v
     }
 

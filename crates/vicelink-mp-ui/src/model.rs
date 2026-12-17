@@ -40,6 +40,122 @@ pub struct Hud {
     pub notice: Option<NoticeView>,
     /// A staff announcement (`/announce`), a large card at the top centre (0.20.0).
     pub announcement: Option<Announcement>,
+    /// The Vice Link phone (0.25.0), drawn bottom right while it is out.
+    pub phone: Option<PhoneView>,
+}
+
+/// The phone as it looks now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhoneView {
+    /// 0 = put away, 255 = all the way up (it slides).
+    pub slide: u8,
+    /// Status bar: the time ("21:40"), the server, the round trip.
+    pub clock: String,
+    pub server: String,
+    pub ping_ms: Option<u32>,
+    pub screen: PhoneScreen,
+    /// A call ringing or going on: a strip on every screen.
+    pub call: Option<PhoneCall>,
+    /// The key hints under the phone ("Enter\tOpen", "Backspace\tBack").
+    pub hints: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PhoneScreen {
+    /// The app grid; `selected` is the lit tile.
+    Home { apps: Vec<PhoneApp>, selected: usize },
+    Page(PhonePage),
+}
+
+impl Default for PhoneScreen {
+    fn default() -> Self {
+        Self::Home { apps: Vec::new(), selected: 0 }
+    }
+}
+
+/// The colour an app wears (design-system accents).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PhoneAccent {
+    #[default]
+    Pink,
+    Cyan,
+    Coral,
+    Violet,
+    Ocean,
+    Success,
+    Warning,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhoneApp {
+    pub label: String,
+    /// A UI icon key (`icons::ui::*`).
+    pub icon: u8,
+    pub accent: PhoneAccent,
+    /// Unread / waiting count on the tile (0 = none).
+    pub badge: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhonePage {
+    pub title: String,
+    pub sub: String,
+    pub icon: u8,
+    pub accent: PhoneAccent,
+    /// A big card above the rows (the wallet's money).
+    pub card: Option<PhoneCard>,
+    pub rows: Vec<PhoneRow>,
+    pub selected: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PhoneCard {
+    Wallet { cash: i64, bank: i64 },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PhoneRowKind {
+    /// Opens another page.
+    #[default]
+    Go,
+    /// Does something now.
+    Do,
+    /// Only words (not selectable).
+    Info,
+    /// Leave, hang up, decline.
+    Danger,
+    Back,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhoneRow {
+    pub text: String,
+    /// Small words on the right ("ID 1234", "away", "$500").
+    pub detail: String,
+    pub kind: PhoneRowKind,
+    /// A player's picture (icon-atlas key), else their initial is drawn when `person`.
+    pub avatar: Option<u32>,
+    /// The row is a person (draw the picture or initial).
+    pub person: bool,
+    pub friend: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallState {
+    /// Someone rings us.
+    Incoming,
+    /// We ring them.
+    Calling,
+    Talking,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhoneCall {
+    pub name: String,
+    pub state: CallState,
+    pub avatar: Option<u32>,
+    /// Key hints for the strip ("Y\tAnswer", "X\tDecline").
+    pub hints: Vec<String>,
 }
 
 /// An announcement as it looks now (`slide` 255 = still above its place).
@@ -498,6 +614,12 @@ impl Hud {
         }
     }
 
+    /// Same HUD with the phone out (0.25.0).
+    pub fn with_phone(mut self, phone: Option<PhoneView>) -> Self {
+        self.phone = phone;
+        self
+    }
+
     /// Same HUD with a staff announcement (0.20.0).
     pub fn with_announcement(mut self, a: Option<Announcement>) -> Self {
         self.announcement = a;
@@ -604,6 +726,7 @@ impl Hud {
             && self.scoreboard.is_none()
             && self.duel.is_none()
             && self.prompt.is_none()
+            && self.phone.is_none()
     }
 }
 

@@ -10,6 +10,8 @@ pub const LOGO_PX: usize = 64;
 /// Most frames kept from a GIF; longer ones keep every n-th frame, with the time between them.
 pub const MAX_FRAMES: usize = 36;
 const MAX_SIDE: usize = 256;
+/// Largest side of a player's picture (the list service checks the same).
+const PICTURE_MAX_SIDE: usize = 1024;
 /// Frames read from a GIF before giving up on the rest (each is at most 256 x 256).
 const MAX_GIF_FRAMES: usize = 256;
 
@@ -30,7 +32,16 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Frame>, String> {
     } else {
         return Err("not a PNG or GIF".into());
     };
-    Ok(thin(frames).into_iter().map(|(w, h, px, delay_ms)| Frame { rgba: fit(&px, w, h), delay_ms }).collect())
+    Ok(thin(frames).into_iter().map(|(w, h, px, delay_ms)| Frame { rgba: fit(&px, w, h, LOGO_PX), delay_ms }).collect())
+}
+
+/// A player's picture (0.25.0): a PNG of at most 1024 px a side, scaled to fit a `px`² RGBA square.
+pub fn decode_picture(bytes: &[u8], px: usize) -> Result<Vec<u8>, String> {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("not a PNG".into());
+    }
+    let (w, h, rgba) = png_max(bytes, PICTURE_MAX_SIDE)?;
+    Ok(fit(&rgba, w, h, px.max(1)))
 }
 
 type Raw = (usize, usize, Vec<u8>, u32);
@@ -49,10 +60,10 @@ fn thin(frames: Vec<Raw>) -> Vec<Raw> {
     out
 }
 
-/// Contain-fit into a transparent [`LOGO_PX`]² square, area-averaged with premultiplied alpha.
-fn fit(px: &[u8], w: usize, h: usize) -> Vec<u8> {
-    let s = (LOGO_PX as f32 / w as f32).min(LOGO_PX as f32 / h as f32);
-    let (nw, nh) = (((w as f32 * s).round() as usize).clamp(1, LOGO_PX), ((h as f32 * s).round() as usize).clamp(1, LOGO_PX));
+/// Contain-fit into a transparent `side`² square, area-averaged with premultiplied alpha.
+fn fit(px: &[u8], w: usize, h: usize, side: usize) -> Vec<u8> {
+    let s = (side as f32 / w as f32).min(side as f32 / h as f32);
+    let (nw, nh) = (((w as f32 * s).round() as usize).clamp(1, side), ((h as f32 * s).round() as usize).clamp(1, side));
     let src: Vec<f32> = px
         .chunks(4)
         .flat_map(|p| {
@@ -61,23 +72,23 @@ fn fit(px: &[u8], w: usize, h: usize) -> Vec<u8> {
         })
         .collect();
     let r = crate::resize_axis(&crate::resize_axis(&src, w, h, nw, h, true), nw, h, nw, nh, false);
-    let (ox, oy) = ((LOGO_PX - nw) / 2, (LOGO_PX - nh) / 2);
-    let mut out = vec![0u8; LOGO_PX * LOGO_PX * 4];
+    let (ox, oy) = ((side - nw) / 2, (side - nh) / 2);
+    let mut out = vec![0u8; side * side * 4];
     for y in 0..nh {
         for x in 0..nw {
             let p = &r[(y * nw + x) * 4..][..4];
             let a = p[3].clamp(0.0, 255.0);
             let un = |c: f32| if a > 0.0 { (c / (a / 255.0)).round().clamp(0.0, 255.0) as u8 } else { 0 };
-            let q = ((oy + y) * LOGO_PX + ox + x) * 4;
+            let q = ((oy + y) * side + ox + x) * 4;
             out[q..q + 4].copy_from_slice(&[un(p[0]), un(p[1]), un(p[2]), a.round() as u8]);
         }
     }
     out
 }
 
-fn side(w: usize, h: usize) -> Result<(), String> {
-    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
-        return Err(format!("logo is {w}x{h}; 1 to {MAX_SIDE} pixels a side"));
+fn side(w: usize, h: usize, max: usize) -> Result<(), String> {
+    if w == 0 || h == 0 || w > max || h > max {
+        return Err(format!("picture is {w}x{h}; 1 to {max} pixels a side"));
     }
     Ok(())
 }
@@ -85,6 +96,10 @@ fn side(w: usize, h: usize) -> Result<(), String> {
 // ---- PNG ----
 
 fn png(b: &[u8]) -> Result<(usize, usize, Vec<u8>), String> {
+    png_max(b, MAX_SIDE)
+}
+
+fn png_max(b: &[u8], max_side: usize) -> Result<(usize, usize, Vec<u8>), String> {
     let be = |o: usize| b.get(o..o + 4).map(|v| u32::from_be_bytes([v[0], v[1], v[2], v[3]]) as usize);
     let (mut pos, mut hdr, mut plte, mut trns, mut idat) = (8usize, None, Vec::new(), Vec::new(), Vec::new());
     while let (Some(len), Some(kind)) = (be(pos), b.get(pos + 4..pos + 8)) {
@@ -100,7 +115,7 @@ fn png(b: &[u8]) -> Result<(usize, usize, Vec<u8>), String> {
         pos += 12 + len;
     }
     let (w, h, depth, color, interlace) = hdr.ok_or("PNG has no header")?;
-    side(w, h)?;
+    side(w, h, max_side)?;
     let channels = match (color, depth) {
         (0, 1 | 2 | 4 | 8 | 16) | (3, 1 | 2 | 4 | 8) => 1,
         (2, 8 | 16) => 3,
@@ -217,7 +232,7 @@ fn png_pixel(line: &[u8], x: usize, color: u8, depth: u8, plte: &[u8], trns: &[u
 fn gif(b: &[u8]) -> Result<Vec<Raw>, String> {
     let le = |o: usize| b.get(o..o + 2).map(|v| usize::from(u16::from_le_bytes([v[0], v[1]]))).ok_or("GIF ended early");
     let (w, h) = (le(6)?, le(8)?);
-    side(w, h)?;
+    side(w, h, MAX_SIDE)?;
     let flags = *b.get(10).ok_or("GIF ended early")?;
     let mut pos = 13;
     let mut global = Vec::new();
@@ -448,6 +463,20 @@ mod tests {
         f.extend(chunk(b"IDAT", &zstore(raw)));
         f.extend(chunk(b"IEND", &[]));
         f
+    }
+
+    #[test]
+    fn pictures_fit_their_square_and_keep_the_logo_limit_apart() {
+        // 300x2 (one stored zlib block holds at most 64 KB): wider than a logo may be.
+        let raw: Vec<u8> = (0..2).flat_map(|_| std::iter::once(0).chain([200, 100, 50, 255].repeat(300))).collect();
+        let big = png_file(300, 2, 8, 6, 0, &raw, &[]);
+        assert!(decode(&big).is_err(), "logos stay at 256 a side");
+        let px = decode_picture(&big, 96).unwrap();
+        assert_eq!(px.len(), 96 * 96 * 4);
+        assert_eq!(&px[47 * 96 * 4..][..4], &[200, 100, 50, 255], "centred row");
+        assert_eq!(&px[..4], &[0, 0, 0, 0], "clear above it");
+        assert!(decode_picture(&png_file(1025, 1, 8, 6, 0, &[], &[]), 96).is_err(), "over 1024 a side");
+        assert!(decode_picture(b"GIF89a", 96).is_err(), "PNG only");
     }
 
     #[test]

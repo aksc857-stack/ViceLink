@@ -23,6 +23,8 @@ pub const DEFAULT_INTERACT_KEY_VK: u32 = 0x47;
 /// Answer a 1v1 invite (0.7.0): `Y` accepts, `X` declines (N is voice).
 pub const DEFAULT_DUEL_ACCEPT_KEY_VK: u32 = 0x59;
 pub const DEFAULT_DUEL_DECLINE_KEY_VK: u32 = 0x58;
+/// Default key that takes the Vice Link phone out (`F2`, 0.25.0).
+pub const DEFAULT_PHONE_KEY_VK: u32 = 0x71;
 /// Default debug key for re-running the Phase 0 skeleton diagnostic probe (`VK_HOME`, off LarpCity F5/F7-F10).
 pub const DEFAULT_SKELETON_PROBE_KEY_VK: u32 = 0x24;
 /// Default debug key for cycling the Phase 1 mirror ped model (`VK_DELETE`, off LarpCity F5/F7-F10).
@@ -209,8 +211,8 @@ pub struct MpConfig {
     pub duel_decline_key: u32,
     /// The mod's own sounds: countdowns, kills, results, messages (default `true`, 0.25.0).
     pub mod_sounds: bool,
-    /// Vice Link's apps in the game's phone (0.25.0, default `false` until their look is settled).
-    pub phone_apps: bool,
+    /// Takes the Vice Link phone out and puts it away (0.25.0).
+    pub phone_key: u32,
     /// Show other players' names above their heads (default `true`).
     pub nameplates: bool,
     /// Show other players on the map and radar at any distance (default `true`).
@@ -318,7 +320,7 @@ impl Default for MpConfig {
             duel_accept_key: DEFAULT_DUEL_ACCEPT_KEY_VK,
             duel_decline_key: DEFAULT_DUEL_DECLINE_KEY_VK,
             mod_sounds: true,
-            phone_apps: false,
+            phone_key: DEFAULT_PHONE_KEY_VK,
             nameplates: true,
             player_blips: true,
             arabic: false,
@@ -493,9 +495,9 @@ impl MpConfig {
                         cfg.mod_sounds = b;
                     }
                 }
-                "phone_apps" => {
-                    if let Some(b) = parse_bool(val) {
-                        cfg.phone_apps = b;
+                "phone_key" => {
+                    if let Some(vk) = parse_vk(val) {
+                        cfg.phone_key = vk;
                     }
                 }
                 "player_blips" => {
@@ -732,7 +734,7 @@ impl MpConfig {
             if self.voice_toggle { "toggle" } else { "hold" }
         ));
         out.push_str(&format!("mod_sounds = {} ; Vice Link's own sounds (countdowns, kills, results, messages)\r\n", self.mod_sounds));
-        out.push_str(&format!("phone_apps = {} ; Vice Link's apps in the game's phone (arrow up)\r\n", self.phone_apps));
+        out.push_str(&format!("phone_key = 0x{:02X} ; {} (the Vice Link phone)\r\n", self.phone_key, vk_display_name(self.phone_key)));
         out.push_str(&format!("nameplates = {}\r\n", self.nameplates));
         out.push_str(&format!("player_blips = {}\r\n", self.player_blips));
         out.push_str(&format!("language = {} ; en or ar: the menus and HUD\r\n", if self.arabic { "ar" } else { "en" }));
@@ -820,7 +822,6 @@ impl MpConfig {
         crate::sync::markers::set_nameplates_enabled(self.nameplates);
         crate::sync::markers::set_player_blips_enabled(self.player_blips);
         crate::sound::set_enabled(self.mod_sounds);
-        crate::phone::apps::set_enabled(self.phone_apps);
         vicelink_mp_ui::i18n::set_arabic(self.arabic);
         crate::friends::set_my_id(self.friend_key);
         crate::friends::set_friends(self.friends.clone());
@@ -1170,7 +1171,7 @@ mod tests {
             duel_accept_key: 0x4A,
             duel_decline_key: 0x4B,
             mod_sounds: false,
-            phone_apps: true,
+            phone_key: 0x50,
             nameplates: false,
             player_blips: false,
             // Stays English: loading applies it to the whole overlay (and every test in this run).
@@ -1222,7 +1223,7 @@ mod tests {
         assert_eq!(reloaded, edited);
         assert!(!reloaded.empty_world);
         assert!(!reloaded.nameplates && !reloaded.player_blips && !reloaded.mod_sounds);
-        assert!(reloaded.phone_apps, "the phone apps choice is kept");
+        assert_eq!(reloaded.phone_key, 0x50, "phone_key round-trips");
         assert_eq!(reloaded.chat_key, 0x59, "chat_key = Y round-trips");
         assert_eq!(reloaded.scoreboard_key, 0x09, "scoreboard_key round-trips");
         assert_eq!(super::parse_vk("t"), Some(0x54));

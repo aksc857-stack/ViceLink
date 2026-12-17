@@ -380,12 +380,16 @@ mod d3d12_impl {
 
     /// Pictures that change while the game runs, each in a place of the icon texture reserved
     /// at startup: the news picture and the server logo sheet (0.24.0).
-    const SLOTS: usize = 2;
+    const SLOTS: usize = 3;
     const SLOT_NEWS: usize = 0;
     const SLOT_LOGOS: usize = 1;
-    const SLOT_KEYS: [u32; SLOTS] = [crate::icons::NEWS_IMAGE_KEY, crate::icons::LOGO_SHEET_KEY];
-    const SLOT_SIZES: [(u32, u32); SLOTS] =
-        [(crate::icons::NEWS_IMAGE_W, crate::icons::NEWS_IMAGE_H), (crate::icons::LOGO_SHEET_W, crate::icons::LOGO_SHEET_H)];
+    const SLOT_AVATARS: usize = 2;
+    const SLOT_KEYS: [u32; SLOTS] = [crate::icons::NEWS_IMAGE_KEY, crate::icons::LOGO_SHEET_KEY, crate::icons::AVATAR_SHEET_KEY];
+    const SLOT_SIZES: [(u32, u32); SLOTS] = [
+        (crate::icons::NEWS_IMAGE_W, crate::icons::NEWS_IMAGE_H),
+        (crate::icons::LOGO_SHEET_W, crate::icons::LOGO_SHEET_H),
+        (crate::icons::AVATAR_SHEET_W, crate::icons::AVATAR_SHEET_H),
+    ];
 
     impl Default for OverlayRenderer {
         fn default() -> Self {
@@ -425,8 +429,8 @@ mod d3d12_impl {
                     shadow_alpha: DEFAULT_SHADOW_ALPHA,
                 }),
                 gpu: Mutex::new(None),
-                dyn_want: [Mutex::new(None), Mutex::new(None)],
-                dyn_uploaded: [AtomicU32::new(0), AtomicU32::new(0)],
+                dyn_want: [Mutex::new(None), Mutex::new(None), Mutex::new(None)],
+                dyn_uploaded: [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)],
             }
         }
 
@@ -454,6 +458,17 @@ mod d3d12_impl {
         /// Generation of the logo sheet last copied to the GPU (0: none yet).
         pub fn server_logos_uploaded(&self) -> u32 {
             self.dyn_uploaded[SLOT_LOGOS].load(Ordering::Acquire)
+        }
+
+        /// Hands over the whole players' picture sheet (raw RGBA, exactly
+        /// [`crate::icons::AVATAR_SHEET_W`] x [`crate::icons::AVATAR_SHEET_H`]).
+        pub fn set_avatars(&self, generation: u32, rgba: Vec<u8>) -> bool {
+            self.set_slot(SLOT_AVATARS, generation, rgba)
+        }
+
+        /// Generation of the picture sheet last copied to the GPU (0: none yet).
+        pub fn avatars_uploaded(&self) -> u32 {
+            self.dyn_uploaded[SLOT_AVATARS].load(Ordering::Acquire)
         }
 
         fn set_slot(&self, slot: usize, generation: u32, rgba: Vec<u8>) -> bool {
@@ -1202,7 +1217,7 @@ mod d3d12_impl {
                 icon_size: (icon_w, icon_h),
                 dyn_rect,
                 dyn_gen: [0; SLOTS],
-                dyn_staging: [None, None],
+                dyn_staging: [None, None, None],
                 dyn_retire: [0; SLOTS],
                 srv_heap,
                 rtv_heap,
@@ -1471,7 +1486,7 @@ mod d3d12_impl {
                 .expect("gpu state with icons");
             assert_eq!(gpu.icon_size, (8, 4));
             assert!(gpu.icon_staging.is_some());
-            assert_eq!(gpu.dyn_rect, [None, None], "no slot reserved: no picture ever");
+            assert_eq!(gpu.dyn_rect, [None; SLOTS], "no slot reserved: no picture ever");
 
             // With the slot reserved at startup, the state knows where the picture goes.
             let blank = vec![0u8; (crate::icons::NEWS_IMAGE_W * crate::icons::NEWS_IMAGE_H * 4) as usize];

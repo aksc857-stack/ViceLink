@@ -51,7 +51,7 @@ pub struct NameplateEntry {
     pub dist_m: f32,
     /// Health `0..=100` for the bar under the name (`None` = no bar).
     pub health_pct: Option<u8>,
-    /// Friend: the name is drawn green.
+    /// Friend: pink accent and star on a card (green name on a plain label).
     pub friend: bool,
     /// Armour `0..=100` for a second bar (`None` or 0 = no bar, 0.20.0).
     pub armor_pct: Option<u8>,
@@ -59,9 +59,16 @@ pub struct NameplateEntry {
     pub player_id: u32,
     /// Our map waypoint: drawn as a pin with its distance (0.20.0).
     pub waypoint: bool,
+    /// A player (drawn as a card even before their Player ID is known).
+    pub player: bool,
+    /// Team Deathmatch team-mate: cyan accent.
+    pub mate: bool,
+    /// Icon-atlas key of the player's round picture, drawn left of the name.
+    pub avatar_key: Option<u32>,
 }
 
-const BAR_ARMOR: Rgba = crate::theme::alpha(crate::theme::VL_OCEAN, 240);
+/// Armour bar ends (the Link gradient).
+const BAR_ARMOR: (Rgba, Rgba) = (crate::theme::alpha(crate::theme::VL_OCEAN, 240), crate::theme::alpha(crate::theme::VL_CYAN, 245));
 
 /// How strongly a plate is drawn at `dist_m`: full up close, down to 55% at the far limit.
 fn distance_alpha(dist_m: f32) -> u8 {
@@ -69,31 +76,57 @@ fn distance_alpha(dist_m: f32) -> u8 {
     (255.0 * (1.0 - 0.45 * k)).round() as u8
 }
 
-/// One stat bar: a dark rounded track with a thin rim, the fill with a lighter top half (a
-/// soft sheen), and the game's icon before it.
-#[allow(clippy::too_many_arguments)]
-fn stat_bar(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, row_h: f32, pct: u8, icon: u32, color: Rgba, a: u8, scale: f32) {
-    use crate::theme::fade;
-    let s = |v: f32| (v * scale).round();
-    let iw = b.push_icon_tinted(x, y, row_h, icon, fade(color, a));
-    let left = x + if iw > 0.0 { iw + s(4.0) } else { 0.0 };
-    let bw = (x + w - left).max(s(20.0)).round();
-    let bh = s(6.0).max(3.0);
-    let by = (y + (row_h - bh) * 0.5).round();
-    b.push_round_rect(left - 1.0, by - 1.0, bw + 2.0, bh + 2.0, (bh + 2.0) * 0.5, fade(Rgba::new(0, 0, 0, 150), a));
-    b.push_round_rect(left, by, bw, bh, bh * 0.5, fade(Rgba::new(255, 255, 255, 34), a));
-    let fill = (bw * f32::from(pct.min(100)) / 100.0).round();
-    if fill > 0.0 {
-        let fw = fill.max(bh);
-        b.push_round_rect(left, by, fw, bh, bh * 0.5, fade(color, a));
-        let sheen = Rgba::new(255, 255, 255, 60);
-        b.push_round_rect(left + 1.0, by + 1.0, (fw - 2.0).max(1.0), (bh * 0.4).round().max(1.0), bh * 0.25, fade(sheen, a));
-    }
+/// `c` moved `k` of the way to white.
+fn lighten(c: Rgba, k: f32) -> Rgba {
+    let m = |v: u8| (f32::from(v) + (255.0 - f32::from(v)) * k).round() as u8;
+    Rgba::new(m(c.r), m(c.g), m(c.b), c.a)
 }
 
-/// A player's info over their head, with no card behind it: an id chip and the name (a star for
-/// a friend), then a heart with the health bar and a shield with the armour bar. Text and bars
-/// carry their own shadow; it all fades with distance.
+/// Width of icon `key` drawn `h` px tall (0 without the icons file).
+fn icon_w(h: f32, key: u8) -> f32 {
+    crate::icons::icon_atlas().filter(|at| at.uv(u32::from(key)).is_some()).map_or(0.0, |at| (h * at.aspect(u32::from(key))).round())
+}
+
+/// Most quads one card can take besides its text.
+const CARD_FIXED_QUADS: usize = 30;
+
+/// One stat: the game's icon, a slim slanted bar (dark track, gradient fill) and its value.
+/// Returns the width used.
+#[allow(clippy::too_many_arguments)]
+fn stat(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, bar_w: f32, pct: u8, icon: u8, fill: (Rgba, Rgba), num_col: Rgba, px: f32, a: u8, scale: f32) -> f32 {
+    use crate::theme::fade;
+    let s = |v: f32| (v * scale).round();
+    let ih = s(11.0);
+    let mut cx = x;
+    let iw = b.push_icon_tinted(cx, (y + (h - ih) * 0.5).round(), ih, u32::from(icon), fade(fill.1, a));
+    if iw > 0.0 {
+        cx += iw + s(3.0);
+    }
+    let bh = s(5.0).max(3.0);
+    let by = (y + (h - bh) * 0.5).round();
+    b.push_skewed(cx, by, bar_w, bh, bh * 0.5, fade(Rgba::new(10, 9, 16, 190), a));
+    let fw = (bar_w * f32::from(pct.min(100)) / 100.0).round();
+    if fw > 0.0 {
+        b.push_hgradient(cx, by, fw.max(bh), bh, bh * 0.5, fade(fill.0, a), fade(fill.1, a), true);
+    }
+    cx += bar_w + s(4.0);
+    let v = pct.min(100).to_string();
+    let ext = b.atlas().measure_text(px, &v);
+    b.push_text(cx, (y + (h - ext.height) * 0.5).round(), px, &v, fade(num_col, a), true);
+    cx + ext.width - x
+}
+
+/// Width of [`stat`] for `pct`.
+fn stat_w(b: &QuadBuilder<'_>, bar_w: f32, pct: u8, icon: u8, px: f32, scale: f32) -> f32 {
+    let s = |v: f32| (v * scale).round();
+    let iw = icon_w(s(11.0), icon);
+    (if iw > 0.0 { iw + s(3.0) } else { 0.0 }) + bar_w + s(4.0) + b.atlas().measure_text(px, &pct.min(100).to_string()).width
+}
+
+/// A player's card over their head, with no box behind it, only a soft shadow so it reads over
+/// a bright sky and at night. Row 1: picture, Player ID chip (pink for a friend, cyan for a
+/// team-mate), bold name, friend star. Row 2: health and armour bars with their values.
+/// It all fades with distance.
 fn draw_player_card(b: &mut QuadBuilder<'_>, e: &NameplateEntry, ax: f32, ay: f32, font_px: f32, scale: f32) {
     // Names are drawn as written, never translated.
     let _raw = crate::i18n::raw();
@@ -101,43 +134,92 @@ fn draw_player_card(b: &mut QuadBuilder<'_>, e: &NameplateEntry, ax: f32, ay: f3
     use crate::theme::{self as t, fade};
     let a = distance_alpha(e.dist_m);
     let atlas = b.atlas();
-    let id = e.player_id.to_string();
-    let id_px = (font_px * 0.82).round();
-    let name = atlas.measure_text(font_px, &e.label);
-    let id_ext = atlas.measure_text(id_px, &id);
     let s = |v: f32| (v * scale).round();
     let gap = s(5.0);
-    let chip_h = (name.height + s(2.0)).round();
-    let chip_w = (id_ext.width + s(9.0)).round().max(chip_h);
-    let star = if e.friend { (name.height * 0.9).round() } else { 0.0 };
-    let row1_w = chip_w + gap + name.width + if e.friend { gap + star } else { 0.0 };
-    let bars: Vec<(u8, u32, Rgba)> = [
-        e.health_pct.map(|p| (p, u32::from(ui::HEART), health_bar_color(p))),
-        e.armor_pct.filter(|&p| p > 0).map(|p| (p, u32::from(ui::SHIELD), BAR_ARMOR)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let row_h = s(11.0);
-    let row_gap = s(3.0);
-    let bar_w = s(92.0);
-    let h = (chip_h + bars.len() as f32 * (row_h + row_gap)).round();
+    let accent = if e.friend { Some((t::VL_PINK, t::ON_WARM)) } else if e.mate { Some((t::VL_CYAN, t::ON_COOL)) } else { None };
+
+    // Row 1 sizes.
+    let name_px = (font_px * 1.08).round();
+    let name = atlas.measure_text(name_px, &e.label);
+    let row1_h = name.height.round();
+    let pic = e.avatar_key.map(|_| (row1_h + s(4.0)).round());
+    let id_px = (font_px * 0.72).round();
+    let num = (e.player_id != 0).then(|| e.player_id.to_string());
+    let chip_h = (row1_h * 0.86).round();
+    let chip_pad = s(6.0);
+    let id_tag_w = atlas.measure_text(id_px, "ID").width;
+    let chip_w = num.as_ref().map(|n| (chip_pad * 2.0 + id_tag_w + s(3.0) + atlas.measure_text(id_px, n).width).round());
+    // No chip: friends and mates still get a slanted accent tab.
+    let tab_w = if chip_w.is_none() && accent.is_some() { s(4.0).max(2.0) } else { 0.0 };
+    let star = if e.friend { (row1_h * 0.8).round() } else { 0.0 };
+    let row1_w = pic.map_or(0.0, |d| d + gap)
+        + chip_w.map_or(0.0, |w| w + gap)
+        + if tab_w > 0.0 { tab_w + gap } else { 0.0 }
+        + name.width
+        + if star > 0.0 { s(3.0) + star } else { 0.0 };
+
+    // Row 2 sizes.
+    let num_px = (font_px * 0.78).round();
+    let hp = e.health_pct.map(|p| p.min(100));
+    let ar = e.armor_pct.filter(|&p| p > 0).map(|p| p.min(100));
+    let (hp_bar, ar_bar, stat_gap) = (s(56.0), s(30.0), s(9.0));
+    let hp_w = hp.map_or(0.0, |p| stat_w(b, hp_bar, p, ui::HEART, num_px, scale));
+    let ar_w = ar.map_or(0.0, |p| stat_w(b, ar_bar, p, ui::SHIELD, num_px, scale));
+    let row2_w = hp_w + ar_w + if hp_w > 0.0 && ar_w > 0.0 { stat_gap } else { 0.0 };
+    let row2_h = if row2_w > 0.0 { atlas.measure_text(num_px, "0").height.round().max(s(11.0)) } else { 0.0 };
+    let row_gap = if row2_w > 0.0 { s(4.0) } else { 0.0 };
+
+    let h = row1_h + row_gap + row2_h;
     let top = (ay - h).round();
-    // Row 1: id chip, name, friend star.
+    let card_w = row1_w.max(row2_w);
+
+    // Soft shadow under the whole card.
+    let pad = s(7.0);
+    b.push_shadow((ax - card_w * 0.5 - pad).round(), top - s(3.0), (card_w + pad * 2.0).round(), h + s(6.0), s(14.0), s(14.0), 0.0, fade(Rgba::new(0, 0, 0, 92), a));
+
+    // Row 1.
     let mut cx = (ax - row1_w * 0.5).round();
-    b.push_round_rect(cx, top, chip_w, chip_h, s(5.0), fade(t::alpha(t::ACCENT, 150), a));
-    b.push_text((cx + (chip_w - id_ext.width) * 0.5).round(), (top + (chip_h - id_ext.height) * 0.5).round(), id_px, &id, fade(t::TEXT, a), false);
-    cx += chip_w + gap;
-    let name_col = if e.friend { COLOR_NAMEPLATE_FRIEND } else { COLOR_NAMEPLATE };
-    b.push_text(cx, (top + (chip_h - name.height) * 0.5).round(), font_px, &e.label, fade(name_col, a), true);
-    if e.friend {
-        b.push_icon_tinted((cx + name.width + gap).round(), (top + (chip_h - star) * 0.5).round(), star, u32::from(ui::STAR), fade(COLOR_NAMEPLATE_FRIEND, a));
+    if let (Some(d), Some(key)) = (pic, e.avatar_key) {
+        let py = (top + (row1_h - d) * 0.5).round();
+        b.push_round_rect(cx, py, d, d, d * 0.5, fade(t::alpha(t::SURFACE_TOKEN, 230), a));
+        let inset = scale.max(1.0).round();
+        b.push_icon_tinted(cx + inset, py + inset, d - inset * 2.0, key, fade(t::TEXT, a));
+        let ring = accent.map_or(Rgba::new(255, 255, 255, 150), |(c, _)| c);
+        b.push_outline(cx, py, d, d, d * 0.5, (1.5 * scale).max(1.0), fade(ring, a));
+        cx += d + gap;
     }
-    // Rows 2-3: icon + bar, centred under the name.
-    let mut ry = top + chip_h + row_gap;
-    for (pct, icon, color) in bars {
-        stat_bar(b, (ax - bar_w * 0.5).round(), ry, bar_w, row_h, pct, icon, color, a, scale);
-        ry += row_h + row_gap;
+    if let (Some(w), Some(n)) = (chip_w, num.as_deref()) {
+        let cy = (top + (row1_h - chip_h) * 0.5).round();
+        let (fill, tag, txt) = match accent {
+            Some((c, on)) => (c, t::alpha(on, 190), on),
+            None => (t::alpha(t::SURFACE_TOKEN, 215), t::TEXT_MUTED, t::TEXT),
+        };
+        b.push_skewed(cx, cy, w, chip_h, s(4.0), fade(fill, a));
+        let ty = (cy + (chip_h - atlas.measure_text(id_px, n).height) * 0.5).round();
+        b.push_text_slanted(cx + chip_pad, ty, id_px, "ID", fade(tag, a));
+        b.push_text_slanted(cx + chip_pad + id_tag_w + s(3.0), ty, id_px, n, fade(txt, a));
+        cx += w + gap;
+    }
+    if let (true, Some((c, _))) = (tab_w > 0.0, accent) {
+        b.push_skewed(cx, top + s(2.0), tab_w, row1_h - s(4.0), tab_w * 0.5, fade(c, a));
+        cx += tab_w + gap;
+    }
+    b.push_text(cx, top, name_px, &e.label, fade(COLOR_NAMEPLATE, a), true);
+    if star > 0.0 {
+        b.push_icon_tinted((cx + name.width + s(3.0)).round(), (top + (row1_h - star) * 0.5).round(), star, u32::from(ui::STAR), fade(t::VL_PINK, a));
+    }
+
+    // Row 2: health then armour, centred under the name.
+    let y2 = top + row1_h + row_gap;
+    let mut x2 = (ax - row2_w * 0.5).round();
+    if let Some(p) = hp {
+        let c = health_bar_color(p);
+        // Low health: number in red too.
+        let num_col = if p <= 25 { lighten(t::DANGER, 0.15) } else { t::TEXT };
+        x2 += stat(b, x2, y2, row2_h, hp_bar, p, ui::HEART, (c, lighten(c, 0.3)), num_col, num_px, a, scale) + stat_gap;
+    }
+    if let Some(p) = ar {
+        stat(b, x2, y2, row2_h, ar_bar, p, ui::SHIELD, BAR_ARMOR, t::TEXT, num_px, a, scale);
     }
 }
 
@@ -286,7 +368,11 @@ pub fn build_nameplate_quads(
             draw_waypoint_pin(&mut builder, entry, anchor_x, anchor_y, font_px, scale);
             continue;
         }
-        if entry.player_id != 0 {
+        if entry.player || entry.player_id != 0 {
+            // Skip a card that would not fit whole; a farther, shorter one still may.
+            if cap - builder.len() < entry.label.chars().count() + CARD_FIXED_QUADS {
+                continue;
+            }
             draw_player_card(&mut builder, entry, anchor_x, anchor_y, font_px, scale);
             continue;
         }
@@ -553,6 +639,77 @@ mod tests {
         assert_eq!(health_bar_color(80), BAR_GREEN);
         assert_eq!(health_bar_color(40), BAR_AMBER);
         assert_eq!(health_bar_color(10), BAR_RED);
+    }
+
+    /// Cards with every part: picture, a 10-digit ID, a long name, star, both bars.
+    fn full_card(i: usize) -> NameplateEntry {
+        NameplateEntry {
+            label: truncate_nameplate_label("PlayerWithAnExtremelyLongDisplayName"),
+            x_by_aspect: -1.5 + (i % 8) as f32 * 0.4,
+            ndc_y: -0.6 + (i / 8) as f32 * 0.4,
+            dist_m: 5.0 + i as f32,
+            health_pct: Some(100),
+            friend: true,
+            armor_pct: Some(100),
+            player_id: u32::MAX,
+            player: true,
+            avatar_key: Some(u32::from(crate::icons::ui::PERSON)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn full_card_fits_its_estimate_and_a_full_set_stays_in_budget() {
+        let atlas = FontAtlas::builtin();
+        let one = build_nameplate_quads(&[full_card(0)], &atlas, 1920, 1080, MAX_NAMEPLATE_QUADS);
+        assert!(!one.is_empty());
+        assert!(one.len() <= full_card(0).label.chars().count() + CARD_FIXED_QUADS, "{} quads", one.len());
+        let all: Vec<_> = (0..MAX_NAMEPLATES).map(full_card).collect();
+        for h in [720, 1080, 2160] {
+            let q = build_nameplate_quads(&all, &atlas, h * 16 / 9, h, MAX_NAMEPLATE_QUADS);
+            assert!(q.len() <= MAX_NAMEPLATE_QUADS);
+        }
+        // Id 0 still draws a card for a player (no chip), not the plain label.
+        let mut e = full_card(0);
+        e.player_id = 0;
+        let q = build_nameplate_quads(&[e], &atlas, 1920, 1080, MAX_NAMEPLATE_QUADS);
+        assert!(q.iter().any(|q| !q.is_shadowed_text()), "card shapes expected");
+    }
+
+    /// Renders sample cards over the night scene and a bright sky:
+    /// `cargo test -p vicelink-mp-ui --lib render_nameplate_previews -- --ignored`.
+    #[test]
+    #[ignore]
+    fn render_nameplate_previews() {
+        use crate::icons::IconAtlas;
+        use crate::preview::Canvas;
+        let dir = std::path::PathBuf::from(std::env::var("VICELINK_PREVIEW_DIR").unwrap_or_else(|_| "E:/MOD WORKS/GotTwoApplesMP-builds/previews-0.25.0/nameplates".into()));
+        std::fs::create_dir_all(&dir).expect("preview dir");
+        let icons = std::env::var("VICELINK_PREVIEW_ICONS").ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| IconAtlas::parse(&b));
+        crate::icons::set_icon_atlas(IconAtlas::with_banner(icons));
+        let icon_atlas = crate::icons::icon_atlas();
+        let atlas = FontAtlas::default_for_platform();
+        let p = |label: &str, x: f32, y: f32, d: f32| NameplateEntry { label: label.into(), x_by_aspect: x, ndc_y: y, dist_m: d, player: true, ..Default::default() };
+        let plates = vec![
+            NameplateEntry { health_pct: Some(82), armor_pct: Some(60), friend: true, player_id: 1234, avatar_key: Some(u32::from(crate::icons::ui::PERSON)), ..p("Kai", -1.2, 0.35, 8.0) },
+            NameplateEntry { health_pct: Some(18), player_id: 87, ..p("Remy", -0.2, 0.35, 12.0) },
+            NameplateEntry { health_pct: Some(46), armor_pct: Some(100), mate: true, player_id: 5, ..p("Lumi", 0.8, 0.35, 15.0) },
+            NameplateEntry { health_pct: Some(100), ..p("Nova", -1.2, -0.15, 20.0) },
+            NameplateEntry { mate: true, ..p("Ivo", -0.2, -0.15, 22.0) },
+            NameplateEntry { health_pct: Some(64), armor_pct: Some(25), player_id: 40213, ..p(&truncate_nameplate_label("Captain_Sunset_Drive_Roleplay"), 0.8, -0.15, 90.0) },
+        ];
+        let (w, h) = (1920u32, 1080u32);
+        let quads = build_nameplate_quads(&plates, &atlas, w, h, MAX_NAMEPLATE_QUADS);
+        println!("{} quads", quads.len());
+        let mut night = Canvas::scene(w, h);
+        night.draw(&quads, &atlas, icon_atlas.as_deref());
+        std::fs::write(dir.join("cards-night.png"), night.png()).expect("write png");
+        // A bright sky: one full-screen fill under the cards.
+        let mut sky = Canvas::scene(w, h);
+        let fill = QuadInstance::rect(0.0, 0.0, w as f32, h as f32, atlas.white_uv(), Rgba::new(204, 222, 242, 255));
+        sky.draw(&[fill], &atlas, None);
+        sky.draw(&quads, &atlas, icon_atlas.as_deref());
+        std::fs::write(dir.join("cards-bright-sky.png"), sky.png()).expect("write png");
     }
 
     #[test]

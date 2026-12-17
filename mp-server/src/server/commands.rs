@@ -50,14 +50,15 @@ const STAFF_HELP: [(u32, &str); 18] = [
     (perm::SERVER_CONTROL, "/restart [seconds] [reason]   /shutdown [seconds] [reason]   /cancel   /mods   /mods on|off <name>"),
 ];
 
-/// Checks a ticket against the list service; returns the account id (`fluxer:<sub>`) and the
-/// Fluxer name it vouches for.
-pub type TicketVerifier = std::sync::Arc<dyn Fn(&str, &str) -> Result<(String, String), String> + Send + Sync>;
+/// Checks a ticket against the list service; returns the account id (`fluxer:<sub>`), the
+/// Fluxer name it vouches for and the account picture's hash (if any).
+pub type TicketVerifier = std::sync::Arc<dyn Fn(&str, &str) -> Result<Verified, String> + Send + Sync>;
+pub type Verified = (String, String, Option<String>);
 
 /// `/auth` checks in flight. Each runs on its own short thread so the tick never waits on
 /// the network; results come back through the channel and are applied in `tick`.
-/// A finished check: player id, name at ask time, `(account id, Fluxer name)` or why not.
-type CheckResult = (u16, String, Result<(String, String), String>);
+/// A finished check: player id, name at ask time, `(account id, Fluxer name, picture)` or why not.
+type CheckResult = (u16, String, Result<Verified, String>);
 
 pub struct AccountChecks {
     tx: std::sync::mpsc::Sender<CheckResult>,
@@ -73,7 +74,7 @@ impl Default for AccountChecks {
 }
 
 /// `POST {accounts_url}/v1/auth/verify` (see `cloud/src/index.js`).
-fn verify_ticket_http(accounts_url: &str, ticket: &str) -> Result<(String, String), String> {
+fn verify_ticket_http(accounts_url: &str, ticket: &str) -> Result<Verified, String> {
     let master = crate::heartbeat::parse_master_url(accounts_url)?;
     let body = format!("{{\"ticket\":\"{ticket}\"}}");
     let (status, resp) = crate::heartbeat::http_request(&master, "POST", "/v1/auth/verify", &[], Some(&body))?;
@@ -81,7 +82,10 @@ fn verify_ticket_http(accounts_url: &str, ticket: &str) -> Result<(String, Strin
         200 => {
             let id = json_str_field(&resp, "account_id").filter(|id| valid_account_id(id));
             let name = json_str_field(&resp, "name");
-            id.zip(name).ok_or_else(|| "the list service sent no account id or name".to_owned())
+            // Anything but 64 lowercase hex digits is no picture (it becomes a URL path on mods).
+            let avatar = json_str_field(&resp, "avatar").filter(|h| crate::session_events::valid_avatar_hash(h));
+            let (id, name) = id.zip(name).ok_or_else(|| "the list service sent no account id or name".to_owned())?;
+            Ok((id, name, avatar))
         }
         401 => Err("ticket is not valid or was already used".to_owned()),
         other => Err(format!("list service answered HTTP {other}")),
@@ -409,7 +413,7 @@ impl Server {
             // The id may belong to someone else by now: only the same player gets it.
             let Some(c) = self.clients.iter_mut().find(|c| c.id == id && c.name == asked_as) else { continue };
             match result {
-                Ok((account_id, account)) => {
+                Ok((account_id, account, avatar)) => {
                     // Also drop bidi/zero-width marks, which `is_control` lets through.
                     let account: String = clean(&account)
                         .chars()
@@ -419,6 +423,7 @@ impl Server {
                     self.cfg.logger.info(format!("[account] {asked_as} (id={id}) verified as Fluxer {account}"));
                     c.account = Some(account.clone());
                     c.account_id = Some(account_id.clone());
+                    c.avatar = avatar.clone();
                     // A ban on the account holds whatever name they joined with.
                     if let Some(ban) = self.bans.find(&[&account_id], None, unix_now()) {
                         self.cfg.logger.warn(format!("[account] {asked_as} (id={id}) is banned (ban #{} {})", ban.id, ban.how_long()));
@@ -426,6 +431,9 @@ impl Server {
                         continue;
                     }
                     out.extend(self.tell(id, &format!("Account verified: {account}"), now));
+                    if let Some(hash) = avatar {
+                        out.extend(self.tell_player_avatar(id, &hash, now));
+                    }
                     out.extend(self.econ_attach(id, now));
                     out.extend(self.number_attach(id, now));
                     out.extend(self.send_role(id, now));
@@ -1410,7 +1418,7 @@ mod tests {
     fn worker_verifies_a_ticket_once() {
         let Ok(base) = std::env::var("VICELINK_WORKER_URL") else { return };
         let ticket = std::fs::read_to_string(std::env::temp_dir().join("g2mp_ticket.txt")).unwrap();
-        assert_eq!(super::verify_ticket_http(&base, ticket.trim()).map(|(_, n)| n).as_deref(), Ok("Tide"));
+        assert_eq!(super::verify_ticket_http(&base, ticket.trim()).map(|(_, n, _)| n).as_deref(), Ok("Tide"));
         assert!(super::verify_ticket_http(&base, ticket.trim()).is_err());
     }
 

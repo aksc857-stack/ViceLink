@@ -316,6 +316,8 @@ fn init_main() {
     let blank = vec![0u8; crate::news::IMAGE_BYTES];
     let blank_logos = vec![0u8; (vicelink_mp_ui::icons::LOGO_SHEET_W * vicelink_mp_ui::icons::LOGO_SHEET_H * 4) as usize];
     let atlas = atlas.with_logo_sheet(&blank_logos).expect("blank logo sheet has its exact size");
+    let blank_avatars = vec![0u8; (vicelink_mp_ui::icons::AVATAR_SHEET_W * vicelink_mp_ui::icons::AVATAR_SHEET_H * 4) as usize];
+    let atlas = atlas.with_avatar_sheet(&blank_avatars).expect("blank picture sheet has its exact size");
     vicelink_mp_ui::icons::set_icon_atlas(atlas.with_news_image(&blank).expect("blank news picture has its exact size"));
 
     // 3. Load or create `mp.ini`.
@@ -679,6 +681,7 @@ fn run_ui_input_loop(
     let mut overlays_were_animating = false;
     let mut phone_published: Option<Instant> = None;
     let mut phone_live = false;
+    let mut phone_key_was = false;
     let mut anim_timer = AnimTimer::default();
     let mut key_capture = input::KeyCapture::default();
 
@@ -899,7 +902,7 @@ fn run_ui_input_loop(
         }
 
         // One more redraw after the last one ends, so it leaves the screen.
-        let animating = crate::toasts::animating() || crate::duel::animating(now_duel) || crate::race::animating(now_duel) || crate::tdm::animating(now_duel);
+        let animating = crate::phone::apps::animating(now_duel) || crate::toasts::animating() || crate::duel::animating(now_duel) || crate::race::animating(now_duel) || crate::tdm::animating(now_duel);
         if animating || overlays_were_animating {
             ctrl.refresh_hud();
         }
@@ -939,7 +942,7 @@ fn run_ui_input_loop(
                 hub,
                 ctrl.config.menu_key,
                 ctrl.config.pad_combo,
-                ctrl.ui.menu.is_open(),
+                ctrl.ui.menu.is_open() || crate::phone::apps::is_open(),
             );
             let mut step_fx = ctrl.step_held(digital, now_ms);
 
@@ -980,7 +983,14 @@ fn run_ui_input_loop(
             fx.account_action = mfx.account_action;
         }
 
-        // The phone apps (0.25.0): what they show, and their choices done as the menu does them.
+        // The phone (0.25.0): there while connected; its key; what it shows, and its choices done
+        // as the menu does them.
+        crate::phone::apps::set_live(ctrl.connected());
+        let phone_down = ctrl.config.phone_key != 0 && input::key_down(ctrl.config.phone_key as i32) && input::foreground_is_our_process();
+        if (phone_down && !phone_key_was) || crate::phone::apps::take_game_button() {
+            ctrl.toggle_phone();
+        }
+        phone_key_was = phone_down;
         if crate::phone::apps::live() != phone_live {
             phone_live = !phone_live;
             ctrl.sync_phone_pages();
@@ -1285,6 +1295,14 @@ fn run_ui_input_loop(
             renderer().set_server_logos(generation, sheet);
         }
         ctrl.set_logos_uploaded(renderer().server_logos_uploaded());
+        // Players' pictures (0.25.0): bounded fetches; an unreachable list only means no pictures.
+        for line in crate::avatars::pump(&ctrl.config.master_url) {
+            logger.warn(line);
+        }
+        if let Some((generation, sheet)) = crate::avatars::take_sheet() {
+            renderer().set_avatars(generation, sheet);
+        }
+        crate::avatars::set_uploaded(renderer().avatars_uploaded());
         static FONT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !FONT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             logger.info(format!("[ui] menu font: {}", vicelink_mp_ui::font::FontAtlas::last_source()));
@@ -1572,7 +1590,7 @@ fn run_ui_input_loop(
 
         // Sync HookHub input suppression flags & D3D12 overlay state (no-op if unchanged).
         sync_suppression_flags(
-            ctrl.ui.menu.is_open(),
+            ctrl.ui.menu.is_open() || crate::phone::apps::is_open(),
             ctrl.ui.is_typing_text() || ctrl.is_binding(),
         );
         r.sync_state(&ctrl.ui);

@@ -325,10 +325,6 @@ impl SessionDriver {
         if let Some(gt) = game {
             // The server's money in the game's wallet, or the story's back (0.25.0).
             crate::wallet::tick(gt, title_base, now);
-            // Vice Link's apps in the game's phone (0.25.0), while connected and turned on.
-            crate::phone::pool::set_title(title_base);
-            let on = crate::phone::apps::enabled() && self.queues.is_some();
-            crate::safety::guard("phone", || crate::phone::apps::tick(on));
         }
 
         let Some(queues) = self.queues.as_ref() else {
@@ -394,6 +390,7 @@ impl SessionDriver {
                         crate::wallet::on_connected(welcome.negotiated_caps & vicelink_mp_proto::caps::WALLET != 0);
                         crate::calls::on_connected(welcome.negotiated_caps & vicelink_mp_proto::caps::WALLET != 0);
                         crate::player_ids::reset(welcome.negotiated_caps & vicelink_mp_proto::caps::WALLET != 0);
+                        crate::avatars::reset();
                         crate::duel::on_connected(
                             welcome.player_id,
                             welcome.negotiated_caps & vicelink_mp_proto::caps::DUEL != 0,
@@ -432,6 +429,7 @@ impl SessionDriver {
                         crate::economy::reset();
                         crate::calls::reset();
                         crate::player_ids::reset(false);
+                        crate::avatars::reset();
                         crate::staff::reset();
                         crate::gate::reset();
                         let was_coop = crate::coop::active();
@@ -479,6 +477,7 @@ impl SessionDriver {
                     reason,
                 } => {
                     crate::player_ids::forget(player_id);
+                    crate::avatars::forget(player_id);
                     crate::resources::on_player(false, player_id, &name);
                     if let Some(change) = self.session.on_player_left(player_id, name, reason) {
                         self.registry.on_roster_change(&change, &self.session.roster);
@@ -568,6 +567,10 @@ impl SessionDriver {
                     }
                     if let vicelink_mp_server::SessionEvent::PlayerNumber { player, number } = notice {
                         crate::player_ids::set(player, number);
+                        continue;
+                    }
+                    if let vicelink_mp_server::SessionEvent::PlayerAvatar { player, hash } = &notice {
+                        crate::avatars::set(*player, hash);
                         continue;
                     }
                     if crate::calls::on_notice(&notice, &name, now) {

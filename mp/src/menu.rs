@@ -153,10 +153,11 @@ pub enum BindTarget {
     InteractKey,
     DuelAcceptKey,
     DuelDeclineKey,
+    PhoneKey,
 }
 
 impl BindTarget {
-    const ALL: [BindTarget; 5] = [Self::MenuKey, Self::ChatKey, Self::InteractKey, Self::DuelAcceptKey, Self::DuelDeclineKey];
+    const ALL: [BindTarget; 6] = [Self::MenuKey, Self::ChatKey, Self::InteractKey, Self::DuelAcceptKey, Self::DuelDeclineKey, Self::PhoneKey];
 
     /// Its row on the Settings page.
     fn row(self) -> &'static str {
@@ -166,6 +167,7 @@ impl BindTarget {
             Self::InteractKey => "settings_interact_key",
             Self::DuelAcceptKey => "settings_duel_accept_key",
             Self::DuelDeclineKey => "settings_duel_decline_key",
+            Self::PhoneKey => "settings_phone_key",
         }
     }
 
@@ -176,6 +178,7 @@ impl BindTarget {
             Self::InteractKey => &mut c.interact_key,
             Self::DuelAcceptKey => &mut c.duel_accept_key,
             Self::DuelDeclineKey => &mut c.duel_decline_key,
+            Self::PhoneKey => &mut c.phone_key,
         }
     }
 }
@@ -607,6 +610,16 @@ impl MpMenuController {
             self.ui.set_menu_placement(self.config.menu_placement());
             self.set_item_label("settings", "settings_ui_move", "Move menu");
         }
+        // The phone takes the keys while it is out; the menu key puts it away and opens the menu.
+        if crate::phone::apps::is_open() && !self.ui.menu.is_open() {
+            if matches!(event, InputEvent::ToggleOpen) {
+                crate::phone::apps::close(std::time::Instant::now());
+            } else {
+                crate::phone::apps::input(&event);
+                self.refresh_hud();
+                return MenuSideEffects::default();
+            }
+        }
         if matches!(event, InputEvent::ToggleOpen) && !self.ui.menu.is_open() && self.driving_blocks_menu() {
             return MenuSideEffects::default();
         }
@@ -648,6 +661,26 @@ impl MpMenuController {
         }
         self.refresh_hud();
         fx
+    }
+
+    pub fn connected(&self) -> bool {
+        self.session.is_connected()
+    }
+
+    /// The phone key: takes the phone out or puts it away (not over the menu, not while driving:
+    /// it would take the car's controls away).
+    pub fn toggle_phone(&mut self) {
+        let now = std::time::Instant::now();
+        if self.ui.menu.is_open() || self.ui.is_typing_text() {
+            return;
+        }
+        if !crate::phone::apps::is_open() && crate::input::DRIVING.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::toasts::push(crate::toasts::ToastKind::Info, "Stop the car to use the phone", now);
+            return;
+        }
+        if crate::phone::apps::toggle(now) {
+            self.refresh_hud();
+        }
     }
 
     /// The menu stays shut while we drive (0.24.0): it would take the car's controls away. Says
@@ -1130,7 +1163,7 @@ impl MpMenuController {
                 outside_s: tdm.as_ref().and_then(|h| h.outside_ms).map(|ms| ms / 1000),
             });
             // "[G]  Name" while the crosshair is on someone (not mid-duel, not in the menu).
-            let prompt = (self.config.interact_key != 0 && !self.ui.menu.is_open() && crate::duel::opponent().is_none())
+            let prompt = (self.config.interact_key != 0 && !self.ui.menu.is_open() && !crate::phone::apps::is_open() && crate::duel::opponent().is_none())
                 .then(crate::sync::markers::aimed_player)
                 .flatten()
                 .and_then(|id| self.session.roster.iter().find(|p| p.id == id))
@@ -1143,7 +1176,11 @@ impl MpMenuController {
                 .with_duel(duel, prompt)
                 .with_race(race)
                 .with_tdm(tdm)
-                .with_announcement(crate::toasts::announcement(now));
+                .with_announcement(crate::toasts::announcement(now))
+                .with_phone(crate::phone::apps::view(
+                    now,
+                    &crate::phone::apps::PhoneKeys { phone: crate::config::vk_display_name(self.config.phone_key), select: "Enter".into(), back: "Esc".into() },
+                ));
             let hud = hud.with_server_notice(notice, notice_ms);
             self.ui.set_hud(match status {
                 Some(s) => hud.with_status(s),
@@ -1623,11 +1660,6 @@ impl MpMenuController {
                 }
                 "settings_free_tools" => {
                     self.config.free_tools = value;
-                    fx.save_config = true;
-                }
-                "settings_phone_apps" => {
-                    self.config.phone_apps = value;
-                    crate::phone::apps::set_enabled(value);
                     fx.save_config = true;
                 }
                 "settings_mod_sounds" => {
@@ -2624,7 +2656,7 @@ fn build_mp_menu(
             ),
             MenuItem::choice("settings_invite_sound", "1v1 Invite Sound (plays when picked)", crate::sound::choice_labels(), usize::from(config.invite_sound)),
             MenuItem::toggle("settings_mod_sounds", "Vice Link Sounds", config.mod_sounds),
-            MenuItem::toggle("settings_phone_apps", "Apps in the Game's Phone", config.phone_apps),
+            MenuItem::choice("settings_phone_key", "Phone Key", vec![vk_display_name(config.phone_key)], 0),
             MenuItem::choice(
                 "settings_pad_combo",
                 "Controller Menu Combo",
@@ -2654,6 +2686,7 @@ fn build_mp_menu(
                         ("settings_interact_key", ui::PERSON),
                         ("settings_duel_accept_key", ui::CHECK),
                         ("settings_duel_decline_key", ui::CROSS),
+                        ("settings_phone_key", ui::BRIEF),
                         ("settings_pad_combo", ui::GAMEPAD),
                     ],
                 ),

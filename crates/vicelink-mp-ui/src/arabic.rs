@@ -244,6 +244,24 @@ pub fn visual(text: &str, rtl: Option<bool>) -> Cow<'_, str> {
             }
         };
     }
+    // Separators inside a number ("1,250.5", "12:30") and signs on it ("$12", "50%") stay with it
+    // (Unicode's W4/W5), so "$1,250,000" never breaks into reversed pieces.
+    for i in 0..n {
+        if cls[i] != Class::N {
+            continue;
+        }
+        let num = |j: Option<usize>| j.filter(|&j| j < n && cls[j] == Class::Num);
+        let (prev, next) = (num(i.checked_sub(1)), num(Some(i + 1)));
+        let c = shaped[i];
+        let joins = match c {
+            ',' | '.' | ':' | '/' => prev.and(next),
+            '$' | '%' | '+' | '-' | '#' | '€' | '£' => next.or(prev),
+            _ => None,
+        };
+        if let Some(j) = joins {
+            levels[i] = levels[j];
+        }
+    }
     // Spaces at the end of the line keep the paragraph's level (Unicode's L1).
     for i in (0..n).rev() {
         if shaped[i].is_whitespace() {
@@ -294,6 +312,14 @@ pub fn atlas_chars() -> Vec<char> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn numbers_with_separators_stay_whole_in_arabic() {
+        for (text, num) in [("البنك $1,250,000", "$1,250,000"), ("الوقت 12:30", "12:30"), ("خصم 50%", "50%"), ("المال $12,450 والبنك $20", "$12,450")] {
+            let v = visual(text, Some(true));
+            assert!(v.contains(num), "{text} -> {v}");
+        }
+    }
+
     use super::*;
 
     fn hex(s: &str) -> Vec<u32> {

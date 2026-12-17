@@ -161,6 +161,8 @@ pub struct Client {
     pub account: Option<String>,
     /// Account id behind [`Self::account`] (`fluxer:<sub>`): what is saved under, not the name (0.20.0).
     pub account_id: Option<String>,
+    /// SHA-256 of the account's picture at the list service (0.25.0), checked to be 64 hex digits.
+    pub avatar: Option<String>,
     /// This player's number on this server and the key it is kept under ([`numbers`]).
     pub number: Option<u32>,
     pub number_key: Option<String>,
@@ -938,6 +940,7 @@ impl Server {
             login_failures: 0,
             account: None,
             account_id: None,
+            avatar: None,
             number: None,
             number_key: None,
             last_report: None,
@@ -3560,7 +3563,7 @@ mod tests {
         let t0 = Instant::now();
         let cfg = Config { admin_password: "s3cret".into(), accounts_url: "https://list.example.workers.dev".into(), ..Config::default() };
         let mut srv = Server::new(cfg, t0);
-        srv.account_checks.verifier = std::sync::Arc::new(|_: &str, _: &str| Ok(("fluxer:77".into(), "Evader".into())));
+        srv.account_checks.verifier = std::sync::Arc::new(|_: &str, _: &str| Ok(("fluxer:77".into(), "Evader".into(), None)));
         let _ = srv.on_datagram(addr(1), &hello_bytes(1, "Boss"), t0);
         let out = srv.on_datagram(addr(1), &chat_pkt(2, 0, "/login s3cret"), t0);
         assert_eq!(role_ev(&out, 1), Some((role::ADMIN, perm::ALL & !perm::STAFF & !perm::SERVER_CONTROL)));
@@ -3935,7 +3938,7 @@ mod tests {
         let mut srv = Server::new(cfg, t0);
         srv.account_checks.verifier = std::sync::Arc::new(|url: &str, ticket: &str| {
             assert_eq!(url, "https://list.example.workers.dev");
-            if ticket == "a".repeat(32) { Ok(("fluxer:123".into(), "Tide\u{202E} Fluxer".into())) } else { Err("ticket is not valid".into()) }
+            if ticket == "a".repeat(32) { Ok(("fluxer:123".into(), "Tide\u{202E} Fluxer".into(), None)) } else { Err("ticket is not valid".into()) }
         });
         let _ = srv.on_datagram(addr(1), &hello_bytes(1, "Tide"), t0);
         let _ = srv.on_datagram(addr(2), &hello_bytes(2, "Bob"), t0);

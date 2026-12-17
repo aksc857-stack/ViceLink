@@ -156,6 +156,9 @@ pub enum SessionEvent {
     SavedAmmo { ammo: Vec<(u32, i32)> },
     /// Player `player`'s Player ID on this server (0.25.0, to mods that sent `/phone`).
     PlayerNumber { player: u16, number: u32 },
+    /// Player `player`'s account picture (0.25.0, to mods that sent `/phone`): the SHA-256 of
+    /// the PNG the list service keeps at `/v1/avatar/{hash}`.
+    PlayerAvatar { player: u16, hash: String },
     /// A phone call (0.25.0, to mods that sent `/phone`): its state ([`call_state`]) with `with`;
     /// `reason` says why it ended.
     Call { state: u8, with: u16, reason: String },
@@ -624,6 +627,15 @@ pub mod call_state {
 
 pub fn encode_player_number(player: u16, number: u32) -> EventPayload {
     EventPayload::Chat { text: format!("{PREFIX}PN:{player}:{number}") }
+}
+
+/// An account picture hash as the list service gives it: 64 lowercase hex digits.
+pub fn valid_avatar_hash(h: &str) -> bool {
+    h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub fn encode_player_avatar(player: u16, hash: &str) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}PA:{player}:{hash}") }
 }
 
 pub fn encode_call(state: u8, with: u16, reason: &str) -> EventPayload {
@@ -1274,6 +1286,10 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
             let (p, n) = body.split_once(':')?;
             Some(SessionEvent::PlayerNumber { player: p.parse().ok()?, number: n.parse().ok().filter(|&n| n > 0)? })
         }
+        "PA" => {
+            let (p, h) = body.split_once(':')?;
+            Some(SessionEvent::PlayerAvatar { player: p.parse().ok()?, hash: h.to_owned() }).filter(|_| valid_avatar_hash(h))
+        }
         "PC" => {
             let mut f = body.splitn(3, ':');
             let state = f.next()?.parse().ok().filter(|s| *s <= call_state::TALKING)?;
@@ -1478,6 +1494,17 @@ mod tests {
 
     fn server_ev(payload: EventPayload) -> ReliableEvent {
         ReliableEvent { event_seq: 0, sender_id: 0, payload }
+    }
+
+    #[test]
+    fn player_avatar_round_trips_and_bad_hashes_are_dropped() {
+        let d = |p| decode_session_event(&server_ev(p));
+        let h = "0123456789abcdef".repeat(4);
+        assert_eq!(d(encode_player_avatar(7, &h)), Some(SessionEvent::PlayerAvatar { player: 7, hash: h.clone() }));
+        for bad in [h.to_uppercase(), h[..63].to_owned(), format!("{h}0"), format!("{}g", &h[..63]), "../x".into()] {
+            assert_eq!(d(encode_player_avatar(7, &bad)), None, "{bad}");
+        }
+        assert_eq!(d(EventPayload::Chat { text: format!("$VLMP:PA:x:{h}") }), None);
     }
 
     #[test]

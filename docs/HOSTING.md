@@ -243,7 +243,7 @@ Every line typed in the console (or written to `console.cmd`) runs as the owner,
 | `update-cancel` | Stop the update countdown |
 | `stop` | Clean stop at once, no countdown |
 
-`<player>` is a name, a player number (`17` or `No.17`, shown in `/players`) or `#` and the session id.
+`<player>` is a name, a Player ID (`17` or `ID17`, shown in `/players`) or `#` and the session id.
 
 Staff in game use the same commands with `/` in front (`/ban 17 7d spam`), as far as their role allows. `/help` shows each player only what they may do.
 

@@ -116,6 +116,21 @@ pub const LOGO_CELLS: u32 = 128;
 pub const LOGO_SHEET_W: u32 = LOGO_CELL * LOGO_COLS;
 pub const LOGO_SHEET_H: u32 = LOGO_CELL * (LOGO_CELLS / LOGO_COLS);
 
+/// Players' pictures (0.25.0): one sheet of [`AVATAR_CELLS`] round squares of [`AVATAR_CELL`] px,
+/// filled while the game runs; square `i` is drawn with key `AVATAR_KEY + i`.
+pub const AVATAR_SHEET_KEY: u32 = 0x1_0003;
+pub const AVATAR_KEY: u32 = 0x1_0400;
+pub const AVATAR_CELL: u32 = 96;
+const AVATAR_COLS: u32 = 8;
+pub const AVATAR_CELLS: u32 = 64;
+pub const AVATAR_SHEET_W: u32 = AVATAR_CELL * AVATAR_COLS;
+pub const AVATAR_SHEET_H: u32 = AVATAR_CELL * (AVATAR_CELLS / AVATAR_COLS);
+
+/// Where square `i` sits in the picture sheet (`[x, y]` in texels of the sheet).
+pub fn avatar_cell_origin(i: u32) -> [u32; 2] {
+    [(i % AVATAR_COLS) * AVATAR_CELL, (i / AVATAR_COLS) * AVATAR_CELL]
+}
+
 /// Where square `i` sits in the logo sheet (`[x, y]` in texels of the sheet).
 pub fn logo_cell_origin(i: u32) -> [u32; 2] {
     [(i % LOGO_COLS) * LOGO_CELL, (i / LOGO_COLS) * LOGO_CELL]
@@ -218,6 +233,22 @@ impl IconAtlas {
             let [x, y] = logo_cell_origin(i);
             a.keys.push(LOGO_KEY + i);
             a.rects.push([x, top + y, LOGO_CELL, LOGO_CELL]);
+        }
+        Some(a)
+    }
+
+    /// The atlas with the players' picture sheet added below (`None` unless `rgba` is exactly
+    /// [`AVATAR_SHEET_W`] x [`AVATAR_SHEET_H`] x 4 bytes); filled through the renderer.
+    pub fn with_avatar_sheet(self, rgba: &[u8]) -> Option<Self> {
+        if rgba.len() != (AVATAR_SHEET_W * AVATAR_SHEET_H * 4) as usize {
+            return None;
+        }
+        let mut a = self.append(AVATAR_SHEET_KEY, AVATAR_SHEET_W, AVATAR_SHEET_H, rgba);
+        let top = a.height - AVATAR_SHEET_H;
+        for i in 0..AVATAR_CELLS {
+            let [x, y] = avatar_cell_origin(i);
+            a.keys.push(AVATAR_KEY + i);
+            a.rects.push([x, top + y, AVATAR_CELL, AVATAR_CELL]);
         }
         Some(a)
     }
