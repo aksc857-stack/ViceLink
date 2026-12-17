@@ -72,14 +72,6 @@ struct State {
     /// The server reads `/dropkeys` and sends `$VLMP:EK` lines (`caps::ECONOMY_KEYS`).
     long_keys: bool,
     balance: (i64, i64),
-    /// The last balance change `(cash, bank)` and when it came, for the HUD.
-    changed: Option<(i64, i64, Instant)>,
-    /// When the money last had a reason to show (it changed, or the weapon in hand did).
-    money_shown: Option<Instant>,
-    /// The weapon in our hand last frame (`0` = none).
-    held: Option<u32>,
-    /// The money card was needed last frame.
-    card_needed: bool,
     grants: VecDeque<(u32, Vec<u32>)>,
     takes: VecDeque<u32>,
     drops: BTreeMap<u32, DropInfo>,
@@ -243,68 +235,6 @@ pub fn balance() -> Option<(i64, i64)> {
     with(|s| s.on.then_some(s.balance))
 }
 
-/// How long the money shows after it or the weapon in hand changes, the last part fading.
-const MONEY_SHOWN_MS: u128 = 6000;
-const MONEY_FADE_MS: u128 = 1000;
-
-/// The money's opacity `ms` after it had a reason to show (`0`: hidden).
-fn money_alpha(ms: u128) -> u8 {
-    let left = MONEY_SHOWN_MS.saturating_sub(ms);
-    (left.min(MONEY_FADE_MS) * 255 / MONEY_FADE_MS) as u8
-}
-
-/// The weapon in our hand this frame: a different one shows the money for a while.
-pub fn note_held_weapon(weapon: u32, now: Instant) {
-    with(|s| {
-        if s.held.is_some_and(|w| w != weapon) {
-            s.money_shown = Some(now);
-        }
-        s.held = Some(weapon);
-    });
-}
-
-/// How long the last change shows next to the money, the last part fading.
-const CHANGE_SHOWN: std::time::Duration = std::time::Duration::from_millis(5000);
-const CHANGE_FADE_MS: u128 = 1500;
-
-/// The HUD's money card: the balance and the last change while it shows; only while the game's
-/// own wallet can't show it (`wallet.rs`).
-pub fn money_view(now: Instant) -> Option<vicelink_mp_ui::MoneyView> {
-    let needed = crate::wallet::needs_own_card(now);
-    with(|s| {
-        if needed && !s.card_needed {
-            s.money_shown = Some(now); // shown at once when the card takes over
-        }
-        s.card_needed = needed;
-    });
-    card_view(now).filter(|_| needed)
-}
-
-fn card_view(now: Instant) -> Option<vicelink_mp_ui::MoneyView> {
-    with(|s| {
-        let alpha = s.money_shown.map_or(0, |at| money_alpha(now.saturating_duration_since(at).as_millis()));
-        (s.on && alpha > 0).then(|| vicelink_mp_ui::MoneyView {
-            cash: s.balance.0,
-            bank: s.balance.1,
-            alpha,
-            change: s.changed.and_then(|(dc, db, at)| {
-                let left = CHANGE_SHOWN.checked_sub(now.saturating_duration_since(at))?.as_millis();
-                Some((dc, db, (left.min(CHANGE_FADE_MS) * 255 / CHANGE_FADE_MS) as u8))
-            }),
-        })
-    })
-}
-
-#[cfg(test)]
-#[test]
-fn money_shows_for_a_while_then_fades() {
-    assert_eq!(money_alpha(0), 255);
-    assert_eq!(money_alpha(4999), 255);
-    assert!(money_alpha(5500) > 0 && money_alpha(5500) < 255, "fading in the last second");
-    assert_eq!(money_alpha(6000), 0);
-    assert_eq!(money_alpha(60_000), 0);
-}
-
 /// A line for the economy log from outside this module.
 pub fn note(line: String) {
     with(|s| s.notes.push(line));
@@ -328,13 +258,7 @@ pub fn on_notice(ev: &SessionEvent) -> bool {
     with(|s| {
         match ev {
             SessionEvent::Balance { cash, bank } => {
-                // Money lives on the server, not in the story wallet: the HUD shows it and the change.
-                if s.on && s.balance != (*cash, *bank) {
-                    s.changed = Some((cash.saturating_sub(s.balance.0), bank.saturating_sub(s.balance.1), Instant::now()));
-                }
-                if !s.on || s.balance != (*cash, *bank) {
-                    s.money_shown = Some(Instant::now()); // shown on joining and on every change
-                }
+                // Shown in the game's own wallet (`wallet.rs`, 0.25.0).
                 s.on = true;
                 s.balance = (*cash, *bank);
             }
@@ -745,28 +669,6 @@ mod tests {
 
     const PISTOL: u32 = 0x1B06_D571;
 
-    #[test]
-    fn the_hud_shows_the_balance_and_the_last_change_then_fades_it() {
-        reset();
-        assert!(card_view(Instant::now()).is_none(), "nothing before the server's balance");
-        on_notice(&SessionEvent::Balance { cash: 100, bank: 50 });
-        let v = card_view(Instant::now()).unwrap();
-        assert_eq!((v.cash, v.bank, v.change), (100, 50, None), "the first balance is not a change");
-        on_notice(&SessionEvent::Balance { cash: 600, bank: 30 });
-        let now = Instant::now();
-        assert_eq!(card_view(now).unwrap().change, Some((500, -20, 255)));
-        assert!(card_view(now + Duration::from_millis(4500)).unwrap().change.unwrap().2 < 255, "fading");
-        assert!(card_view(now + Duration::from_secs(6)).is_none(), "hidden again once nothing changed for 6 s");
-        // A different weapon in hand shows it again; the same one does not.
-        let later = now + Duration::from_secs(10);
-        note_held_weapon(PISTOL, later);
-        assert!(card_view(later).is_none(), "the first weapon seen is no change");
-        note_held_weapon(PISTOL, later);
-        assert!(card_view(later).is_none());
-        note_held_weapon(0, later);
-        assert_eq!(card_view(later).map(|v| v.alpha), Some(255), "putting it away shows the money");
-        reset();
-    }
     const KNIFE: u32 = 0x1111_0001;
     const BAT: u32 = 0x1111_0002;
     const LIVE: &dyn Fn(u64) -> bool = &|_| true;

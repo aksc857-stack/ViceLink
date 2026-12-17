@@ -1497,7 +1497,6 @@ impl SyncModule for PlayerSyncModule {
                 {
                     local.weapon_hash = 0;
                 }
-                crate::economy::note_held_weapon(local.weapon_hash, ctx.now);
                 let attack = crate::input::attack_input_down();
                 mark_local_shooting(&mut local, attack);
                 self.combat.local_attack = attack;

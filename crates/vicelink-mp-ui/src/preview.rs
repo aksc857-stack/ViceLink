@@ -404,7 +404,6 @@ mod tests {
             .with_duel(None, Some("E\tKai".into()));
         h.status.as_mut().unwrap().event = Some("Remy is now the host".into());
         h.announcement = Some(crate::model::Announcement { text: "Car meet at the pier in 5 minutes: bring your best ride, prizes for the top three".into(), alpha: 255, slide: 0 });
-        h.money = Some(crate::model::MoneyView { cash: 12_450, bank: 85_000, alpha: 255, change: Some((500, 0, 255)) });
         hud.set_hud(h);
         let plates = vec![
             NameplateEntry { label: "Kai".into(), x_by_aspect: -0.35, ndc_y: 0.05, dist_m: 12.0, health_pct: Some(82), friend: true, armor_pct: Some(60), player_id: 3, ..Default::default() },
@@ -413,11 +412,6 @@ mod tests {
             NameplateEntry { label: "Lumi".into(), x_by_aspect: 0.1, ndc_y: 0.2, dist_m: 30.0, health_pct: None, friend: false, ..Default::default() },
         ];
         v.push(("07-hud-live", hud, plates));
-        let mut spent = UiState::new();
-        let mut h = hud_base();
-        h.money = Some(crate::model::MoneyView { cash: 1_250, bank: 85_000, alpha: 255, change: Some((-200, 0, 255)) });
-        spent.set_hud(h);
-        v.push(("07c-money-spent", spent, vec![]));
 
         // Arabic (0.24.0): joined letters, right to left, Latin names and numbers inside.
         let mut ar = UiState::new();

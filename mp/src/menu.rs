@@ -1143,7 +1143,6 @@ impl MpMenuController {
                 .with_duel(duel, prompt)
                 .with_race(race)
                 .with_tdm(tdm)
-                .with_money(crate::economy::money_view(now))
                 .with_announcement(crate::toasts::announcement(now));
             let hud = hud.with_server_notice(notice, notice_ms);
             self.ui.set_hud(match status {
@@ -1836,9 +1835,6 @@ impl MpMenuController {
                     }
                     if !is_self {
                         base_label.push_str(&format_player_score(p.id));
-                    } else if let Some((cash, bank)) = crate::economy::balance() {
-                        // Our money on this server (0.14.0); /money in chat says the same.
-                        base_label.push_str(&format!(" \u{00B7} ${cash} \u{00B7} bank ${bank}"));
                     }
                     let ping = format_player_ping(&self.session, p).unwrap_or_default();
                     let id = player_item_id(p.id);

@@ -38,8 +38,6 @@ pub struct Hud {
     pub status: Option<StatusPill>,
     /// Server-update countdown banner at the top centre (0.15.0); see [`ServerNotice::view`].
     pub notice: Option<NoticeView>,
-    /// Online money, top right (0.20.0): the server's balance, not the story wallet.
-    pub money: Option<MoneyView>,
     /// A staff announcement (`/announce`), a large card at the top centre (0.20.0).
     pub announcement: Option<Announcement>,
 }
@@ -50,18 +48,6 @@ pub struct Announcement {
     pub text: String,
     pub alpha: u8,
     pub slide: u8,
-}
-
-/// Cash and bank from the server, and the last change while it fades (`alpha` 0..=255).
-/// Shown only for a while after the money or the weapon in hand changes (`alpha`, 0.20.0).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MoneyView {
-    pub cash: i64,
-    pub bank: i64,
-    /// The whole money display's opacity (fading out at the end).
-    pub alpha: u8,
-    /// `(cash change, bank change, alpha)` of the last balance change.
-    pub change: Option<(i64, i64, u8)>,
 }
 
 /// `$1,234,567` / `-$20`.
@@ -515,12 +501,6 @@ impl Hud {
     /// Same HUD with a staff announcement (0.20.0).
     pub fn with_announcement(mut self, a: Option<Announcement>) -> Self {
         self.announcement = a;
-        self
-    }
-
-    /// Same HUD with the online money (0.20.0).
-    pub fn with_money(mut self, money: Option<MoneyView>) -> Self {
-        self.money = money;
         self
     }
 
