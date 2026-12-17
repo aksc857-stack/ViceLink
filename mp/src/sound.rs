@@ -271,73 +271,6 @@ fn wav_bytes(pcm: &[i16]) -> Vec<u8> {
     w
 }
 
-/// How a match ended, for [`result`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Won,
-    Lost,
-    Draw,
-}
-
-/// Notes as (frequency Hz, start s, length s), mixed into one bell-like WAV at medium volume.
-fn notes_wav(notes: &[(f32, f32, f32)], bright: f32) -> Vec<u8> {
-    let end = notes.iter().map(|n| n.1 + n.2).fold(0.0f32, f32::max) + 0.05;
-    let len = (RATE as f32 * end) as usize;
-    let mut pcm = Vec::with_capacity(len);
-    for i in 0..len {
-        let t = i as f32 / RATE as f32;
-        let mut v = 0.0f32;
-        for &(f, start, dur) in notes {
-            if t >= start && t < start + dur {
-                let u = t - start;
-                // Quick attack, a decay over the note's length, a short fade at its very end.
-                let env = (u / 0.008).min(1.0) * (-u * 3.0 / dur).exp() * ((start + dur - t) / 0.03).min(1.0);
-                let w = std::f32::consts::TAU * f * u;
-                v += env * (w.sin() + bright * (2.0 * w).sin() + 0.5 * bright * (3.0 * w).sin());
-            }
-        }
-        pcm.push((v * 0.16 * 32767.0).clamp(-32768.0, 32767.0) as i16);
-    }
-    wav_bytes(&pcm)
-}
-
-fn result_wav(outcome: Outcome) -> &'static [u8] {
-    static WON: OnceLock<Vec<u8>> = OnceLock::new();
-    static LOST: OnceLock<Vec<u8>> = OnceLock::new();
-    static DRAW: OnceLock<Vec<u8>> = OnceLock::new();
-    match outcome {
-        // C major rising, the last C held with its octave: a fanfare.
-        Outcome::Won => WON.get_or_init(|| {
-            notes_wav(&[(523.25, 0.0, 0.18), (659.25, 0.11, 0.18), (783.99, 0.22, 0.2), (1046.5, 0.34, 0.9), (523.25, 0.34, 0.9), (2093.0, 0.36, 0.5)], 0.35)
-        }),
-        // C minor falling, slower and darker.
-        Outcome::Lost => LOST.get_or_init(|| notes_wav(&[(392.0, 0.0, 0.3), (311.13, 0.22, 0.3), (261.63, 0.44, 0.9), (130.81, 0.44, 0.9)], 0.15)),
-        // The same note twice, then a fifth that does not resolve.
-        Outcome::Draw => DRAW.get_or_init(|| notes_wav(&[(659.25, 0.0, 0.2), (659.25, 0.18, 0.2), (987.77, 0.36, 0.7)], 0.25)),
-    }
-}
-
-/// Plays the end-of-match sound (win, loss, draw; returns at once). `false` when Windows could
-/// not start it.
-pub fn result(outcome: Outcome) -> bool {
-    play_wav(result_wav(outcome))
-}
-
-fn play_wav(wav: &'static [u8]) -> bool {
-    #[cfg(not(windows))]
-    {
-        let _ = wav;
-        true
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
-        // SAFETY: with SND_MEMORY the "name" is a pointer to a complete WAV image; the bytes live
-        // in a static for the life of the process, so async playback never reads freed memory.
-        unsafe { PlaySoundW(wav.as_ptr().cast(), std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) != 0 }
-    }
-}
-
 /// Plays the invite chime (returns at once). `false` when Windows could not start it.
 pub fn chime() -> bool {
     #[cfg(not(windows))]
@@ -355,17 +288,6 @@ pub fn chime() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn result_sounds_are_whole_wavs_and_not_too_loud() {
-        for o in [Outcome::Won, Outcome::Lost, Outcome::Draw] {
-            let w = result_wav(o);
-            assert_eq!(&w[..4], b"RIFF");
-            assert_eq!(u32::from_le_bytes(w[4..8].try_into().unwrap()) as usize, w.len() - 8);
-            let peak = w[44..].chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs()).max().unwrap();
-            assert!(peak > 3000 && peak < 32767, "{o:?} peak {peak}: heard, never clipped");
-        }
-    }
 
     #[test]
     fn choices_cover_the_chime_and_every_game_sound() {
