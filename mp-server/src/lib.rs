@@ -27,6 +27,7 @@ pub mod resources;
 pub mod scripts;
 pub mod report;
 pub mod run_log;
+pub mod safety;
 pub mod server;
 pub mod server_key;
 pub mod session_events;
@@ -568,10 +569,23 @@ fn serve(
             Err(e) => logger.debug(format!("Not sent to {}: {e}", d.0)),
         }
     };
+    // Safety valve (0.25.0): a message or tick that panics is skipped and logged; the loop goes on.
+    safety::install();
+    let packet_faults = std::cell::Cell::new(0u64);
+    let mut tick_faults = 0u64;
     // One datagram in: the secure layer opens it for the session loop or answers it itself.
     let on_wire = |src: SocketAddr, bytes: &[u8], now: Instant, server: &mut Server, secure: &mut ServerEndpoint| -> Vec<Datagram> {
         match secure.on_datagram(src, bytes, now) {
-            ServerInbound::Deliver(plain) => server.on_datagram(src, &plain, now),
+            ServerInbound::Deliver(plain) => match safety::run(|| server.on_datagram(src, &plain, now)) {
+                Ok(out) => out,
+                Err(e) => {
+                    packet_faults.set(packet_faults.get() + 1);
+                    if safety::worth_logging(packet_faults.get()) {
+                        logger.error(format!("[safety] a message from a player hit a server error and was skipped ({} so far; the server keeps running, send this log to fix): {e}", packet_faults.get()));
+                    }
+                    Vec::new()
+                }
+            },
             ServerInbound::Reply { bytes, note } => {
                 if let Some(n) = note {
                     logger.info(n);
@@ -706,7 +720,13 @@ fn serve(
                     emit(&mut perf, &mut secure, out);
                 }
                 Control::Console { line, reply } => {
-                    let out = timer.time(&logger, "srv.console", 0, || server.console_command(&line, now));
+                    let out = match timer.time(&logger, "srv.console", 0, || safety::run(|| server.console_command(&line, now))) {
+                        Ok(out) => out,
+                        Err(e) => {
+                            logger.error(format!("[safety] a console command hit a server error and was skipped (send this log to fix): {e}"));
+                            Vec::new()
+                        }
+                    };
                     let _ = reply.send(server.take_console_out());
                     sync_snapshots(&server);
                     emit(&mut perf, &mut secure, out);
@@ -730,7 +750,13 @@ fn serve(
             }
             server.set_transport_meta(port, ws_port_val, tunnel.url());
             secure.expire(now);
-            let out = timer.time(&logger, "srv.tick", 0, || server.tick(now));
+            let out = timer.time(&logger, "srv.tick", 0, || safety::run(|| server.tick(now))).unwrap_or_else(|e| {
+                tick_faults += 1;
+                if safety::worth_logging(tick_faults) {
+                    logger.error(format!("[safety] the server tick hit an error and was skipped ({tick_faults} so far; the server keeps running, send this log to fix): {e}"));
+                }
+                Vec::new()
+            });
             if let Some(kind) = server.take_exit_request() {
                 exit_requested.store(if kind == ExitKind::Restart { 1 } else { 2 }, Ordering::Relaxed);
                 stop_reason = match kind {

@@ -149,7 +149,7 @@ unsafe extern "system" fn mp_present_record(ctx: *const PresentFrameCtx, _user_d
     let prof = profiler();
     let t0 = prof.is_enabled().then(Instant::now);
 
-    let drew = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let drew = crate::safety::guard("overlay", || {
         // Borrow COM interfaces without taking ownership of the host's refcount.
         let cmd_list = unsafe {
             core::mem::ManuallyDrop::new(ID3D12GraphicsCommandList::from_raw(ctx.cmd_list))
@@ -162,7 +162,7 @@ unsafe extern "system" fn mp_present_record(ctx: *const PresentFrameCtx, _user_d
             r.record_for_backbuffer(&cmd_list, &backbuffer, ctx.width, ctx.height, fmt),
             Ok(true)
         )
-    }))
+    })
     .unwrap_or(false);
 
     if let Some(start) = t0 {
@@ -462,7 +462,20 @@ fn init_main() {
     let ui_thread = std::thread::Builder::new()
         .name("mp-ui-input".into())
         .spawn(move || {
-            run_ui_input_loop(hub, config, initial_about, host_mode, ui_paths, ui_logger);
+            // Safety valve (0.25.0): a panic in the menu loop restarts it (the session ends with
+            // it) instead of leaving a frozen menu; bounded, then it stays down with a reason.
+            for attempt in 1..=UI_LOOP_RESTARTS {
+                let (c, a, p, l) = (config.clone(), initial_about.clone(), ui_paths.clone(), ui_logger.clone());
+                if crate::safety::guard("menu", || run_ui_input_loop(hub, c, a, host_mode, p, l)).is_some() {
+                    break;
+                }
+                if attempt == UI_LOOP_RESTARTS {
+                    ui_logger.error(format!("[safety] menu: failed {UI_LOOP_RESTARTS} times; the menu stays off until the game restarts. Send ViceLink.log to fix"));
+                } else {
+                    ui_logger.error(format!("[safety] menu: restarted after an error ({attempt}/{UI_LOOP_RESTARTS})"));
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
         })
         .ok();
     if let Ok(mut g) = handles().lock() {
@@ -572,6 +585,9 @@ fn read_latest_player_pos() -> Option<[f32; 3]> {
         .ok()
         .and_then(|g| g.tick_ctx.as_ref().and_then(|ctx| ctx.pos.load()))
 }
+
+/// How often the menu loop is started again after a panic.
+const UI_LOOP_RESTARTS: u32 = 3;
 
 fn run_ui_input_loop(
     hub: &'static HookHub,

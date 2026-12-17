@@ -385,6 +385,8 @@ const EXACT: &[(&str, &str)] = &[
     ("Staff log", "سجل المشرفين"),
     ("Bans", "المحظورون"),
     ("Logs", "السجلات"),
+    ("Vice Link skipped an error; the game is safe. Type /sendlogs to send logs to fix it", "تجاوز Vice Link خطأً واللعبة بأمان. اكتب /sendlogs لإرسال السجلات وإصلاحه"),
+    ("That command hit a server error and was skipped. The server keeps running; the owner can send the log to fix it", "هذا الأمر واجه خطأ في السيرفر وتم تجاوزه. السيرفر يعمل؛ يمكن لصاحبه إرسال السجل لإصلاحه"),
     // Tools.
     ("Teleport to Waypoint", "انتقل إلى النقطة"),
     ("Through the sky, lands on the ground", "عبر السماء، وتنزل على الأرض"),

@@ -1982,7 +1982,16 @@ impl Server {
         // Last: a command may kick someone and shift client indices.
         for ev in commands {
             if let EventPayload::Chat { text } = ev.payload {
-                out.extend(self.run_command(sender_id, &text, now));
+                // Safety valve (0.25.0): a command that panics answers with an error, never
+                // takes the server down.
+                match crate::safety::run(|| self.run_command(sender_id, &text, now)) {
+                    Ok(o) => out.extend(o),
+                    Err(e) => {
+                        let cmd = text.split_whitespace().next().unwrap_or("").chars().take(24).collect::<String>();
+                        self.cfg.logger.error(format!("[safety] {cmd} from {} hit a server error and was skipped (send this log to fix): {e}", self.name_of(sender_id)));
+                        out.extend(self.tell(sender_id, "That command hit a server error and was skipped. The server keeps running; the owner can send the log to fix it", now));
+                    }
+                }
             }
         }
 

@@ -224,7 +224,8 @@ impl SyncRegistry {
         crate::diag::session_start(&info.server_name, &info.local_player_name);
         let _s = crate::diag::step("sync.session_start");
         for m in &mut self.modules {
-            m.on_session_start(info);
+            let n = m.name();
+            crate::safety::guard(n, || m.on_session_start(info));
         }
     }
 
@@ -236,7 +237,8 @@ impl SyncRegistry {
         self.wind_down_until = Some(Instant::now() + WIND_DOWN);
         let _s = crate::diag::step("sync.session_end");
         for m in &mut self.modules {
-            m.on_session_end(reason);
+            let n = m.name();
+            crate::safety::guard(n, || m.on_session_end(reason));
         }
         crate::diag::session_end(reason);
         // Modules have released their copies; drop any leftover cross-module lookups.
@@ -249,7 +251,8 @@ impl SyncRegistry {
         }
         let _s = crate::diag::quiet("sync.on_message");
         for m in &mut self.modules {
-            m.on_message(msg);
+            let n = m.name();
+            crate::safety::guard(n, || m.on_message(msg));
         }
     }
 
@@ -260,7 +263,8 @@ impl SyncRegistry {
         crate::diag::roster_seen(roster);
         let _s = crate::diag::step("sync.roster_change");
         for m in &mut self.modules {
-            m.on_roster_change(change, roster);
+            let n = m.name();
+            crate::safety::guard(n, || m.on_roster_change(change, roster));
         }
     }
 
@@ -303,7 +307,8 @@ impl SyncRegistry {
             }
             let t0 = prof_on.then(Instant::now);
             let _s = crate::diag::quiet(m.name());
-            m.on_tick(ctx);
+            let n = m.name();
+            crate::safety::guard(n, || m.on_tick(ctx));
             if let (Some(prof), Some(start)) = (profiler, t0) {
                 let us = start.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
                 prof.record_sync_section(m.name(), us);

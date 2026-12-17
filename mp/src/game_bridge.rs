@@ -139,7 +139,14 @@ impl GameTickContext {
             l.info(line);
         }
 
-        if let Ok(mut driver) = self.driver.try_lock() {
+        // A panic caught while the driver was held poisons its lock: go on with it, never stop
+        // syncing for good (0.25.0 safety valve).
+        let driver = match self.driver.try_lock() {
+            Ok(d) => Some(d),
+            Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(mut driver) = driver {
             driver.sync_from_bridge(self.bridge, Some(self.profiler));
             driver.tick(
                 Some(&game),
@@ -201,12 +208,12 @@ unsafe extern "system" fn mp_main_tick_trampoline(user_data: usize) {
     if user_data == 0 {
         return;
     }
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    crate::safety::guard("game tick", || {
         // SAFETY: `user_data` points to a leaked/runtime-owned `GameTickContext` valid until
         // `TickToken` is dropped and `in_flight == 0`.
         let ctx = unsafe { &*(user_data as *const GameTickContext) };
         ctx.on_main_tick();
-    }));
+    });
 }
 
 /// Trampoline for the game's pause-safe tick (`0xb0c990`, every frame, paused or not; the main
@@ -215,11 +222,11 @@ unsafe extern "system" fn mp_pause_tick_trampoline(user_data: usize) {
     if user_data == 0 {
         return;
     }
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    crate::safety::guard("paused tick", || {
         // SAFETY: same context as `mp_main_tick_trampoline`, dropped after its token.
         let ctx = unsafe { &*(user_data as *const GameTickContext) };
         ctx.on_pause_safe_tick();
-    }));
+    });
 }
 
 /// `PAD::DISABLE_ALL_CONTROL_ACTIONS(int mask)` (`0xEF835089D65467A5`), handler in the 1.0.2.1

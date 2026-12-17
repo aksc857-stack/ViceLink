@@ -40,6 +40,7 @@ pub mod pose;
 pub mod profiler;
 pub mod report;
 pub mod runtime;
+pub mod safety;
 pub mod server_logos;
 pub mod session;
 pub mod staff;
