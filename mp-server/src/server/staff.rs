@@ -349,7 +349,7 @@ impl Server {
             lines.push(format!("Owner: {name}{} (server.ini)", if online(self, o) { " (online)" } else { "" }));
         }
         for (k, m) in self.staff.iter().filter(|(k, _)| !self.cfg.owners.contains(k)) {
-            let no = self.players.number_of(k).map_or(String::new(), |n| format!(" No.{n}"));
+            let no = self.players.number_of(k).map_or(String::new(), |n| format!(" ID {n}"));
             let ch = perm_changes_text(m.add, m.remove);
             let ch = if ch.is_empty() { String::new() } else { format!(" [{ch}]") };
             lines.push(format!("{}: {}{no}{ch}{}", role_name(m.role), m.name, if online(self, k) { " (online)" } else { "" }));

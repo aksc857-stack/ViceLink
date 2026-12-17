@@ -55,8 +55,8 @@ pub struct NameplateEntry {
     pub friend: bool,
     /// Armour `0..=100` for a second bar (`None` or 0 = no bar, 0.20.0).
     pub armor_pct: Option<u8>,
-    /// The player's id, shown before the name on a card (0 = a plain label: drops).
-    pub player_id: u16,
+    /// The player's Player ID, shown before the name on a card (0 = no ID chip).
+    pub player_id: u32,
     /// Our map waypoint: drawn as a pin with its distance (0.20.0).
     pub waypoint: bool,
 }

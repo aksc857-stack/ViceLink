@@ -154,6 +154,8 @@ pub enum SessionEvent {
     MoreKeys { keys: Vec<u32> },
     /// Rounds saved for our weapons (0.25.0, `caps::AMMO`), sent before their `GiveWeapon`.
     SavedAmmo { ammo: Vec<(u32, i32)> },
+    /// Player `player`'s Player ID on this server (0.25.0, to mods that sent `/phone`).
+    PlayerNumber { player: u16, number: u32 },
     /// A phone call (0.25.0, to mods that sent `/phone`): its state ([`call_state`]) with `with`;
     /// `reason` says why it ended.
     Call { state: u8, with: u16, reason: String },
@@ -618,6 +620,10 @@ pub mod call_state {
     /// We call `with`.
     pub const RINGING_OUT: u8 = 2;
     pub const TALKING: u8 = 3;
+}
+
+pub fn encode_player_number(player: u16, number: u32) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}PN:{player}:{number}") }
 }
 
 pub fn encode_call(state: u8, with: u16, reason: &str) -> EventPayload {
@@ -1263,6 +1269,10 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
                 mvp: mvp.parse().ok()?,
                 reason: unescape_field(reason)?,
             })
+        }
+        "PN" => {
+            let (p, n) = body.split_once(':')?;
+            Some(SessionEvent::PlayerNumber { player: p.parse().ok()?, number: n.parse().ok().filter(|&n| n > 0)? })
         }
         "PC" => {
             let mut f = body.splitn(3, ':');

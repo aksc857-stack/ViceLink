@@ -267,7 +267,7 @@ impl Server {
             return "Server console".to_owned();
         }
         match self.clients.iter().find(|c| c.id == id) {
-            Some(c) => c.number.map_or_else(|| c.name.clone(), |n| format!("{} (No.{n})", c.name)),
+            Some(c) => c.number.map_or_else(|| c.name.clone(), |n| format!("{} (ID {n})", c.name)),
             None => format!("Player {id}"),
         }
     }

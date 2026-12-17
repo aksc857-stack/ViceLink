@@ -3344,7 +3344,7 @@ mod tests {
         let out = say(&mut srv, 2, "/ban 3 7d cheating");
         assert!(refusal(&out, 3).is_some_and(|m| m.starts_with("Banned until ") && m.ends_with(" UTC - cheating")), "{:?}", refusal(&out, 3));
         assert_eq!(srv.clients.len(), 3);
-        assert!(infos(&out, 2).iter().any(|l| l.starts_with("Ban #1: Pat (No.3) until ")));
+        assert!(infos(&out, 2).iter().any(|l| l.starts_with("Ban #1: Pat (ID 3) until ")));
         // Pat is refused at the door with the end time and reason.
         let out = srv.on_datagram(addr(3), &hello_bytes(33, "pat"), t0);
         assert!(refusal(&out, 3).is_some_and(|m| m.starts_with("Banned until ") && m.ends_with("cheating")));
@@ -3397,7 +3397,7 @@ mod tests {
 
         // Reports reach staff who read logs, once a minute per player.
         let out = say(&mut srv, 4, "/report Mod spawn killing");
-        assert!(infos(&out, 1).iter().any(|l| l.starts_with("[Report #1] Ann (No.4) reported Mod (No.2): spawn killing")));
+        assert!(infos(&out, 1).iter().any(|l| l.starts_with("[Report #1] Ann (ID 4) reported Mod (ID 2): spawn killing")));
         assert!(infos(&out, 2).is_empty(), "the reported one is not told");
         let out = say(&mut srv, 4, "/report Mod again");
         assert!(infos(&out, 4)[0].starts_with("Please wait"));
@@ -3959,7 +3959,7 @@ mod tests {
         assert_eq!(srv.clients[0].account_id.as_deref(), Some("fluxer:123"));
         assert_eq!(srv.clients[1].account, None);
         let out = srv.on_datagram(addr(2), &chat_pkt(3, 1, "/players"), t0);
-        assert!(events_for(&out, addr(2)).iter().filter_map(decode_session_event).any(|e| matches!(e, SessionEvent::Info { ref text } if text.contains("Tide No.1 [Tide Fluxer]"))));
+        assert!(events_for(&out, addr(2)).iter().filter_map(decode_session_event).any(|e| matches!(e, SessionEvent::Info { ref text } if text.contains("Tide ID 1 [Tide Fluxer]"))));
     }
 
     #[test]

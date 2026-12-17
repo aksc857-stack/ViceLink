@@ -393,6 +393,7 @@ impl SessionDriver {
                         );
                         crate::wallet::on_connected(welcome.negotiated_caps & vicelink_mp_proto::caps::WALLET != 0);
                         crate::calls::on_connected(welcome.negotiated_caps & vicelink_mp_proto::caps::WALLET != 0);
+                        crate::player_ids::reset(welcome.negotiated_caps & vicelink_mp_proto::caps::WALLET != 0);
                         crate::duel::on_connected(
                             welcome.player_id,
                             welcome.negotiated_caps & vicelink_mp_proto::caps::DUEL != 0,
@@ -430,6 +431,7 @@ impl SessionDriver {
                         crate::tdm::reset();
                         crate::economy::reset();
                         crate::calls::reset();
+                        crate::player_ids::reset(false);
                         crate::staff::reset();
                         crate::gate::reset();
                         let was_coop = crate::coop::active();
@@ -476,6 +478,7 @@ impl SessionDriver {
                     name,
                     reason,
                 } => {
+                    crate::player_ids::forget(player_id);
                     crate::resources::on_player(false, player_id, &name);
                     if let Some(change) = self.session.on_player_left(player_id, name, reason) {
                         self.registry.on_roster_change(&change, &self.session.roster);
@@ -561,6 +564,10 @@ impl SessionDriver {
                         if let (Sev::Role { role, perms }, Some(l)) = (&notice, self.logger.as_ref()) {
                             l.info(format!("[staff] our role here: {} ({})", crate::staff::role_name(*role), vicelink_mp_server::perm::names(*perms)));
                         }
+                        continue;
+                    }
+                    if let vicelink_mp_server::SessionEvent::PlayerNumber { player, number } = notice {
+                        crate::player_ids::set(player, number);
                         continue;
                     }
                     if crate::calls::on_notice(&notice, &name, now) {

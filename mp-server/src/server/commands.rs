@@ -251,9 +251,10 @@ pub(super) fn split_target_pub(rest: &str) -> (String, String) {
     split_target(rest)
 }
 
-/// `17` or `No.17` → 17.
+/// `17`, `ID17` or `No.17` → 17.
 fn player_number(t: &str) -> Option<u32> {
     let d = t.get(..3).filter(|p| p.eq_ignore_ascii_case("no.")).map_or(t, |_| &t[3..]);
+    let d = d.get(..2).filter(|p| p.eq_ignore_ascii_case("id")).map_or(d, |_| &d[2..]);
     (!d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).then(|| d.parse().ok()).flatten().filter(|&n| n > 0)
 }
 
@@ -271,7 +272,7 @@ pub(super) struct Target {
 impl Target {
     /// `Bob (No.5)`.
     pub fn label(&self) -> String {
-        self.number.map_or_else(|| self.name.clone(), |n| format!("{} (No.{n})", self.name))
+        self.number.map_or_else(|| self.name.clone(), |n| format!("{} (ID {n})", self.name))
     }
 }
 
@@ -908,7 +909,7 @@ impl Server {
                     .clients
                     .iter()
                     .map(|c| {
-                        let no = c.number.map_or(String::new(), |n| format!(" No.{n}"));
+                        let no = c.number.map_or(String::new(), |n| format!(" ID {n}"));
                         match &c.account {
                             Some(a) if *a != c.name => format!("#{} {}{no} [{a}] ({} ms)", c.id, c.name, c.ping_ms),
                             Some(_) => format!("#{} {}{no} [verified] ({} ms)", c.id, c.name, c.ping_ms),
@@ -941,7 +942,7 @@ impl Server {
             "/whoami" => {
                 let (r, p) = self.role_of(sender);
                 let Some(c) = self.clients.iter().find(|c| c.id == sender) else { return self.tell(sender, "You are the server console", now) };
-                let no = c.number.map_or_else(|| "no player number yet".to_owned(), |n| format!("player No.{n}"));
+                let no = c.number.map_or_else(|| "no Player ID yet".to_owned(), |n| format!("Player ID {n}"));
                 let acc = c.account_id.clone().unwrap_or_else(|| "not signed in".to_owned());
                 let line = format!("{}, {no}, account {acc}, role {}{}", c.name, role_name(r), if p != 0 { format!(" (can: {})", perm::names(p)) } else { String::new() });
                 out.extend(self.tell(sender, &line, now));
@@ -1367,12 +1368,12 @@ impl Server {
             "resources" | "refresh" | "start" | "stop" | "ensure" | "packages" => self.res_console(&cmd, &rest, now).unwrap_or_default(),
             "restart" if rest.split_whitespace().next().is_some_and(|n| self.resources.folders().iter().any(|f| f == n)) => self.res_console(&cmd, &rest, now).unwrap_or_default(),
             "player" => {
-                let line = match rest.trim().trim_start_matches("No.").parse::<u32>().ok().and_then(|n| self.players.find(n)) {
+                let line = match player_number(rest.trim()).and_then(|n| self.players.find(n)) {
                     Some((key, e)) => {
                         let (r, _) = self.role_of_key(key);
                         let ban = self.bans.by_key(key).map_or(String::new(), |b| format!(", banned {} (ban #{})", b.how_long(), b.id));
                         format!(
-                            "No.{}: {} ({key}), {}, first seen {}, last seen {} UTC{ban}",
+                            "ID {}: {} ({key}), {}, first seen {}, last seen {} UTC{ban}",
                             e.number,
                             e.name,
                             role_name(r),
@@ -1380,7 +1381,7 @@ impl Server {
                             super::bans::utc_date(e.last_seen)
                         )
                     }
-                    None => "Usage: player <number> (a player number on this server)".to_owned(),
+                    None => "Usage: player <ID> (a Player ID on this server)".to_owned(),
                 };
                 self.tell(CONSOLE_ID, &line, now)
             }

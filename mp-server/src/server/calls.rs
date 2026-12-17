@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use super::{Datagram, Server};
-use crate::session_events::{call_state, encode_call};
+use crate::session_events::{call_state, encode_call, encode_player_number};
 
 /// A ring with no answer ends after this long.
 pub const RING_FOR: Duration = Duration::from_secs(30);
@@ -47,8 +47,10 @@ impl Server {
     pub(super) fn calls_command(&mut self, sender: u16, cmd: &str, rest: &str, now: Instant) -> Option<Vec<Datagram>> {
         Some(match cmd {
             "/phone" => {
+                // A 0.25.0 mod: the Player IDs of everyone here.
                 self.calls.phones.insert(sender);
-                Vec::new()
+                let ids: Vec<(u16, u32)> = self.clients.iter().filter_map(|c| Some((c.id, c.number?))).collect();
+                ids.into_iter().flat_map(|(p, n)| self.send_event(sender, 0, encode_player_number(p, n), now)).collect()
             }
             "/call" => self.call(sender, rest.trim(), now),
             "/answer" => self.answer(sender, now),
@@ -123,6 +125,12 @@ impl Server {
         out
     }
 
+    /// `player` has Player ID `number` now: the mods that know Player IDs hear it.
+    pub(super) fn tell_player_number(&mut self, player: u16, number: u32, now: Instant) -> Vec<Datagram> {
+        let to: Vec<u16> = self.calls.phones.iter().copied().collect();
+        to.into_iter().flat_map(|id| self.send_event(id, 0, encode_player_number(player, number), now)).collect()
+    }
+
     /// Who hears `id` on a call.
     pub(super) fn call_partner(&self, id: u16) -> Option<u16> {
         self.calls.partner(id)
@@ -185,6 +193,30 @@ mod tests {
         let out = srv.run_command(ana, "/hangup", t);
         assert_eq!(calls_to(&out, 2), vec![(call_state::ENDED, ana, "Call ended".into())]);
         assert_eq!(srv.call_partner(ben), None);
+    }
+
+    #[test]
+    fn a_new_mod_hears_everyones_player_id_and_old_mods_do_not() {
+        let t = Instant::now();
+        let (mut srv, ids) = server(&["Ana", "Ben"], t);
+        let numbers = |out: &[Datagram], n: u8| -> Vec<(u16, u32)> {
+            out.iter()
+                .filter(|(a, _)| *a == addr(n))
+                .filter_map(|(_, b)| Packet::decode(b).ok())
+                .filter_map(|p| if let Payload::ReliableEvents(ReliableEventsMsg { events }) = p.payload { Some(events) } else { None })
+                .flatten()
+                .filter_map(|e| decode_session_event(&e))
+                .filter_map(|e| if let SessionEvent::PlayerNumber { player, number } = e { Some((player, number)) } else { None })
+                .collect()
+        };
+        let want: Vec<(u16, u32)> = srv.clients.iter().filter_map(|c| Some((c.id, c.number?))).collect();
+        assert_eq!(want.len(), 2, "both have Player IDs");
+        let out = srv.run_command(ids[0], "/phone", t);
+        let mut got = numbers(&out, 1);
+        got.sort();
+        got.dedup();
+        assert_eq!(got, want);
+        assert!(numbers(&out, 2).is_empty(), "Ben never said /phone");
     }
 
     #[test]

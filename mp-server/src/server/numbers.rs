@@ -160,8 +160,10 @@ impl Server {
         let c = &mut self.clients[i];
         c.number = Some(n);
         c.number_key = Some(key);
-        self.cfg.logger.info(format!("[players] {name} (id={id}) is player No.{n} on this server"));
-        self.tell(id, &format!("Your player number on this server: {n}"), now)
+        self.cfg.logger.info(format!("[players] {name} (id={id}) has Player ID {n} on this server"));
+        let mut out = self.tell(id, &format!("Your Player ID: {n}"), now);
+        out.extend(self.tell_player_number(id, n, now));
+        out
     }
 }
 
