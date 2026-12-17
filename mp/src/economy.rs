@@ -118,6 +118,17 @@ struct State {
     pending_mods: Option<(u32, Vec<u32>, Instant)>,
     mods_read_at: Option<Instant>,
     pickup_was_down: bool,
+    /// The server saves our rounds (`caps::AMMO`, 0.25.0).
+    ammo_sync: bool,
+    /// Rounds the server saved for our weapons (`$VLMP:EA`), used when they come back.
+    saved_ammo: HashMap<u32, i32>,
+    /// Rounds as last reported, by weapon.
+    ammo_sent: HashMap<u32, i32>,
+    ammo_read_at: Option<Instant>,
+    /// When the server last gave us a weapon (reports wait for the gives to settle).
+    granted_at: Option<Instant>,
+    /// Rounds put on a weapon just given, read back later: (weapon, wanted, when, tries).
+    ammo_checks: Vec<(u32, i32, Instant, u8)>,
 }
 
 #[cfg(not(test))]
@@ -144,13 +155,81 @@ fn name(w: u32) -> String {
     crate::weapons::display_name(w)
 }
 
-/// `long_keys`: the server negotiated `caps::ECONOMY_KEYS`.
-pub fn on_connected(me: u16, long_keys: bool) {
+/// `long_keys`: the server negotiated `caps::ECONOMY_KEYS`; `ammo`: `caps::AMMO`.
+pub fn on_connected(me: u16, long_keys: bool, ammo: bool) {
     with(|s| {
         *s = State::default();
         s.me = me;
         s.long_keys = long_keys;
+        s.ammo_sync = ammo;
     });
+}
+
+/// Reports wait this long after the last weapon the server gave (its rounds are being set).
+pub const AMMO_SETTLE: Duration = Duration::from_secs(5);
+/// How often our rounds are read for the server.
+pub const AMMO_REPORT_EVERY: Duration = Duration::from_secs(5);
+/// A weapon just given is read back after this, to see its rounds took.
+pub const AMMO_CHECK_AFTER: Duration = Duration::from_millis(1500);
+/// Tries to set a weapon's rounds before giving up (with a log line saying why).
+pub const AMMO_TRIES: u8 = 3;
+
+/// The rounds to put on `weapon` as it comes back: the saved ones, `None` for full.
+pub fn saved_rounds(weapon: u32) -> Option<i32> {
+    with(|s| s.saved_ammo.get(&weapon).copied())
+}
+
+/// Rounds were put on a weapon just given: read them back after [`AMMO_CHECK_AFTER`].
+pub fn check_rounds_later(weapon: u32, wanted: i32, tries: u8, now: Instant) {
+    with(|s| {
+        s.granted_at = Some(now);
+        s.ammo_checks.retain(|c| c.0 != weapon);
+        if tries < AMMO_TRIES {
+            s.ammo_checks.push((weapon, wanted, now + AMMO_CHECK_AFTER, tries + 1));
+        }
+    });
+}
+
+/// A read-back that is due: (weapon, wanted rounds, try number).
+pub fn due_rounds_check(now: Instant) -> Option<(u32, i32, u8)> {
+    with(|s| {
+        let i = s.ammo_checks.iter().position(|c| now >= c.2)?;
+        let (w, n, _, t) = s.ammo_checks.remove(i);
+        Some((w, n, t))
+    })
+}
+
+/// Whether our rounds should be read for the server now: it saves them, nothing is being given
+/// or checked, and the last read was [`AMMO_REPORT_EVERY`] ago.
+pub fn ammo_report_due(now: Instant) -> bool {
+    with(|s| {
+        s.on && s.ammo_sync
+            && s.grants.is_empty()
+            && s.ammo_checks.is_empty()
+            && s.granted_at.is_none_or(|t| now.saturating_duration_since(t) >= AMMO_SETTLE)
+            && s.ammo_read_at.is_none_or(|t| now.saturating_duration_since(t) >= AMMO_REPORT_EVERY)
+            && {
+                s.ammo_read_at = Some(now);
+                true
+            }
+    })
+}
+
+/// The `/ammo` lines for the rounds just read (only what changed since the last report).
+pub fn ammo_lines(read: &[(u32, i32)]) -> Vec<String> {
+    use vicelink_mp_server::session_events::{AMMO_PER_LINE, MAX_AMMO, ammo_list};
+    with(|s| {
+        let changed: Vec<(u32, i32)> = read
+            .iter()
+            .map(|&(w, n)| (w, n.clamp(0, MAX_AMMO)))
+            .filter(|(w, n)| s.ammo_sent.get(w) != Some(n))
+            .collect();
+        for (w, n) in &changed {
+            s.ammo_sent.insert(*w, *n);
+            s.saved_ammo.insert(*w, *n);
+        }
+        changed.chunks(AMMO_PER_LINE).map(|c| format!("/ammo {}", ammo_list(c))).collect()
+    })
 }
 
 pub fn reset() {
@@ -254,6 +333,12 @@ pub fn on_notice(ev: &SessionEvent) -> bool {
                 s.grants.push_back((*weapon, keys));
             }
             SessionEvent::TakeWeapon { weapon } => s.takes.push_back(*weapon),
+            SessionEvent::SavedAmmo { ammo } => {
+                for &(w, n) in ammo {
+                    s.saved_ammo.insert(w, n);
+                    s.ammo_sent.insert(w, n);
+                }
+            }
             SessionEvent::DropSpawn { id, owner, weapon, pos, keys } => {
                 let keys = with_more_keys(s, keys);
                 if *owner == s.me
@@ -674,9 +759,42 @@ mod tests {
     const GONE: &dyn Fn(u64) -> bool = &|_| false;
 
     fn start(t: Instant) {
-        on_connected(1, true);
+        on_connected(1, true, true);
         assert!(on_notice(&SessionEvent::Balance { cash: 50, bank: 7 }));
         let _ = tick_life(true, false, &[], t);
+    }
+
+    #[test]
+    fn saved_rounds_come_back_and_only_changes_are_reported() {
+        let t = Instant::now();
+        start(t);
+        assert!(on_notice(&SessionEvent::SavedAmmo { ammo: vec![(PISTOL, 45)] }));
+        assert!(on_notice(&SessionEvent::GiveWeapon { weapon: PISTOL, keys: vec![] }));
+        assert!(!ammo_report_due(t), "a give is waiting");
+        assert_eq!(next_grant(t), Some((PISTOL, vec![])));
+        assert_eq!((saved_rounds(PISTOL), saved_rounds(BAT)), (Some(45), None), "none saved: full");
+        // Set, then read back: a short count is set again, at most AMMO_TRIES times.
+        check_rounds_later(PISTOL, 45, 0, t);
+        assert_eq!(due_rounds_check(t), None);
+        let back = t + AMMO_CHECK_AFTER;
+        assert_eq!(due_rounds_check(back), Some((PISTOL, 45, 1)));
+        check_rounds_later(PISTOL, 45, 1, back);
+        check_rounds_later(PISTOL, 45, AMMO_TRIES, back);
+        assert_eq!(due_rounds_check(back + AMMO_CHECK_AFTER), None, "the last try is not checked again");
+        // Reports wait for the gives to settle, then say only what changed.
+        assert!(!ammo_report_due(back));
+        let later = back + AMMO_SETTLE;
+        assert!(ammo_report_due(later));
+        assert!(!ammo_report_due(later), "once per AMMO_REPORT_EVERY");
+        assert_eq!(ammo_lines(&[(PISTOL, 45)]), Vec::<String>::new(), "the saved count is not news");
+        assert_eq!(ammo_lines(&[(PISTOL, 30), (BAT, 99_999)]), vec![format!("/ammo {PISTOL:x}=30,{BAT:x}=9999")]);
+        assert_eq!(ammo_lines(&[(PISTOL, 30), (BAT, 9_999)]), Vec::<String>::new());
+        assert_eq!(saved_rounds(PISTOL), Some(30), "a weapon given back later gets the last count");
+        assert!(ammo_report_due(later + AMMO_REPORT_EVERY));
+        // A server without the ammo cap hears nothing.
+        on_connected(1, true, false);
+        assert!(on_notice(&SessionEvent::Balance { cash: 1, bank: 1 }));
+        assert!(!ammo_report_due(later + AMMO_REPORT_EVERY * 2));
     }
 
     #[test]

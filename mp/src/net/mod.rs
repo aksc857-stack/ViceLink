@@ -458,7 +458,7 @@ pub struct NetConfig {
 /// What this mod asks a server for. `pose_sync` off leaves out `PED_POSE`. Races (0.24.0): the mod
 /// side ships, so we take part in them and their zones (`RACE` is not in `ALL_V3`).
 pub fn client_caps(pose_sync: bool) -> u32 {
-    let all = caps::ALL_V3 | caps::RACE | caps::TDM;
+    let all = caps::ALL_V3 | caps::RACE | caps::TDM | caps::AMMO;
     if pose_sync { all } else { all & !caps::PED_POSE }
 }
 

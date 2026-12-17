@@ -4840,9 +4840,35 @@ fn tick_local_economy(
         log_line(log, format!("[economy] server gave {}: not given, we carry {} and the game keeps one melee weapon", crate::weapons::display_name(*w), crate::weapons::display_name(m)));
     } else if let Some((w, keys)) = grant {
         let r = vicelink_game::ped::give_ped_weapon(gt, ped_ctx, local.entity, local.entity_id, w, false);
-        let ammo = give_ammo(gt, ped_ctx, local.entity, w);
+        // The saved rounds (0.25.0), or full for a weapon the server has none for; read back
+        // later, as the rounds were found at 0 after rejoining.
+        let saved = crate::economy::saved_rounds(w);
+        let ammo = match saved {
+            Some(n) => wm::set_ammo(gt, ped_ctx.base, h, w, n),
+            None => wm::fill_ammo(gt, ped_ctx.base, h, w),
+        };
+        if let Some(n) = ammo {
+            crate::economy::check_rounds_later(w, n, 0, now);
+        }
+        let what = match (saved, ammo) {
+            (_, None) => "no ammo type (melee or a tool)".to_owned(),
+            (Some(_), Some(n)) => format!("{n} saved rounds"),
+            (None, Some(n)) => format!("{n} rounds (full)"),
+        };
         // Attachments are not put on: the only way to reach the weapon object drops it (0.16.0).
-        log_line(log, format!("[economy] server gave {} ({} saved attachments, not put on): {r:?}, ammo {ammo}", crate::weapons::display_name(w), keys.len()));
+        log_line(log, format!("[economy] server gave {} ({} saved attachments, not put on): {r:?}, ammo: {what}", crate::weapons::display_name(w), keys.len()));
+    }
+    if let Some((w, wanted, tries)) = crate::economy::due_rounds_check(now) {
+        let have = wm::ammo_of(gt, ped_ctx.base, h, w);
+        if have.is_some_and(|n| n >= wanted) {
+            log_line(log, format!("[economy] {}: {wanted} rounds took (try {tries})", crate::weapons::display_name(w)));
+        } else if tries >= crate::economy::AMMO_TRIES {
+            log_line(log, format!("[economy] {}: wanted {wanted} rounds, has {have:?} after {tries} tries; giving up (the game keeps its own count)", crate::weapons::display_name(w)));
+        } else {
+            let set = wm::set_ammo(gt, ped_ctx.base, h, w, wanted);
+            log_line(log, format!("[economy] {}: wanted {wanted} rounds, has {have:?}; set again ({set:?}), try {}", crate::weapons::display_name(w), tries + 1));
+            crate::economy::check_rounds_later(w, wanted, tries, now);
+        }
     }
     if let Some(w) = crate::economy::next_take(now) {
         let all: Vec<u32> = if w == 0 { before.to_vec() } else { vec![w] };
@@ -4852,7 +4878,9 @@ fn tick_local_economy(
         }
     }
     let dead = (local.flags & ped_flag::DEAD) != 0 || (local.max_health > 0.0 && local.health <= 0.0);
-    let in_duel = crate::duel::opponent().is_some();
+    // A 1v1 or a Team Deathmatch hands out its own weapons with endless ammo: while one runs the
+    // server keeps what we brought (no carried list, no rounds, no drops) (0.25.0).
+    let in_duel = crate::duel::opponent().is_some() || crate::duel::wants_loadout().is_some() || crate::tdm::wants_loadout().is_some();
     let own_body = !dead && !crate::sync::character::between_bodies(now);
     for w in crate::economy::lost_carried(before, now) {
         let ok = wm::remove_weapon(gt, ped_ctx.base, h, w);
@@ -4868,7 +4896,11 @@ fn tick_local_economy(
         }
         cmds.into_iter().for_each(send);
     }
-    let hold = crate::economy::tick_life(own_body, in_duel, before, now);
+    let hold = crate::economy::tick_life(own_body, in_duel, before, now) || in_duel;
+    if !hold && own_body && crate::economy::ammo_report_due(now) {
+        let read: Vec<(u32, i32)> = before.iter().filter_map(|&w| wm::ammo_of(gt, ped_ctx.base, h, w).map(|n| (w, n))).collect();
+        crate::economy::ammo_lines(&read).into_iter().for_each(send);
+    }
     let ui_open = crate::input::MP_INPUT_STATE.block_menu_nav.load(std::sync::atomic::Ordering::Acquire);
     if let Some(cmd) = crate::economy::poll_pickup(local.pos, crate::input::key_down(crate::economy::PICKUP_VK), ui_open || dead) {
         send(cmd);

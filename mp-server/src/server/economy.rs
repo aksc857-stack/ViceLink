@@ -32,8 +32,8 @@ use vicelink_mp_proto::math::vec3_dist;
 use super::weapon_names;
 use super::{Datagram, Server};
 use crate::session_events::{perm, 
-    MORE_KEYS_PER_LINE, encode_balance, encode_drop_gone, encode_drop_spawn, encode_give_weapon, encode_more_keys, encode_take_weapon,
-    parse_hex_list,
+    MORE_KEYS_PER_LINE, ammo_list, encode_balance, encode_drop_gone, encode_drop_spawn, encode_give_weapon, encode_more_keys,
+    encode_saved_ammo, encode_take_weapon, parse_ammo_list, parse_hex_list,
 };
 
 /// After a join, loadout reports only add to the saved weapons for this long.
@@ -61,9 +61,13 @@ pub struct Account {
     pub bank: i64,
     /// Weapons carried with their attachment keys.
     pub weapons: Vec<(u32, Vec<u32>)>,
+    /// Rounds the player last had for each saved weapon (0.25.0, `caps::AMMO`); a weapon not
+    /// here comes back full.
+    pub ammo: Vec<(u32, i32)>,
 }
 
-/// All accounts, kept in a tab-separated text file (`key  cash  bank  weapon=k,k;weapon=`).
+/// All accounts, kept in a tab-separated text file (`key  cash  bank  weapon=k,k;weapon=  weapon=rounds,…`).
+/// The ammo column (0.25.0) is the last: older servers read the first four and skip it.
 #[derive(Debug, Default)]
 pub struct Ledger {
     accounts: BTreeMap<String, Account>,
@@ -119,7 +123,7 @@ impl Ledger {
 
     pub fn save(&mut self) {
         let Some(f) = &self.file else { return };
-        let mut text = String::from("; Vice Link money and weapons per player: key, cash, bank, weapon=attachments;...\n");
+        let mut text = String::from("; Vice Link money and weapons per player: key, cash, bank, weapon=attachments;..., weapon=rounds,...\n");
         for (k, a) in &self.accounts {
             text.push_str(&format_line(k, a));
             text.push('\n');
@@ -142,7 +146,7 @@ fn format_line(key: &str, a: &Account) -> String {
         .iter()
         .map(|(w, keys)| format!("{w:x}={}", keys.iter().map(|k| format!("{k:x}")).collect::<Vec<_>>().join(",")))
         .collect();
-    format!("{}\t{}\t{}\t{}", key.replace(['\t', '\n', '\r'], " "), a.cash, a.bank, weapons.join(";"))
+    format!("{}\t{}\t{}\t{}\t{}", key.replace(['\t', '\n', '\r'], " "), a.cash, a.bank, weapons.join(";"), ammo_list(&a.ammo))
 }
 
 fn parse_line(line: &str) -> Option<(String, Account)> {
@@ -156,7 +160,16 @@ fn parse_line(line: &str) -> Option<(String, Account)> {
         let keys = keys.split(',').filter(|s| !s.is_empty()).map(|k| u32::from_str_radix(k, 16).ok()).collect::<Option<Vec<_>>>()?;
         weapons.push((u32::from_str_radix(w, 16).ok()?, keys));
     }
-    (!key.is_empty()).then_some((key, Account { cash, bank, weapons }))
+    // A broken ammo column costs only the ammo (the weapons come back full), never the account.
+    let mut ammo: Vec<(u32, i32)> = f
+        .next()
+        .unwrap_or("")
+        .split(',')
+        .filter_map(|p| parse_ammo_list(p).and_then(|v| v.into_iter().next()))
+        .filter(|(w, _)| weapons.iter().any(|(s, _)| s == w))
+        .collect();
+    ammo.dedup_by_key(|(w, _)| *w);
+    (!key.is_empty()).then_some((key, Account { cash, bank, weapons, ammo }))
 }
 
 /// A weapon lying in the world.
@@ -315,6 +328,12 @@ impl Server {
                 saved.bank,
                 saved.weapons.len()
             ));
+            // The rounds first, so each weapon comes back with them (mods that read them).
+            if !saved.ammo.is_empty() && self.clients.iter().any(|c| c.id == id && c.caps & caps::AMMO != 0) {
+                for p in encode_saved_ammo(&saved.ammo) {
+                    out.extend(self.send_event(id, 0, p, now));
+                }
+            }
             for (w, keys) in &saved.weapons {
                 out.extend(self.send_keyed(id, keys, encode_give_weapon(*w, keys), now));
             }
@@ -340,6 +359,30 @@ impl Server {
                 next.extend(a.weapons.iter().filter(|(w, _)| !weapons.contains(w)).cloned());
             }
             a.weapons = next;
+            let kept = &a.weapons;
+            a.ammo.retain(|(w, _)| kept.iter().any(|(s, _)| s == w));
+        });
+    }
+
+    /// `/ammo w=n,…` from the player's mod: the rounds of weapons they carry (0.25.0). Silent.
+    /// Ignored for [`RESTORE_GRACE`] after a join (their weapons are still coming back with
+    /// the saved rounds) and for weapons not in their account.
+    pub(super) fn econ_on_ammo(&mut self, id: u16, list: &str, now: Instant) {
+        let Some(pairs) = parse_ammo_list(list) else { return };
+        let Some(c) = self.clients.iter().find(|c| c.id == id) else { return };
+        if c.econ.joined_at.is_none_or(|t| now.saturating_duration_since(t) < RESTORE_GRACE) {
+            return;
+        }
+        self.update_account(id, |a| {
+            for (w, n) in pairs {
+                if !a.weapons.iter().any(|(s, _)| *s == w) {
+                    continue;
+                }
+                match a.ammo.iter_mut().find(|(s, _)| *s == w) {
+                    Some(e) => e.1 = n,
+                    None => a.ammo.push((w, n)),
+                }
+            }
         });
     }
 
@@ -465,6 +508,10 @@ impl Server {
                     c.econ.more_keys.extend(keys);
                     c.econ.more_keys.truncate(vicelink_mp_proto::MAX_WEAPON_MODS + 1);
                 }
+                Vec::new()
+            }
+            "/ammo" => {
+                self.econ_on_ammo(sender, words.first().copied().unwrap_or(""), now);
                 Vec::new()
             }
             "/drop" => self.on_drop(sender, &words, now),
@@ -640,10 +687,13 @@ mod tests {
 
     #[test]
     fn ledger_lines_roundtrip() {
-        let a = Account { cash: 12, bank: 3_000, weapons: vec![(0x362c_337e, vec![1, 0xabc]), (7, vec![])] };
+        let a = Account { cash: 12, bank: 3_000, weapons: vec![(0x362c_337e, vec![1, 0xabc]), (7, vec![])], ammo: vec![(0x362c_337e, 140)] };
         let line = format_line("fluxer:bob", &a);
         assert_eq!(parse_line(&line), Some(("fluxer:bob".into(), a)));
-        assert_eq!(parse_line("x\t1\t2\t"), Some(("x".into(), Account { cash: 1, bank: 2, weapons: vec![] })));
+        assert_eq!(parse_line("x\t1\t2\t"), Some(("x".into(), Account { cash: 1, bank: 2, weapons: vec![], ammo: vec![] })));
+        // A line from before 0.25.0 (no ammo column), and a broken ammo column, keep the account.
+        assert_eq!(parse_line("x\t1\t2\t7=").map(|(_, a)| (a.weapons.len(), a.ammo.len())), Some((1, 0)));
+        assert_eq!(parse_line("x\t1\t2\t7=\t7=oops,9=4,7=12").map(|(_, a)| a.ammo), Some(vec![(7, 12)]), "only saved weapons, bad pairs skipped");
         assert_eq!(parse_line("x\tnope\t2\t"), None);
     }
 
@@ -660,7 +710,7 @@ mod tests {
             a.weapons.push((9, vec![2]));
         });
         let back = Ledger::load(Some(f));
-        assert_eq!(back.get("k"), Account { cash: 0, bank: MAX_MONEY, weapons: vec![(9, vec![2])] });
+        assert_eq!(back.get("k"), Account { cash: 0, bank: MAX_MONEY, weapons: vec![(9, vec![2])], ammo: vec![] });
     }
 
     #[test]
@@ -711,7 +761,7 @@ mod tests {
                 .flatten()
                 .filter(|e| seen.insert(e.event_seq))
                 .filter_map(|e| decode_session_event(&e))
-                .filter(|e| matches!(e, SessionEvent::GiveWeapon { .. } | SessionEvent::TakeWeapon { .. } | SessionEvent::DropSpawn { .. } | SessionEvent::DropGone { .. } | SessionEvent::MoreKeys { .. }))
+                .filter(|e| matches!(e, SessionEvent::GiveWeapon { .. } | SessionEvent::TakeWeapon { .. } | SessionEvent::DropSpawn { .. } | SessionEvent::DropGone { .. } | SessionEvent::MoreKeys { .. } | SessionEvent::SavedAmmo { .. }))
                 .collect()
         }
 
@@ -789,6 +839,40 @@ mod tests {
             assert_eq!(notices(&out, 1), vec![SessionEvent::TakeWeapon { weapon: pistol }]);
             // Ben asking again gets nothing.
             assert!(notices(&srv.run_command(ben, &format!("/pickup {id}"), t0), 2).is_empty());
+        }
+
+        #[test]
+        fn ammo_is_saved_and_comes_back_before_its_weapon() {
+            let t0 = Instant::now();
+            let (mut srv, _ana, ben) = two_players(caps::ALL_V3 | caps::AMMO, t0);
+            let (pistol, rifle) = (0x1111_0002u32, 0x1111_0003u32);
+            srv.econ_on_loadout(ben, &[pistol, rifle], t0);
+            // Inside the restore grace a report is ignored (the saved rounds are still arriving).
+            let _ = srv.run_command(ben, &format!("/ammo {pistol:x}=3"), t0);
+            assert!(srv.account_of(ben).ammo.is_empty());
+            let later = t0 + RESTORE_GRACE;
+            let _ = srv.run_command(ben, &format!("/ammo {pistol:x}=45,{rifle:x}=120,zz=7"), later);
+            assert!(srv.account_of(ben).ammo.is_empty(), "a broken line changes nothing");
+            let out = srv.run_command(ben, &format!("/ammo {pistol:x}=45,{rifle:x}=120,99=7"), later);
+            assert!(notices(&out, 2).is_empty(), "silent");
+            assert_eq!(srv.account_of(ben).ammo, vec![(pistol, 45), (rifle, 120)], "not a weapon they have: skipped");
+            // The rifle is gone: its rounds go with it.
+            srv.econ_on_loadout(ben, &[pistol], later);
+            assert_eq!(srv.account_of(ben).ammo, vec![(pistol, 45)]);
+            // Next visit: the rounds, then the weapon.
+            let i = srv.clients.iter().position(|c| c.id == ben).unwrap();
+            srv.clients[i].econ.key = None;
+            let out = srv.econ_attach(ben, later);
+            assert_eq!(notices(&out, 2), vec![SessionEvent::SavedAmmo { ammo: vec![(pistol, 45)] }, SessionEvent::GiveWeapon { weapon: pistol, keys: vec![] }]);
+            // A mod without the ammo cap gets only the weapon.
+            let (mut srv, ana, _) = two_players(caps::ALL_V3, t0);
+            srv.update_account(ana, |a| {
+                a.weapons = vec![(pistol, vec![])];
+                a.ammo = vec![(pistol, 9)];
+            });
+            let i = srv.clients.iter().position(|c| c.id == ana).unwrap();
+            srv.clients[i].econ.key = None;
+            assert!(notices(&srv.econ_attach(ana, later), 1).iter().all(|e| !matches!(e, SessionEvent::SavedAmmo { .. })));
         }
     }
 

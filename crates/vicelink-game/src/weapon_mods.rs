@@ -37,6 +37,9 @@ pub const REASON_DEFAULT: u32 = 0xE4DF_46D5;
 pub const GET_DEFAULT_AMMO_TYPE_FOR_WEAPON: u64 = 0x04A8_2C20;
 pub const GET_MAX_AMMO_BY_TYPE: u64 = 0x04A8_4070;
 pub const SET_PED_AMMO_BY_TYPE: u64 = 0x04A9_0910;
+/// `GET_PED_AMMO_BY_TYPE(ped, ammo type) -> int` (`0xAA86B93EC62DDFCE`, handler from SixM's
+/// natives list for this build, next to the setter above).
+pub const GET_PED_AMMO_BY_TYPE: u64 = 0x04A8_4F50;
 /// Keys our array holds (the game keeps at most 40 per weapon).
 pub const CAPACITY: usize = 256;
 
@@ -134,6 +137,24 @@ fn guid_words(guid: [u64; 2], keep: bool) -> [u32; 4] {
 /// Fills `ped`'s ammo for `weapon` up to the game's maximum for its ammo type. `None` when the
 /// weapon has no ammo type (melee, tools); else the amount set. Slots read from the 1.0.2.1
 /// handlers: `(weapon) -> type`, `(ped[2], *out, type) -> bool`, `(ped[2], type, amount, reason)`.
+/// Rounds `ped` has for `weapon` (its default ammo type, shared by weapons of that type);
+/// `None` for a weapon without ammo (melee, tools) or when the read fails.
+pub fn ammo_of(gt: &GameThread, base: u64, ped: ScriptHandle, weapon: u32) -> Option<i32> {
+    let ty = natives::call(gt, base, GET_DEFAULT_AMMO_TYPE_FOR_WEAPON, &[Arg::U32(weapon)]).map(natives::ret_u32).filter(|&t| t != 0)?;
+    natives::call(gt, base, GET_PED_AMMO_BY_TYPE, &[Arg::Handle(ped), Arg::U32(ty)]).map(natives::ret_i32).filter(|&n| n >= 0)
+}
+
+/// Sets `ped`'s rounds for `weapon` to `rounds` (capped by the type's maximum when the game
+/// gives one). `None` for a weapon without ammo or when the call fails.
+pub fn set_ammo(gt: &GameThread, base: u64, ped: ScriptHandle, weapon: u32, rounds: i32) -> Option<i32> {
+    let ty = natives::call(gt, base, GET_DEFAULT_AMMO_TYPE_FOR_WEAPON, &[Arg::U32(weapon)]).map(natives::ret_u32).filter(|&t| t != 0)?;
+    let mut max: i32 = 0;
+    let ok = natives::call(gt, base, GET_MAX_AMMO_BY_TYPE, &[Arg::Handle(ped), Arg::U64(&mut max as *mut i32 as u64), Arg::U32(ty)]).is_some_and(natives::ret_bool);
+    let amount = if ok && max > 0 { rounds.clamp(0, max) } else { rounds.max(0) };
+    natives::call(gt, base, SET_PED_AMMO_BY_TYPE, &[Arg::Handle(ped), Arg::U32(ty), Arg::I32(amount), Arg::U32(REASON_DEFAULT)])?;
+    Some(amount)
+}
+
 pub fn fill_ammo(gt: &GameThread, base: u64, ped: ScriptHandle, weapon: u32) -> Option<i32> {
     let ty = natives::call(gt, base, GET_DEFAULT_AMMO_TYPE_FOR_WEAPON, &[Arg::U32(weapon)]).map(natives::ret_u32).filter(|&t| t != 0)?;
     let mut max: i32 = 0;

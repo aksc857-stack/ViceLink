@@ -240,6 +240,9 @@ pub mod caps {
     /// Team Deathmatch (0.25.0): the client understands the `$VLMP:M?:` match events and may be
     /// asked to a match. Not in [`ALL_V3`], like [`RACE`] (a server advertises it on its own).
     pub const TDM: u32 = 1 << 28;
+    /// Saved ammo (0.25.0): the client reports each carried weapon's rounds (`/ammo`) and reads
+    /// the saved ones (`$VLMP:EA:`) before its weapons come back. Not in [`ALL_V3`].
+    pub const AMMO: u32 = 1 << 29;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY

@@ -152,6 +152,8 @@ pub enum SessionEvent {
     /// Attachment keys past the first [`MAX_LINE_KEYS`] of the `GiveWeapon` / `DropSpawn` line
     /// that follows (`caps::ECONOMY_KEYS`); the receiver appends them to that line's keys.
     MoreKeys { keys: Vec<u32> },
+    /// Rounds saved for our weapons (0.25.0, `caps::AMMO`), sent before their `GiveWeapon`.
+    SavedAmmo { ammo: Vec<(u32, i32)> },
     /// Free tools (weapons, cars, waypoint teleport) are allowed on this server (0.19.0).
     FreeTools { on: bool },
     /// The server restarts for an update in `secs` seconds, for `reason` (`0`: cancelled).
@@ -376,6 +378,34 @@ pub fn encode_balance(cash: i64, bank: i64) -> EventPayload {
 
 pub fn encode_give_weapon(weapon: u32, keys: &[u32]) -> EventPayload {
     EventPayload::Chat { text: format!("{PREFIX}EG:{weapon:x}:{}", line_keys(keys)) }
+}
+
+/// Most rounds saved for one weapon.
+pub const MAX_AMMO: i32 = 9_999;
+/// `weapon=rounds` pairs in one `$VLMP:EA:` or `/ammo` line (12 x 14 bytes fits a chat line).
+pub const AMMO_PER_LINE: usize = 12;
+
+/// `w=n,w=n` (weapon in hex, rounds in decimal).
+pub fn ammo_list(pairs: &[(u32, i32)]) -> String {
+    pairs.iter().map(|(w, n)| format!("{w:x}={n}")).collect::<Vec<_>>().join(",")
+}
+
+/// Reads [`ammo_list`]; rounds are clamped to `0..=MAX_AMMO`, at most [`AMMO_PER_LINE`] pairs.
+pub fn parse_ammo_list(s: &str) -> Option<Vec<(u32, i32)>> {
+    let pairs = s
+        .split(',')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (w, n) = p.split_once('=')?;
+            Some((u32::from_str_radix(w, 16).ok().filter(|&w| w != 0)?, n.parse::<i32>().ok()?.clamp(0, MAX_AMMO)))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (pairs.len() <= AMMO_PER_LINE).then_some(pairs)
+}
+
+/// The saved rounds, [`AMMO_PER_LINE`] weapons per line.
+pub fn encode_saved_ammo(pairs: &[(u32, i32)]) -> Vec<EventPayload> {
+    pairs.chunks(AMMO_PER_LINE).map(|c| EventPayload::Chat { text: format!("{PREFIX}EA:{}", ammo_list(c)) }).collect()
 }
 
 pub fn encode_take_weapon(weapon: u32) -> EventPayload {
@@ -1290,6 +1320,7 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
             f.next().is_none().then_some(SessionEvent::DropSpawn { id, owner, weapon, pos, keys })
         }
         "EK" => Some(SessionEvent::MoreKeys { keys: parse_hex_list(body, MORE_KEYS_PER_LINE)? }),
+        "EA" => Some(SessionEvent::SavedAmmo { ammo: parse_ammo_list(body)? }),
         "EDG" => {
             let (id, taker) = body.split_once(':')?;
             Some(SessionEvent::DropGone { id: id.parse().ok()?, taker: taker.parse().ok()? })
@@ -1522,6 +1553,19 @@ mod tests {
         assert_eq!(d(encode_balance(-5, 1_000_000_000_000)), Some(SessionEvent::Balance { cash: -5, bank: 1_000_000_000_000 }));
         assert_eq!(d(encode_give_weapon(0x362c_337e, &[1, 0xffff_ffff])), Some(SessionEvent::GiveWeapon { weapon: 0x362c_337e, keys: vec![1, 0xffff_ffff] }));
         assert_eq!(d(encode_give_weapon(7, &[])), Some(SessionEvent::GiveWeapon { weapon: 7, keys: vec![] }));
+        let many: Vec<(u32, i32)> = (1..=16).map(|i| (0xffff_ff00 + i, 9_999)).collect();
+        let lines = encode_saved_ammo(&many);
+        assert_eq!(lines.len(), 2);
+        let back: Vec<(u32, i32)> = lines.into_iter().flat_map(|p| {
+            let EventPayload::Chat { ref text } = p else { panic!() };
+            assert!(text.len() <= MAX_CHAT_BYTES, "{}", text.len());
+            let Some(SessionEvent::SavedAmmo { ammo }) = d(p) else { panic!() };
+            ammo
+        }).collect();
+        assert_eq!(back, many);
+        assert_eq!(parse_ammo_list("1f=-5,2=123456"), Some(vec![(0x1f, 0), (2, MAX_AMMO)]), "clamped");
+        assert_eq!(parse_ammo_list("0=5"), None, "no weapon 0");
+        assert_eq!(parse_ammo_list("zz=5"), None);
         assert_eq!(d(encode_take_weapon(0)), Some(SessionEvent::TakeWeapon { weapon: 0 }));
         assert_eq!(d(encode_drop_gone(9, 0)), Some(SessionEvent::DropGone { id: 9, taker: 0 }));
         assert_eq!(d(encode_coop_release(3)), Some(SessionEvent::CoopRelease { scene: 3 }));
