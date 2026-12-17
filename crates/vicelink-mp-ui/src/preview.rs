@@ -585,6 +585,23 @@ mod tests {
             ..TdmHud::default()
         }), vec![]));
 
+        // The end card in motion (0.25.0): letters dropping in, the glint, settled, leaving.
+        for (name, text, tone, phase) in [
+            ("47a-end-in-30", "VICTORY", DuelTone::Good, 30u16),
+            ("47b-end-in-80", "VICTORY", DuelTone::Good, 80),
+            ("47c-end-glint", "VICTORY", DuelTone::Good, 150),
+            ("47d-end-settled", "VICTORY", DuelTone::Good, 400),
+            ("47e-end-leaving", "VICTORY", DuelTone::Good, 950),
+            ("48-defeat", "DEFEAT", DuelTone::Bad, 400),
+            ("49-draw", "DRAW", DuelTone::Cyan, 400),
+            ("ar-47f-victory", "VICTORY", DuelTone::Good, 400),
+        ] {
+            v.push((name, tdm(TdmHud {
+                common: RaceHud { big: Some(DuelBig { text: text.into(), sub: "Your team 50 - 47 Enemy".into(), tone, phase_permille: phase }), ..RaceHud::default() },
+                ..TdmHud::default()
+            }), vec![]));
+        }
+
         let mut join_card = UiState::new();
         join_card.set_hud(hud_base().with_people(vec![], Some(PlayerBanner { name: "Kai".into(), what: "joined the game".into(), joined: true, alpha: 255, slide: 0 })));
         v.push(("13-player-joined", join_card, vec![]));

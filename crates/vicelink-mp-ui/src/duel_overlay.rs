@@ -256,41 +256,99 @@ pub(crate) fn callout(b: &mut QuadBuilder<'_>, text: &str, t: DuelTone, phase: u
 }
 
 pub(crate) fn big_text(b: &mut QuadBuilder<'_>, big: &DuelBig, reason: &str, vw: f32, vh: f32, scale: f32) {
+    if !big.sub.is_empty() {
+        end_card(b, big, reason, vw, vh, scale);
+        return;
+    }
     let p = f32::from(big.phase_permille.min(1000)) / 1000.0;
-    let end_card = !big.sub.is_empty();
     // Pop: starts 35% bigger and settles in the first quarter; fades at the very end.
     let pop = 1.0 + 0.35 * (1.0 - (p * 4.0).min(1.0)).powi(2);
-    let a = if end_card {
-        ((p / 0.08).min(1.0) * ((1.0 - p) / 0.15).min(1.0) * 255.0) as u8
-    } else {
-        (((1.0 - p) / 0.25).min(1.0) * 255.0) as u8
-    };
+    let a = (((1.0 - p) / 0.25).min(1.0) * 255.0) as u8;
     let color = fade(tone(big.tone), a);
-    let base = if end_card { 13.0 } else if big.text.len() > 1 { 16.0 } else { 24.0 };
+    let base = if big.text.len() > 1 { 16.0 } else { 24.0 };
     let cell = (base * scale * pop).round().max(3.0);
     let w = block_width(&big.text, cell);
-    let cy = if end_card { vh * 0.30 } else { vh * 0.38 };
-    let y = (cy - cell * 3.5).round();
-    if end_card {
-        // A soft dark band behind the end card so it reads over anything (fades out at its edges).
-        let band = cell * 7.0 + (130.0 * scale).round();
-        let by = (y - 44.0 * scale).round();
-        let dark = Rgba::new(6, 8, 12, 190);
-        b.push_gradient(0.0, by - band * 0.25, vw, band * 0.25, 0.0, Rgba::new(6, 8, 12, 0), fade(dark, a));
-        b.push_rect(0.0, by, vw, band, fade(dark, a));
-        b.push_gradient(0.0, by + band, vw, band * 0.25, 0.0, fade(dark, a), Rgba::new(6, 8, 12, 0));
-        let rule_w = (120.0 * scale).round();
-        let rule_h = (3.0 * scale).round().max(2.0);
-        b.push_round_rect(((vw - rule_w) / 2.0).round(), by + (16.0 * scale).round(), rule_w, rule_h, rule_h * 0.5, fade(color, 220));
-    }
+    let y = (vh * 0.38 - cell * 3.5).round();
     block_text(b, ((vw - w) / 2.0).round(), y, cell, &big.text, color, true);
-    if end_card {
-        let px = (20.0 * scale).round();
-        let sy = y + cell * 7.0 + (24.0 * scale).round();
-        centered(b, vw / 2.0, sy, px, &big.sub, fade(TEXT, a));
-        if !reason.is_empty() {
-            centered(b, vw / 2.0, sy + px + (12.0 * scale).round(), (13.0 * scale).round(), reason, fade(MUTED, a));
+}
+
+/// The end of a duel, a race or a match (0.25.0, replaces the dotted block letters): a dark band
+/// tinted with the result's colour; the word large in the display face, leaning forward, its
+/// letters dropping in one after another; a line grows out from its
+/// middle; then the score and the reason rise in. At the end it all lifts and fades.
+fn end_card(b: &mut QuadBuilder<'_>, big: &DuelBig, reason: &str, vw: f32, vh: f32, scale: f32) {
+    use crate::overlays::{ease_out, staggered};
+    let p = f32::from(big.phase_permille.min(1000)) / 1000.0;
+    // The entrance takes the first 14% of the card's time; the exit the last 12%.
+    let enter = (p / 0.14).min(1.0);
+    let leave = ease_out(((p - 0.88) / 0.12).clamp(0.0, 1.0));
+    let a_all = 1.0 - leave;
+    let lift = (leave * 24.0 * scale).round();
+    let c = tone(big.tone);
+    let cy = (vh * 0.32).round() - lift;
+    // The band: dark, its middle warmed by the result's colour, soft at the top and bottom.
+    let band = (220.0 * scale).round();
+    let by = cy - band * 0.5;
+    let shade = ease_out((p / 0.06).min(1.0)) * a_all;
+    let dark = Rgba::new(6, 6, 12, (200.0 * shade) as u8);
+    let clear = Rgba::new(6, 6, 12, 0);
+    b.push_gradient(0.0, by - band * 0.3, vw, band * 0.3, 0.0, clear, dark);
+    b.push_rect(0.0, by, vw, band, dark);
+    b.push_gradient(0.0, by + band, vw, band * 0.3, 0.0, dark, clear);
+    let glow = t::alpha(c, (46.0 * shade) as u8);
+    b.push_hgradient(0.0, by, vw * 0.5, band, 0.0, Rgba::new(c.r, c.g, c.b, 0), glow, false);
+    b.push_hgradient(vw * 0.5, by, vw * 0.5, band, 0.0, glow, Rgba::new(c.r, c.g, c.b, 0), false);
+    // The word: Latin letters drop in one by one; Arabic comes in whole (its letters join).
+    let px = (84.0 * scale).round();
+    let word = crate::i18n::tr(&big.text).into_owned();
+    let latin = word.is_ascii();
+    let total = b.atlas().measure_text(px, &word).width;
+    let x0 = ((vw - total) / 2.0).round();
+    let ty = (cy - px * 0.72).round();
+    if latin {
+        let _raw = crate::i18n::raw();
+        let n = word.chars().count().max(1) as f32;
+        let mut pen = x0;
+        let mut done = String::new();
+        for (i, ch) in word.chars().enumerate() {
+            let s = ch.to_string();
+            // Where this letter starts: what came before, measured together (keeps the kerning).
+            done.push(ch);
+            let right = x0 + b.atlas().measure_text(px, &done).width;
+            let k = ease_out(((enter * 1.6) - i as f32 / n * 0.6).clamp(0.0, 1.0));
+            let a = (k * a_all * 255.0) as u8;
+            if a > 0 && ch != ' ' {
+                let drop = ((1.0 - k) * -34.0 * scale).round();
+                b.push_text_slanted(pen, ty + drop + (3.0 * scale).round(), px, &s, fade(Rgba::new(0, 0, 0, 150), a));
+                b.push_text_slanted(pen, ty + drop, px, &s, fade(c, a));
+            }
+            pen = right;
         }
+    } else {
+        let k = ease_out(enter);
+        let a = (k * a_all * 255.0) as u8;
+        let drop = ((1.0 - k) * -34.0 * scale).round();
+        b.push_text(x0, ty + drop + (3.0 * scale).round(), px, &big.text, fade(Rgba::new(0, 0, 0, 150), a), false);
+        b.push_text(x0, ty + drop, px, &big.text, fade(c, a), false);
+    }
+    // The line grows out from the middle under the word.
+    let lk = staggered(enter, 3);
+    let lw = ((total + 80.0 * scale) * lk).round();
+    let lh = (3.0 * scale).round().max(2.0);
+    let ly = ty + px * if latin { 1.22 } else { 1.34 };
+    if lw > 0.0 {
+        b.push_shadow(((vw - lw) / 2.0).round(), ly, lw, lh, lh * 0.5, (10.0 * scale).round(), 0.0, t::alpha(c, (120.0 * a_all) as u8));
+        b.push_round_rect(((vw - lw) / 2.0).round(), ly, lw, lh, lh * 0.5, fade(c, (230.0 * a_all) as u8));
+    }
+    // The score, then the reason.
+    for (i, (text, px, color)) in [(big.sub.as_str(), (22.0 * scale).round(), TEXT), (reason, (14.0 * scale).round(), MUTED)].into_iter().enumerate() {
+        if text.is_empty() {
+            continue;
+        }
+        let k = staggered(enter, 4 + i);
+        let a = (k * a_all * 255.0) as u8;
+        let y = ly + (18.0 * scale).round() + i as f32 * (34.0 * scale).round() + ((1.0 - k) * 18.0 * scale).round();
+        centered(b, vw / 2.0, y, px, text, fade(color, a));
     }
 }
 

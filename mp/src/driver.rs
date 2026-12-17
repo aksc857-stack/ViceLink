@@ -697,7 +697,8 @@ impl SessionDriver {
                                     if let Sev::TdmEnd { a, b, ref reason, .. } = ev {
                                         log(format!("[tdm] over: {} ({a} - {b}; {reason})", if draw { "a draw" } else if won { "we won" } else { "we lost" }));
                                     }
-                                    let _ = crate::sound::invite();
+                                    let o = if draw { crate::sound::Outcome::Draw } else if won { crate::sound::Outcome::Won } else { crate::sound::Outcome::Lost };
+                                    let _ = crate::sound::result(o);
                                 }
                                 crate::tdm::Feedback::Left(why) => {
                                     log(format!("[tdm] out of the match: {why}"));
@@ -735,6 +736,7 @@ impl SessionDriver {
                                 }
                                 crate::duel::Feedback::Ended { won } => {
                                     crate::stats::on_duel(Some(won));
+                                    let _ = crate::sound::result(if won { crate::sound::Outcome::Won } else { crate::sound::Outcome::Lost });
                                     if let Sev::DuelEnd { winner_kills, loser_kills, ref reason, .. } = ev {
                                         log(format!("[duel] over: we {} {winner_kills}-{loser_kills} ({reason})", if won { "won" } else { "lost" }));
                                     }
@@ -749,6 +751,7 @@ impl SessionDriver {
                                 }
                                 crate::duel::Feedback::Draw => {
                                     crate::stats::on_duel(None);
+                                    let _ = crate::sound::result(crate::sound::Outcome::Draw);
                                     if let Sev::DuelDraw { kills, ref reason, .. } = ev {
                                         log(format!("[duel] over: a draw {kills}-{kills} ({reason})"));
                                     }
