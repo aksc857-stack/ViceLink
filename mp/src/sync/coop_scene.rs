@@ -55,6 +55,8 @@ pub struct CoopSceneModule {
     locked: bool,
     /// Lock-on option buttons held last frame.
     choice_down: Vec<u32>,
+    /// The game's phone, read only (what showing ours on its screen needs).
+    phone_probe: crate::phone::probe::Probe,
 }
 
 impl CoopSceneModule {
@@ -150,6 +152,11 @@ impl SyncModule for CoopSceneModule {
     }
 
     fn on_tick(&mut self, ctx: &mut TickCtx<'_>) {
+        let mut lines = Vec::new();
+        self.phone_probe.tick(ctx, &mut lines);
+        for line in lines {
+            self.log(ctx, line);
+        }
         if !coop::active() || ctx.game.is_none() {
             return;
         }
