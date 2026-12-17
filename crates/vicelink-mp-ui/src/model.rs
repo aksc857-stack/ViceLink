@@ -408,6 +408,22 @@ pub struct TdmHud {
     pub callout: Option<(String, DuelTone, u16)>,
     /// Both teams while the scoreboard key is held (replaces the lobby / results card).
     pub board: Option<RaceCard>,
+    /// The border as posts of light standing on the ground, near ones first.
+    pub fence: Vec<FencePost>,
+    /// How long we have been outside the border (ms; `None` inside): the fence turns red and the
+    /// screen's edges pulse red.
+    pub outside_ms: Option<u32>,
+}
+
+/// One post of the border, as the camera sees it, in thousandths (whole numbers keep the HUD
+/// comparable): `x_by_aspect` as the name tags, the top and the foot in NDC (+1000 top of the
+/// screen), how far it is in millimetres.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FencePost {
+    pub x_by_aspect: i32,
+    pub top_ndc: i32,
+    pub foot_ndc: i32,
+    pub dist_mm: i32,
 }
 
 /// Meaning of a notification; one color each across the UI.

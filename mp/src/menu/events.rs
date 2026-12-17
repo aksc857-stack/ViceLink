@@ -250,13 +250,16 @@ pub(super) fn event_pages() -> Vec<MenuPage> {
             "tdm_maker",
             "Make a Map",
             vec![
+                MenuItem::action("tdm_go_zombie", "Go to Street Trash III").with_detail("The zombie city, outside the map"),
                 MenuItem::text_input("tdm_new_name", "1. Name It", TextInputField::new("Map name", 40)),
-                MenuItem::action("tdm_map_a", "2. Add a Pink Team Spawn Where I Stand"),
-                MenuItem::action("tdm_map_b", "3. Add a Cyan Team Spawn Where I Stand"),
-                MenuItem::action("tdm_map_undo", "Remove the Last Spawn"),
+                MenuItem::action("tdm_map_a", "2. Team 1 Spawn Here").with_detail("Where you stand, facing your way"),
+                MenuItem::action("tdm_map_b", "3. Team 2 Spawn Here").with_detail("On the other side"),
+                MenuItem::action("tdm_map_free", "Spawn for Either Team Here").with_detail("Used by whoever is safest there"),
+                MenuItem::action("tdm_map_edge", "Border Corner Here").with_detail("Walk round the edge: 3 corners or more"),
+                MenuItem::action("tdm_map_undo", "Remove the Last Point"),
                 MenuItem::action("tdm_map_save", "4. Save the Map"),
                 MenuItem::action("tdm_map_cancel", "Drop It"),
-                MenuItem::label("tdm_mk_tip", "Tip", "Put each team's spawns on its own side, under cover"),
+                MenuItem::label("tdm_mk_tip", "Tip", "Each point keeps where you stand and the way you face"),
             ],
         )
         .with_wide(true),
@@ -510,6 +513,15 @@ impl MpMenuController {
                     "tdm_maps" => send(fx, "/tdm maps".into()),
                     "tdm_map_a" => send(fx, "/tdm map a".into()),
                     "tdm_map_b" => send(fx, "/tdm map b".into()),
+                    "tdm_map_free" => send(fx, "/tdm map free".into()),
+                    "tdm_map_edge" => send(fx, "/tdm map edge".into()),
+                    "tdm_go_zombie" => {
+                        if crate::free_tools::request_place(0) {
+                            close(self, fx, "travelling to Street Trash III");
+                        } else {
+                            crate::toasts::push(crate::toasts::ToastKind::Warn, "This server does not allow the tools", std::time::Instant::now());
+                        }
+                    }
                     "tdm_map_undo" => send(fx, "/tdm map undo".into()),
                     "tdm_map_save" => send(fx, "/tdm map save".into()),
                     "tdm_map_cancel" => send(fx, "/tdm map cancel".into()),

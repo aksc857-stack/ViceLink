@@ -1236,6 +1236,12 @@ impl CharacterModule {
             self.log(ctx, format!("[tdm] out of the area too long: back to our side at ({:.1}, {:.1}, {:.1})", back[0], back[1], back[2]));
             request_teleport([back[0], back[1], back[2] + 0.3], "your side".into());
         }
+        // The border's posts as the camera sees them (drawn by the TDM HUD).
+        if crate::tdm::playing()
+            && let Some(cam) = vicelink_game::camera::read_camera_frame(ctx.title_base, ctx.rvas)
+        {
+            crate::tdm::update_fence(&cam);
+        }
     }
 }
 

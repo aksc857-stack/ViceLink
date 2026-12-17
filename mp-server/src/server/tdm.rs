@@ -21,8 +21,9 @@
 //!   staff). Everyone gets the result and goes back to the shared world.
 //! - **Late join**: allowed until [`LATE_CUTOFF`] before the end.
 //! - **Maps** are kept in `tdm_maps.txt`; [`builtin_maps`] are always there. `/tdm map new <name>`,
-//!   `/tdm map a` / `b` (a spawn point where you stand), `/tdm map undo`, `/tdm map radius N`,
-//!   `/tdm map save`.
+//!   `/tdm map a` / `b` (a team's spawn where you stand, facing your way), `/tdm map free` (a
+//!   spawn for either team), `/tdm map edge` (the next corner of the border), `/tdm map undo`,
+//!   `/tdm map radius N`, `/tdm map save`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -34,7 +35,7 @@ use super::dimension::WORLD;
 use super::{Datagram, Server};
 use crate::session_events::{
     encode_tdm_board, encode_tdm_countdown, encode_tdm_end, encode_tdm_left, encode_tdm_loadouts, encode_tdm_lobby, encode_tdm_open, encode_tdm_points,
-    encode_tdm_score, encode_tdm_setup, encode_tdm_team, perm, tdm_team,
+    encode_tdm_score, encode_tdm_setup, encode_tdm_team, inside_border as inside, perm, tdm_point, tdm_team, TdmSpot,
 };
 
 /// The lobby starts by itself after this, with whoever is in it.
@@ -66,21 +67,30 @@ pub const AREA_MAX_M: f32 = 1500.0;
 /// Room around the spawn points when the map gives no radius.
 const AREA_PAD_M: f32 = 90.0;
 
-/// A Team Deathmatch map: each team's spawn points and the play area.
+/// A Team Deathmatch map: the spawns (team A, team B, either team), the border, the area.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Map {
     pub name: String,
     /// Player key of whoever saved it (`builtin` for ours).
     pub author: String,
-    pub points: [Vec<[f32; 3]>; 2],
+    /// By [`tdm_point`] kind: A, B, FREE.
+    pub spawns: [Vec<TdmSpot>; 3],
+    /// Corners in order round the play area (none, or 3 and more); outside it a player is sent
+    /// back. Without one, the area is the circle below.
+    pub border: Vec<[f32; 3]>,
     /// The area's radius around its middle; 0 = from the points.
     pub radius: f32,
 }
 
 impl Map {
-    /// The middle of all spawn points.
+    /// Every spot: spawns and border corners.
+    fn all(&self) -> Vec<[f32; 3]> {
+        self.spawns.iter().flatten().map(|s| s.0).chain(self.border.iter().copied()).collect()
+    }
+
+    /// The middle: of the border when there is one, else of all spawns.
     pub fn center(&self) -> [f32; 3] {
-        let all: Vec<&[f32; 3]> = self.points.iter().flatten().collect();
+        let all: Vec<[f32; 3]> = if self.border.len() >= 3 { self.border.clone() } else { self.spawns.iter().flatten().map(|s| s.0).collect() };
         let n = all.len().max(1) as f32;
         let mut c = [0.0; 3];
         for p in &all {
@@ -96,28 +106,35 @@ impl Map {
             return self.radius.clamp(AREA_MIN_M, AREA_MAX_M);
         }
         let c = self.center();
-        let far = self.points.iter().flatten().map(|p| flat(*p, c)).fold(0.0, f32::max);
+        let far = self.all().iter().map(|p| flat(*p, c)).fold(0.0, f32::max);
         (far + AREA_PAD_M).clamp(AREA_MIN_M, AREA_MAX_M)
     }
 }
 
 /// Why a map can't be used (`None`: fine).
-pub fn map_problem(name: &str, points: &[Vec<[f32; 3]>; 2]) -> Option<String> {
+pub fn map_problem(name: &str, spawns: &[Vec<TdmSpot>; 3], border: &[[f32; 3]]) -> Option<String> {
     let n = name.trim();
     if n.is_empty() || n.chars().count() > 40 || n.contains(['\t', '\n', '|']) {
         return Some("a name of 1 to 40 letters".into());
     }
-    if points.iter().any(Vec::is_empty) {
+    if spawns[..2].iter().any(Vec::is_empty) {
         return Some("each team needs a spawn point (/tdm map a, /tdm map b)".into());
     }
-    if points.iter().any(|t| t.len() > MAX_POINTS) {
-        return Some(format!("at most {MAX_POINTS} points a team"));
+    if spawns.iter().any(|t| t.len() > MAX_POINTS) || border.len() > MAX_POINTS {
+        return Some(format!("at most {MAX_POINTS} points of each kind"));
     }
-    if points.iter().flatten().any(|p| !p.iter().all(|v| v.is_finite())) {
+    if (1..3).contains(&border.len()) {
+        return Some("a border needs at least 3 corners (/tdm map edge)".into());
+    }
+    if spawns.iter().flatten().any(|s| !s.0.iter().all(|v| v.is_finite()) || !s.1.is_finite()) || border.iter().any(|p| !p.iter().all(|v| v.is_finite())) {
         return Some("a point is not a place".into());
+    }
+    if border.len() >= 3 && let Some(s) = spawns.iter().flatten().find(|s| !inside(&border.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>(), [s.0[0], s.0[1]])) {
+        return Some(format!("a spawn is outside the border ({:.0}, {:.0})", s.0[0], s.0[1]));
     }
     None
 }
+
 
 /// Maps every server has. Street Trash III: the zombie city of the game's arcade game, built far
 /// outside the map; its two points are where the game itself puts the player (the
@@ -127,7 +144,8 @@ pub fn builtin_maps() -> Vec<Map> {
     vec![Map {
         name: "Street Trash III".into(),
         author: "builtin".into(),
-        points: [vec![[2069.77, -6574.55, 151.48]], vec![[2317.853, -6543.387, 189.738]]],
+        spawns: [vec![([2069.77, -6574.55, 151.48], -1.0)], vec![([2317.853, -6543.387, 189.738], -1.0)], Vec::new()],
+        border: Vec::new(),
         radius: 0.0,
     }]
 }
@@ -143,16 +161,21 @@ pub struct MapBook {
     pub save_error: Option<String>,
 }
 
-fn points_text(pts: &[[f32; 3]]) -> String {
-    pts.iter().map(|p| format!("{:.2},{:.2},{:.2}", p[0], p[1], p[2])).collect::<Vec<_>>().join(";")
+fn points_text(pts: &[TdmSpot]) -> String {
+    pts.iter().map(|(p, h)| format!("{:.2},{:.2},{:.2},{:.0}", p[0], p[1], p[2], h)).collect::<Vec<_>>().join(";")
 }
 
-fn parse_points(s: &str) -> Option<Vec<[f32; 3]>> {
+/// `x,y,z` or `x,y,z,heading` (maps saved before 0.25.0 have no heading: -1, face the middle).
+fn parse_points(s: &str) -> Option<Vec<TdmSpot>> {
     s.split(';')
         .filter(|x| !x.is_empty())
         .map(|p| {
             let v: Vec<f32> = p.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            (v.len() == 3).then(|| [v[0], v[1], v[2]])
+            match v[..] {
+                [x, y, z] => Some(([x, y, z], -1.0)),
+                [x, y, z, h] => Some(([x, y, z], h)),
+                _ => None,
+            }
         })
         .collect()
 }
@@ -168,12 +191,16 @@ impl MapBook {
         let Some(text) = book.file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()) else { return book };
         for line in text.lines() {
             let f: Vec<&str> = line.split('\t').collect();
-            if let ["map", name, author, radius, a, b] = f[..]
-                && let (Some(a), Some(b), Ok(radius)) = (parse_points(a), parse_points(b), radius.parse::<f32>())
-                && map_problem(name, &[a.clone(), b.clone()]).is_none()
+            // Free spawns and the border came in 0.25.0: older lines stop after team B.
+            let (free, edge) = (f.get(6).copied().unwrap_or(""), f.get(7).copied().unwrap_or(""));
+            if let ["map", name, author, radius, a, b, ..] = f[..]
+                && let (Some(a), Some(b), Some(free), Some(edge), Ok(radius)) = (parse_points(a), parse_points(b), parse_points(free), parse_points(edge), radius.parse::<f32>())
+                && let spawns = [a, b, free]
+                && let border = edge.into_iter().map(|s| s.0).collect::<Vec<_>>()
+                && map_problem(name, &spawns, &border).is_none()
                 && book.maps.len() < MAX_MAPS
             {
-                book.maps.insert(name.to_lowercase(), Map { name: name.into(), author: author.into(), points: [a, b], radius: if radius.is_finite() { radius.max(0.0) } else { 0.0 } });
+                book.maps.insert(name.to_lowercase(), Map { name: name.into(), author: author.into(), spawns, border, radius: if radius.is_finite() { radius.max(0.0) } else { 0.0 } });
             }
         }
         book
@@ -181,9 +208,19 @@ impl MapBook {
 
     pub fn save(&mut self) {
         let Some(f) = self.file.clone() else { return };
-        let mut text = String::from("; Vice Link Team Deathmatch maps: map, name, author, radius (0 = from the points), team A x,y,z;..., team B x,y,z;...\n");
+        let mut text = String::from("; Vice Link Team Deathmatch maps: map, name, author, radius (0 = from the points), team A x,y,z,heading;..., team B ..., either team ..., border corners ...\n");
         for m in self.maps.values().filter(|m| m.author != "builtin") {
-            text.push_str(&format!("map\t{}\t{}\t{:.0}\t{}\t{}\n", m.name, m.author.replace(['\t', '\n'], " "), m.radius, points_text(&m.points[0]), points_text(&m.points[1])));
+            let edge: Vec<TdmSpot> = m.border.iter().map(|p| (*p, -1.0)).collect();
+            text.push_str(&format!(
+                "map\t{}\t{}\t{:.0}\t{}\t{}\t{}\t{}\n",
+                m.name,
+                m.author.replace(['\t', '\n'], " "),
+                m.radius,
+                points_text(&m.spawns[0]),
+                points_text(&m.spawns[1]),
+                points_text(&m.spawns[2]),
+                points_text(&edge)
+            ));
         }
         if let Err(e) = crate::fsutil::write_atomic(&f, text.as_bytes()) {
             self.save_error = Some(format!("could not save {}: {e}", f.display()));
@@ -292,8 +329,17 @@ impl Match {
 #[derive(Clone, Debug, Default)]
 pub struct Draft {
     pub name: String,
-    pub points: [Vec<[f32; 3]>; 2],
+    pub spawns: [Vec<TdmSpot>; 3],
+    pub border: Vec<[f32; 3]>,
+    /// The kind of each point in the order added (for undo).
+    pub order: Vec<u8>,
     pub radius: f32,
+}
+
+impl Draft {
+    fn counts(&self) -> String {
+        format!("team 1: {}, team 2: {}, either: {}, border: {}", self.spawns[0].len(), self.spawns[1].len(), self.spawns[2].len(), self.border.len())
+    }
 }
 
 #[derive(Default)]
@@ -420,8 +466,11 @@ impl Server {
             (m.limit.as_secs() / 60) as u16,
             &m.map.name,
         )];
-        evs.extend(encode_tdm_points(m.id, tdm_team::A, &m.map.points[0]));
-        evs.extend(encode_tdm_points(m.id, tdm_team::B, &m.map.points[1]));
+        for (kind, spots) in m.map.spawns.iter().enumerate() {
+            evs.extend(encode_tdm_points(m.id, kind as u8, spots));
+        }
+        let edge: Vec<TdmSpot> = m.map.border.iter().map(|p| (*p, -1.0)).collect();
+        evs.extend(encode_tdm_points(m.id, tdm_point::EDGE, &edge));
         evs.extend(encode_tdm_loadouts(m.id, &self.cfg.tdm_loadouts));
         evs.extend(encode_tdm_board(m.id, &m.board()));
         evs.push(encode_tdm_score(m.id, m.score[0], m.score[1], m.left(now).as_secs() as u32));
@@ -449,7 +498,7 @@ impl Server {
             "start" => self.tdm_start_cmd(sender, perms, now),
             "end" => self.tdm_end_cmd(sender, perms, now),
             "maps" => {
-                let list: Vec<String> = self.tdm.book.maps.values().map(|m| format!("{} ({} + {} points)", m.name, m.points[0].len(), m.points[1].len())).collect();
+                let list: Vec<String> = self.tdm.book.maps.values().map(|m| format!("{} ({} spawns{})", m.name, m.spawns.iter().map(Vec::len).sum::<usize>(), if m.border.is_empty() { "" } else { ", a border" })).collect();
                 self.tell(sender, &format!("Maps: {}", list.join(", ")), now)
             }
             "map" => self.tdm_map_edit(sender, &args, perms, now),
@@ -898,35 +947,60 @@ impl Server {
         let rest = args.get(1..).unwrap_or(&[]).join(" ");
         let here = self.clients.iter().find(|c| c.id == sender).and_then(|c| c.pos());
         let text = match sub.as_str() {
-            "new" => match map_problem(&rest, &[vec![[0.0; 3]], vec![[0.0; 3]]]) {
+            "new" => match map_problem(&rest, &[vec![([0.0; 3], -1.0)], vec![([0.0; 3], -1.0)], Vec::new()], &[]) {
                 Some(p) => format!("Map name: {p}"),
                 None => {
                     self.tdm.drafts.insert(sender, Draft { name: rest.clone(), ..Draft::default() });
-                    format!("New map '{rest}': stand where a team comes back and add it (/tdm map a, /tdm map b); /tdm map save when done")
+                    format!("New map '{rest}': stand where a team comes back, face the way it should look, and add it (/tdm map a, /tdm map b, /tdm map free); walk round the edge adding corners (/tdm map edge); /tdm map save when done")
                 }
             },
             "cancel" => {
                 if self.tdm.drafts.remove(&sender).is_some() { "Map dropped".into() } else { "You're not making a map".into() }
             }
-            "a" | "b" | "undo" | "radius" | "save" => {
+            "a" | "b" | "free" | "edge" | "undo" | "radius" | "save" => {
                 let key = self.tdm_key(sender);
+                let heading = self.clients.iter().find(|c| c.id == sender).and_then(|c| c.last_state.map(|s| s.heading_deg)).filter(|h| h.is_finite()).map_or(-1.0, |h| h.rem_euclid(360.0));
                 let Some(d) = self.tdm.drafts.get_mut(&sender) else { return self.refuse(sender, "Start a map first: /tdm map new <name>", now) };
                 match sub.as_str() {
-                    "a" | "b" => {
-                        let t = usize::from(sub == "b");
+                    "a" | "b" | "free" | "edge" => {
+                        let kind = match sub.as_str() {
+                            "a" => tdm_point::A,
+                            "b" => tdm_point::B,
+                            "free" => tdm_point::FREE,
+                            _ => tdm_point::EDGE,
+                        };
+                        let n = if kind == tdm_point::EDGE { d.border.len() } else { d.spawns[usize::from(kind)].len() };
                         match here {
                             None => "No position yet: wait a moment".into(),
-                            Some(_) if d.points[t].len() >= MAX_POINTS => format!("At most {MAX_POINTS} points a team"),
+                            Some(_) if n >= MAX_POINTS => format!("At most {MAX_POINTS} points of each kind"),
                             Some(p) => {
-                                d.points[t].push(p);
-                                format!("{} team point {} added", team_name(t as u8), d.points[t].len())
+                                if kind == tdm_point::EDGE {
+                                    d.border.push(p);
+                                } else {
+                                    d.spawns[usize::from(kind)].push((p, heading));
+                                }
+                                d.order.push(kind);
+                                let what = match kind {
+                                    tdm_point::A => "Team 1 spawn",
+                                    tdm_point::B => "Team 2 spawn",
+                                    tdm_point::FREE => "Spawn for either team",
+                                    _ => "Border corner",
+                                };
+                                format!("{what} added ({})", d.counts())
                             }
                         }
                     }
-                    "undo" => {
-                        let t = if d.points[1].is_empty() { 0 } else { 1 };
-                        if d.points[t].pop().is_some() { format!("{} + {} points", d.points[0].len(), d.points[1].len()) } else { "No points yet".into() }
-                    }
+                    "undo" => match d.order.pop() {
+                        None => "No points yet".into(),
+                        Some(kind) => {
+                            if kind == tdm_point::EDGE {
+                                d.border.pop();
+                            } else {
+                                d.spawns[usize::from(kind)].pop();
+                            }
+                            format!("Last point taken back ({})", d.counts())
+                        }
+                    },
                     "radius" => {
                         let r = args.get(1).and_then(|a| a.parse::<f32>().ok()).filter(|r| r.is_finite()).unwrap_or(0.0);
                         d.radius = if r <= 0.0 { 0.0 } else { r.clamp(AREA_MIN_M, AREA_MAX_M) };
@@ -937,7 +1011,7 @@ impl Server {
                         let lower = d.name.to_lowercase();
                         let replacing = self.tdm.book.maps.get(&lower);
                         let mine = self.tdm.book.maps.values().filter(|m| m.author == key).count();
-                        if let Some(p) = map_problem(&d.name, &d.points) {
+                        if let Some(p) = map_problem(&d.name, &d.spawns, &d.border) {
                             format!("Can't save: {p}")
                         } else if replacing.is_some_and(|m| m.author != key && perms & perm::RULES == 0) {
                             "Someone else has a map by that name".into()
@@ -946,14 +1020,14 @@ impl Server {
                         } else if self.tdm.current.as_ref().is_some_and(|m| m.map.name.to_lowercase() == lower) {
                             "A match is on that map right now".into()
                         } else {
-                            let n = (d.points[0].len(), d.points[1].len());
-                            self.tdm.book.maps.insert(lower, Map { name: d.name.clone(), author: key, points: d.points, radius: d.radius });
+                            let counts = d.counts();
+                            self.tdm.book.maps.insert(lower, Map { name: d.name.clone(), author: key, spawns: d.spawns, border: d.border, radius: d.radius });
                             self.tdm.book.save();
                             self.tdm.drafts.remove(&sender);
-                            self.cfg.logger.info(format!("[tdm] {} saved map '{}' ({} + {} points)", self.name_of(sender), d.name, n.0, n.1));
+                            self.cfg.logger.info(format!("[tdm] {} saved map '{}' ({counts})", self.name_of(sender), d.name));
                             match self.tdm.book.save_error.take() {
                                 Some(e) => format!("Saved for now, but {e}"),
-                                None => format!("Map '{}' saved ({} + {} points)", d.name, n.0, n.1),
+                                None => format!("Map '{}' saved ({counts})", d.name),
                             }
                         }
                     }
@@ -974,7 +1048,7 @@ impl Server {
                     }
                 }
             }
-            _ => "Maps: /tdm map new <name>, /tdm map a, /tdm map b, /tdm map undo, /tdm map radius N, /tdm map save, /tdm map cancel, /tdm map delete <name>".into(),
+            _ => "Maps: /tdm map new <name>, /tdm map a, /tdm map b, /tdm map free, /tdm map edge, /tdm map undo, /tdm map radius N, /tdm map save, /tdm map cancel, /tdm map delete <name>".into(),
         };
         self.tell(sender, &text, now)
     }
@@ -1194,17 +1268,32 @@ mod tests {
         let _ = std::fs::remove_file(&f);
         let mut book = MapBook::load(Some(f.clone()));
         assert!(book.find("street").is_some());
-        book.maps.insert("yard".into(), Map { name: "Yard".into(), author: "me".into(), points: [vec![[1.0, 2.0, 3.0]], vec![[50.0, 2.0, 3.0]]], radius: 200.0 });
+        let border = vec![[-10.0, -10.0, 3.0], [70.0, -10.0, 3.0], [70.0, 20.0, 3.0], [-10.0, 20.0, 3.0]];
+        let spawns = [vec![([1.0, 2.0, 3.0], 90.0)], vec![([50.0, 2.0, 3.0], 270.0)], vec![([25.0, 5.0, 3.0], -1.0)]];
+        book.maps.insert("yard".into(), Map { name: "Yard".into(), author: "me".into(), spawns, border: border.clone(), radius: 200.0 });
+        book.save();
+        let back = MapBook::load(Some(f.clone()));
+        assert_eq!(back.maps.get("yard").map(|m| m.spawns[1][0]), Some(([50.0, 2.0, 3.0], 270.0)));
+        assert_eq!(back.maps.get("yard").map(|m| m.spawns[2].len()), Some(1));
+        assert_eq!(back.maps.get("yard").map(|m| m.border.clone()), Some(border));
+        // A line from before 0.25.0 (no heading, no free spawns, no border) still loads.
+        std::fs::write(&f, "map\tOld\tme\t0\t1,2,3\t50,2,3\n").unwrap();
+        let old = MapBook::load(Some(f.clone()));
+        assert_eq!(old.maps.get("old").map(|m| (m.spawns[0][0], m.spawns[2].len(), m.border.len())), Some((([1.0, 2.0, 3.0], -1.0), 0, 0)));
+        assert!(inside(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], [5.0, 5.0]));
+        assert!(!inside(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], [15.0, 5.0]));
         book.save();
         let back = MapBook::load(Some(f));
-        assert_eq!(back.maps.get("yard").map(|m| m.points[1][0]), Some([50.0, 2.0, 3.0]));
         assert!(back.find("Street Trash III").is_some(), "built-in is never written, always there");
         let m = &back.maps["yard"];
-        assert_eq!(m.center(), [25.5, 2.0, 3.0]);
+        assert_eq!(m.center(), [30.0, 5.0, 3.0], "the border's middle");
         assert_eq!(m.area_radius(), 200.0);
         assert!(builtin_maps()[0].area_radius() >= AREA_MIN_M);
-        assert!(map_problem("", &[vec![[0.0; 3]], vec![[0.0; 3]]]).is_some());
-        assert!(map_problem("x", &[vec![], vec![[0.0; 3]]]).is_some());
+        let one = || vec![([0.0; 3], -1.0)];
+        assert!(map_problem("", &[one(), one(), vec![]], &[]).is_some());
+        assert!(map_problem("x", &[vec![], one(), vec![]], &[]).is_some());
+        assert!(map_problem("x", &[one(), one(), vec![]], &[[1.0; 3], [2.0; 3]]).is_some(), "2 corners are no border");
+        assert!(map_problem("x", &[one(), one(), vec![]], &[[5.0, 5.0, 0.0], [9.0, 5.0, 0.0], [9.0, 9.0, 0.0]]).is_some(), "a spawn outside");
 
         // Making one in the game.
         let mut s = Sim::new();
@@ -1218,6 +1307,13 @@ mod tests {
         assert!(has(&out, 1, "each team needs"), "{:?}", lines(&out, 1));
         let _ = s.walk(1, [200.0, 10.0, 5.0]);
         let _ = s.say(1, "/tdm map b");
+        let _ = s.say(1, "/tdm map edge");
+        let out = s.say(1, "/tdm map save");
+        assert!(has(&out, 1, "at least 3 corners"), "{:?}", lines(&out, 1));
+        let _ = s.say(1, "/tdm map undo");
+        let _ = s.walk(1, [100.0, 30.0, 5.0]);
+        let out = s.say(1, "/tdm map free");
+        assert!(has(&out, 1, "either: 1"), "{:?}", lines(&out, 1));
         let out = s.say(1, "/tdm map save");
         assert!(has(&out, 1, "saved"), "{:?}", lines(&out, 1));
         assert!(s.srv.tdm.book.find("docks").is_some());

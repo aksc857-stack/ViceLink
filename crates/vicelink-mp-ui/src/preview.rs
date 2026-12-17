@@ -585,6 +585,33 @@ mod tests {
             ..TdmHud::default()
         }), vec![]));
 
+        // The border (0.25.0): a fence of light on the ground, seen from 1.7 m up looking along
+        // it; outside, it turns red and the screen's edges glow.
+        let fence: Vec<crate::model::FencePost> = {
+            let tan = (30.0f32).to_radians().tan();
+            let mut v = Vec::new();
+            let mut post = |x: f32, y: f32| {
+                let k = |h: f32| ((h / (y * tan)) * 1000.0) as i32;
+                v.push(crate::model::FencePost { x_by_aspect: k(x), top_ndc: k(2.6 - 1.7), foot_ndc: k(-0.4 - 1.7), dist_mm: ((x * x + y * y).sqrt() * 1000.0) as i32 });
+            };
+            for i in 0..22 {
+                post(7.0, 3.0 + i as f32 * 3.0);
+            }
+            for i in 0..14 {
+                post(7.0 - i as f32 * 3.0, 64.0);
+            }
+            v.sort_by_key(|p| -p.dist_mm);
+            v
+        };
+        v.push(("50-tdm-border-inside", tdm(TdmHud { score: Some(score(12, 9, 420, 1000)), fence: fence.clone(), ..TdmHud::default() }), vec![]));
+        v.push(("51-tdm-border-outside", tdm(TdmHud {
+            common: RaceHud { warning: Some("BACK TO THE FIGHT  5".into()), ..RaceHud::default() },
+            score: Some(score(12, 9, 420, 1000)),
+            fence,
+            outside_ms: Some(1000),
+            ..TdmHud::default()
+        }), vec![]));
+
         // The end card in motion (0.25.0): letters dropping in, the glint, settled, leaving.
         for (name, text, tone, phase) in [
             ("47a-end-in-25", "VICTORY", DuelTone::Good, 25u16),

@@ -33,12 +33,13 @@ pub use font::{
     ResolvedGlyph, TextExtent, TierMetrics, canonical_charset,
 };
 pub use input::{InputEvent, InputState, PressTimer, handle_menu_input, handle_ui_input};
+pub use tdm_overlay::fence_seen_m as tdm_fence_seen_m;
 pub use layout::{
     Hit, HitTarget, LayoutOutput, Rect, build_layout, hit_at, last_hits, live_pointer, pointer_hide, pointer_nudge,
     pointer_quads, pointer_step, resolution_scale,
 };
 pub use model::{
-    Announcement, MoneyView, money_text, ConfirmDialog, DeathCard, NoticePhase, NoticeView, ServerNotice, format_countdown, NOTICE_RECONNECTING_MS, NOTICE_RESTARTING_MS, DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone, RaceCard, RaceHud, RaceInviteCard, RacePanel, RaceRow, TdmFeedRow, TdmHud, TdmScoreBar, Hud, ScoreRow, Scoreboard, Toast, ToastTone, StatusPill, PillState, format_elapsed, MAX_OFFSET_PCT, MIN_OFFSET_PCT, Menu, MenuAnchor, MenuItem,
+    Announcement, MoneyView, money_text, ConfirmDialog, DeathCard, NoticePhase, NoticeView, ServerNotice, format_countdown, NOTICE_RECONNECTING_MS, NOTICE_RESTARTING_MS, DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone, RaceCard, RaceHud, RaceInviteCard, RacePanel, RaceRow, FencePost, TdmFeedRow, TdmHud, TdmScoreBar, Hud, ScoreRow, Scoreboard, Toast, ToastTone, StatusPill, PillState, format_elapsed, MAX_OFFSET_PCT, MIN_OFFSET_PCT, Menu, MenuAnchor, MenuItem,
     MenuItemKind, MenuPage, MenuPlacement, TerminalView, NewsFeed, NewsItem, ServerDetails, ServerEntry, TextInputField, UiAction, UiState, PlayerBanner, VoiceRow,
 };
 pub use nameplates::{

@@ -19,7 +19,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use vicelink_mp_server::SessionEvent;
-use vicelink_mp_server::session_events::{tdm_blips, tdm_team};
+use vicelink_mp_server::session_events::{TdmSpot, inside_border, tdm_blips, tdm_point, tdm_team};
 
 /// How long the open match card stays when the server gives no time.
 const OPEN_CARD: Duration = Duration::from_secs(30);
@@ -83,7 +83,12 @@ struct Match {
     blips: u8,
     kills: u16,
     minutes: u16,
-    points: [Vec<[f32; 3]>; 2],
+    /// Spawns by [`tdm_point`] kind: team A, team B, either team.
+    points: [Vec<TdmSpot>; 3],
+    /// Corners round the area (3 and more), or none: then the area is the circle.
+    border: Vec<[f32; 3]>,
+    /// The border's posts as the camera saw them last frame.
+    fence: Vec<vicelink_mp_ui::FencePost>,
     score: [u16; 2],
     secs_left: u32,
     score_at: Instant,
@@ -146,6 +151,70 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(State::default))
+}
+
+/// Inside the border when the map has one, else inside the circle.
+fn in_area(m: &Match, p: [f32; 3]) -> bool {
+    if m.border.len() >= 3 {
+        let poly: Vec<[f32; 2]> = m.border.iter().map(|c| [c[0], c[1]]).collect();
+        inside_border(&poly, [p[0], p[1]])
+    } else {
+        dist2d(p, m.center) <= m.radius
+    }
+}
+
+/// Posts every this many metres along the border; at most this many drawn.
+const FENCE_STEP_M: f32 = 3.0;
+const FENCE_MAX: usize = 240;
+/// A post stands this high (from a little under the ground).
+const FENCE_HIGH_M: f32 = 2.6;
+
+/// The border's posts near the camera, for this frame's HUD (none without a border or before
+/// the 3-2-1). Each post's foot is at its corners' height between them.
+pub fn update_fence(cam: &vicelink_game::camera::CameraFrame) {
+    with(|s| {
+        let Some(m) = s.m.as_mut() else { return };
+        m.fence.clear();
+        if !matches!(m.stage, Stage::Countdown | Stage::Fight) || m.border.len() < 3 {
+            return;
+        }
+        let seen = vicelink_mp_ui::tdm_fence_seen_m();
+        let n = m.border.len();
+        let mut posts = Vec::new();
+        for i in 0..n {
+            let (a, b) = (m.border[i], m.border[(i + 1) % n]);
+            let len = dist2d(a, b);
+            let steps = (len / FENCE_STEP_M).ceil().max(1.0) as usize;
+            for k in 0..steps {
+                let f = k as f32 / steps as f32;
+                let q = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+                if dist2d(q, cam.pos) > seen {
+                    continue;
+                }
+                let (Some(foot), Some(top)) = (project_loose([q[0], q[1], q[2] - 0.4], cam), project_loose([q[0], q[1], q[2] + FENCE_HIGH_M], cam)) else { continue };
+                let d = dist2d(q, cam.pos);
+                posts.push((d, vicelink_mp_ui::FencePost { x_by_aspect: (foot.0 * 1000.0) as i32, top_ndc: (top.1 * 1000.0) as i32, foot_ndc: (foot.1 * 1000.0) as i32, dist_mm: (d * 1000.0) as i32 }));
+            }
+        }
+        // Far ones first so near ones draw over them; the nearest are kept when there are many.
+        posts.sort_by(|x, y| x.0.total_cmp(&y.0));
+        posts.truncate(FENCE_MAX);
+        m.fence = posts.into_iter().rev().map(|p| p.1).collect();
+    });
+}
+
+/// Like the name tags' projection, without the screen's edges (a post may reach past them):
+/// `(x_by_aspect, ndc_y)`, or `None` behind the camera.
+fn project_loose(p: [f32; 3], cam: &vicelink_game::camera::CameraFrame) -> Option<(f32, f32)> {
+    let d = [p[0] - cam.pos[0], p[1] - cam.pos[1], p[2] - cam.pos[2]];
+    let dot = |v: [f32; 3]| d[0] * v[0] + d[1] * v[1] + d[2] * v[2];
+    let depth = dot(cam.forward);
+    if !depth.is_finite() || depth <= 0.3 {
+        return None;
+    }
+    let t = (cam.vfov_deg.clamp(20.0, 120.0).to_radians() * 0.5).tan().max(0.05) * depth;
+    let (x, y) = (dot(cam.right) / t, dot(cam.up) / t);
+    (x.is_finite() && y.is_finite() && x.abs() < 20.0 && y.abs() < 20.0).then_some((x, y))
 }
 
 fn dist2d(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -262,20 +331,29 @@ pub fn on_event(ev: &SessionEvent, name_of: &dyn Fn(u16) -> String, now: Instant
                 m.kills = *kills;
                 m.minutes = *minutes;
                 m.map = map.clone();
-                m.points = [Vec::new(), Vec::new()];
+                m.points = [Vec::new(), Vec::new(), Vec::new()];
+                m.border.clear();
                 m.travel_pending = true;
                 Feedback::Log(format!("[tdm] match {id} on {map}: we are on the {} team; respawn {respawn_ms} ms", team_name(*team)))
             }
             SessionEvent::TdmPoints { id, team, part, points, parts } => {
                 let Some(m) = s.m.as_mut().filter(|m| m.id == *id) else { return Feedback::None };
-                let t = usize::from((*team).min(1));
+                if *team == tdm_point::EDGE {
+                    if *part == 0 {
+                        m.border.clear();
+                    }
+                    m.border.extend(points.iter().map(|s| s.0));
+                    return Feedback::None;
+                }
+                let t = usize::from((*team).min(tdm_point::FREE));
                 if *part == 0 {
                     m.points[t].clear();
                 }
                 m.points[t].extend(points.iter().copied());
                 if *team == m.team && part + 1 == *parts && m.travel_pending {
                     m.travel_pending = false;
-                    let pick = pick_point(&m.points[t], &[], &[], None, now_pick(now));
+                    let ours: Vec<[f32; 3]> = m.points[t].iter().map(|s| s.0).collect();
+                    let pick = pick_point(&ours, &[], &[], None, now_pick(now));
                     if let Some(p) = pick {
                         m.last_spawn = Some(p);
                         return Feedback::Travel(p, m.map.clone());
@@ -399,7 +477,9 @@ fn new_match(id: u32, team: u8, now: Instant) -> Match {
         blips: tdm_blips::SHOOTING,
         kills: 50,
         minutes: 10,
-        points: [Vec::new(), Vec::new()],
+        points: [Vec::new(), Vec::new(), Vec::new()],
+        border: Vec::new(),
+        fence: Vec::new(),
         score: [0, 0],
         secs_left: 0,
         score_at: now,
@@ -473,16 +553,20 @@ pub fn respawn_point(positions: &HashMap<u16, [f32; 3]>, now: Instant) -> Option
                 _ => {}
             }
         }
-        // The team's points, and places we stood on our own half (nearer our base than theirs).
-        let mut candidates = m.points[mine].clone();
-        let (ours, theirs) = (m.points[mine].first().copied(), m.points[1 - mine].first().copied());
+        // The team's spawns, the spawns for either team, and places we stood on our own half
+        // (nearer our base than theirs).
+        let set: Vec<TdmSpot> = m.points[mine].iter().chain(&m.points[usize::from(tdm_point::FREE)]).copied().collect();
+        let mut candidates: Vec<[f32; 3]> = set.iter().map(|s| s.0).collect();
+        let (ours, theirs) = (m.points[mine].first().map(|s| s.0), m.points[1 - mine].first().map(|s| s.0));
         if let (Some(o), Some(t)) = (ours, theirs) {
             candidates.extend(m.spots.iter().copied().filter(|p| dist2d(*p, o) < dist2d(*p, t)));
         }
         let p = pick_point(&candidates, &enemies, &mates, m.last_spawn, now_pick(now))?;
         m.last_spawn = Some(p);
+        // The way its maker faced when saving it; else towards the middle.
+        let saved = set.iter().find(|s| s.0 == p).map(|s| s.1).filter(|h| *h >= 0.0);
         let c = m.center;
-        let face = (-(c[0] - p[0])).atan2(c[1] - p[1]).to_degrees();
+        let face = saved.unwrap_or_else(|| (-(c[0] - p[0])).atan2(c[1] - p[1]).to_degrees());
         Some((p, face))
     })
 }
@@ -633,8 +717,8 @@ pub enum Area {
 /// choices), and counts down while we are outside it.
 pub fn tick_local(pos: [f32; 3], in_vehicle: bool, now: Instant) -> Option<Area> {
     with(|s| {
-        let m = s.m.as_mut().filter(|m| matches!(m.stage, Stage::Countdown | Stage::Fight) && m.radius > 0.0)?;
-        let inside = dist2d(pos, m.center) <= m.radius;
+        let m = s.m.as_mut().filter(|m| matches!(m.stage, Stage::Countdown | Stage::Fight) && (m.radius > 0.0 || m.border.len() >= 3))?;
+        let inside = in_area(m, pos);
         if inside
             && !in_vehicle
             && m.last_spot.is_none_or(|t| now.saturating_duration_since(t) >= SPOT_EVERY)
@@ -664,7 +748,7 @@ pub fn tick_local(pos: [f32; 3], in_vehicle: bool, now: Instant) -> Option<Area>
         }
         m.sent_back = true;
         m.outside_secs = None;
-        let back = m.points[usize::from(m.team.min(1))].first().copied().unwrap_or(m.center);
+        let back = m.points[usize::from(m.team.min(1))].first().map_or(m.center, |s| s.0);
         Some(Area::SendBack(back))
     })
 }
@@ -814,6 +898,8 @@ pub fn hud(now: Instant, keys: (&str, &str), held: bool, name_of: &dyn Fn(u16) -
                         let p = now.saturating_duration_since(go).as_secs_f32() / GO_FLASH.as_secs_f32();
                         h.common.big = Some(DuelBig { text: "GO".into(), sub: String::new(), tone: DuelTone::Cyan, phase_permille: (p * 1000.0) as u16 });
                     }
+                    h.fence = m.fence.clone();
+                    h.outside_ms = m.outside_since.map(|t| now.saturating_duration_since(t).as_millis().min(u128::from(u32::MAX)) as u32);
                     if let Some(n) = m.outside_secs {
                         h.common.warning = Some(format!("BACK TO THE FIGHT  {n}"));
                     }
@@ -946,8 +1032,8 @@ mod tests {
         assert!(!pick_loadout(5));
         assert_eq!(pvp_with(2), None, "the lobby keeps the world's rules");
         let _ = on_event(&SessionEvent::TdmSetup { id: 4, team: 1, center: [0.0; 3], radius: 200.0, respawn_ms: 5000, blips: tdm_blips::SHOOTING, kills: 10, minutes: 5, map: "Yard".into() }, &name, t);
-        let _ = on_event(&SessionEvent::TdmPoints { id: 4, team: 0, part: 0, parts: 1, points: vec![[-50.0, 0.0, 1.0]] }, &name, t);
-        let fb = on_event(&SessionEvent::TdmPoints { id: 4, team: 1, part: 0, parts: 1, points: vec![[50.0, 0.0, 1.0]] }, &name, t);
+        let _ = on_event(&SessionEvent::TdmPoints { id: 4, team: 0, part: 0, parts: 1, points: vec![([-50.0, 0.0, 1.0], -1.0)] }, &name, t);
+        let fb = on_event(&SessionEvent::TdmPoints { id: 4, team: 1, part: 0, parts: 1, points: vec![([50.0, 0.0, 1.0], -1.0)] }, &name, t);
         assert_eq!(fb, Feedback::Travel([50.0, 0.0, 1.0], "Yard".into()));
         assert_eq!(wants_loadout(), Some(vec![3]), "the picked set");
         assert_eq!(respawn_wait(), Some(Duration::from_secs(5)));
@@ -1005,12 +1091,30 @@ mod tests {
         on_connected(1, true);
         let _ = on_event(&SessionEvent::TdmLobby { id: 5, secs: 100, part: 0, parts: 1, players: vec![(1, 0, false), (2, 1, false), (3, 0, false)] }, &name, t);
         let _ = on_event(&SessionEvent::TdmSetup { id: 5, team: 0, center: [0.0; 3], radius: 300.0, respawn_ms: 4000, blips: 0, kills: 10, minutes: 5, map: "M".into() }, &name, t);
-        let _ = on_event(&SessionEvent::TdmPoints { id: 5, team: 0, part: 0, parts: 1, points: vec![[-100.0, 0.0, 0.0], [-100.0, 60.0, 0.0]] }, &name, t);
-        let _ = on_event(&SessionEvent::TdmPoints { id: 5, team: 1, part: 0, parts: 1, points: vec![[100.0, 0.0, 0.0]] }, &name, t);
+        let _ = on_event(&SessionEvent::TdmPoints { id: 5, team: 0, part: 0, parts: 1, points: vec![([-100.0, 0.0, 0.0], -1.0), ([-100.0, 60.0, 0.0], 135.0)] }, &name, t);
+        let _ = on_event(&SessionEvent::TdmPoints { id: 5, team: 1, part: 0, parts: 1, points: vec![([100.0, 0.0, 0.0], -1.0)] }, &name, t);
         let mut pos = HashMap::new();
         pos.insert(2u16, [-98.0, 2.0, 0.0]); // an enemy camping our first point
         let (p, face) = respawn_point(&pos, t).unwrap();
         assert_eq!(p, [-100.0, 60.0, 0.0]);
-        assert!(face.is_finite());
+        assert_eq!(face, 135.0, "the way its maker faced");
+        // A spawn for either team, far from the enemy, is used too; with no heading, face the middle.
+        let _ = on_event(&SessionEvent::TdmPoints { id: 5, team: 2, part: 0, parts: 1, points: vec![([0.0, -140.0, 0.0], -1.0)] }, &name, t);
+        pos.insert(3u16, [-100.0, 58.0, 0.0]);
+        pos.insert(2u16, [-100.0, 58.0, 0.0]);
+        let (p, face) = respawn_point(&pos, t).unwrap();
+        assert_eq!(p, [0.0, -140.0, 0.0]);
+        assert!((face - 0.0).abs() < 0.01, "north, to the middle: {face}");
+        // A border: inside it is inside, whatever the circle says.
+        let _ = on_event(&SessionEvent::TdmPoints { id: 5, team: 3, part: 0, parts: 1, points: vec![([-200.0, -200.0, 0.0], -1.0), ([0.0, -200.0, 0.0], -1.0), ([0.0, 200.0, 0.0], -1.0), ([-200.0, 200.0, 0.0], -1.0)] }, &name, t);
+        let _ = on_event(&SessionEvent::TdmCountdown { id: 5, ms: 0 }, &name, t);
+        assert_eq!(tick_local([-150.0, 0.0, 0.0], false, t), Some(Area::Inside));
+        assert!(matches!(tick_local([50.0, 0.0, 0.0], false, t), Some(Area::Outside(_))), "in the circle, out of the border");
+        // The fence: posts near a camera standing at the border, facing along it.
+        let cam = vicelink_game::camera::CameraFrame { pos: [-5.0, 0.0, 1.7], right: [1.0, 0.0, 0.0], forward: [0.0, 1.0, 0.0], up: [0.0, 0.0, 1.0], vfov_deg: 60.0 };
+        update_fence(&cam);
+        let hud = hud(t, ("Y", "N"), false, &name).unwrap();
+        assert!(hud.outside_ms.is_some());
+        assert!(!hud.fence.is_empty() && hud.fence.iter().all(|p| p.top_ndc > p.foot_ndc && p.dist_mm <= 70_000));
     }
 }

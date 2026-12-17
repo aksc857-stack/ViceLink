@@ -10,7 +10,7 @@
 
 use crate::duel_overlay::{block_text, block_width, callout, centered};
 use crate::layout::QuadBuilder;
-use crate::model::{TdmFeedRow, TdmHud, TdmScoreBar};
+use crate::model::{FencePost, TdmFeedRow, TdmHud, TdmScoreBar};
 use crate::overlays::ease_out;
 use crate::quad::Rgba;
 use crate::theme::{self as t, fade};
@@ -27,6 +27,11 @@ const FEED_OUT_MS: f32 = 500.0;
 pub const FEED_MAX: usize = 5;
 
 pub(crate) fn draw(b: &mut QuadBuilder<'_>, m: &TdmHud, vw: f32, vh: f32, scale: f32) {
+    // Under everything else: the border in the world, then the warning edges.
+    fence(b, &m.fence, m.outside_ms.is_some(), vw, vh);
+    if let Some(ms) = m.outside_ms {
+        warning_edges(b, ms, vw, vh, scale);
+    }
     if let Some(s) = &m.score {
         score_bar(b, s, vw, scale);
         if let Some((text, tone, phase)) = &m.callout {
@@ -99,6 +104,54 @@ fn score_bar(b: &mut QuadBuilder<'_>, s: &TdmScoreBar, vw: f32, scale: f32) {
             b.push_round_rect(fx, by, fill.max(bh), bh, bh * 0.5, fade(c, a));
         }
     }
+}
+
+/// Posts farther than this fade out completely.
+pub const FENCE_SEEN_M: f32 = 70.0;
+
+pub fn fence_seen_m() -> f32 {
+    FENCE_SEEN_M
+}
+
+/// The border: a post of light every few metres, bright at its foot and fading upwards, soft
+/// blue while you are inside, red once you are out. Far posts are thinner and fainter.
+fn fence(b: &mut QuadBuilder<'_>, posts: &[FencePost], out: bool, vw: f32, vh: f32) {
+    let aspect = (vw / vh.max(1.0)).max(0.1);
+    let c = if out { t::ENEMY } else { t::MATE };
+    for p in posts {
+        let k = |v: i32| v as f32 / 1000.0;
+        let x = (k(p.x_by_aspect) / aspect * 0.5 + 0.5) * vw;
+        let (top, foot) = ((0.5 - k(p.top_ndc) * 0.5) * vh, (0.5 - k(p.foot_ndc) * 0.5) * vh);
+        let dist = k(p.dist_mm);
+        if !x.is_finite() || !top.is_finite() || !foot.is_finite() || foot <= top || x < -20.0 || x > vw + 20.0 || foot < 0.0 || top > vh {
+            continue;
+        }
+        let near = (1.0 - dist / FENCE_SEEN_M).clamp(0.0, 1.0);
+        let a = ((0.25 + 0.75 * near) * near.sqrt() * 230.0) as u8;
+        if a < 4 {
+            continue;
+        }
+        let w = (160.0 / dist.max(1.0)).clamp(2.5, 16.0);
+        let (top, foot) = (top.max(-vh), foot.min(vh * 2.0));
+        b.push_gradient((x - w / 2.0).round(), top, w.round().max(1.0), foot - top, w * 0.3, Rgba::new(c.r, c.g, c.b, 0), fade(c, a));
+        // The glow where it meets the ground.
+        let g = (w * 2.4).round();
+        b.push_round_rect((x - g / 2.0).round(), foot - g * 0.25, g, g * 0.5, g * 0.25, fade(c, a / 3));
+    }
+}
+
+/// Outside the border: the screen's edges glow red, breathing about once a second.
+fn warning_edges(b: &mut QuadBuilder<'_>, ms: u32, vw: f32, vh: f32, scale: f32) {
+    let come = ease_out(ms as f32 / 400.0);
+    let beat = 0.55 + 0.45 * (ms as f32 / 1000.0 * std::f32::consts::TAU).cos().abs();
+    let a = (come * beat * 150.0) as u8;
+    let red = fade(t::ENEMY, a);
+    let none = Rgba::new(t::ENEMY.r, t::ENEMY.g, t::ENEMY.b, 0);
+    let d = (140.0 * scale).round();
+    b.push_gradient(0.0, 0.0, vw, d, 0.0, red, none);
+    b.push_gradient(0.0, vh - d, vw, d, 0.0, none, red);
+    b.push_hgradient(0.0, 0.0, d, vh, 0.0, red, none, false);
+    b.push_hgradient(vw - d, 0.0, d, vh, 0.0, none, red, false);
 }
 
 /// The kill feed, newest at the top, on the right below the notifications.

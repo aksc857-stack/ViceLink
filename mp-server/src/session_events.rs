@@ -112,7 +112,7 @@ pub enum SessionEvent {
     /// A weapon set to pick from (`part` of `parts`): its name and weapon hashes.
     TdmLoadout { id: u32, part: u8, parts: u8, name: String, weapons: Vec<u32> },
     /// The map's spawn points of `team`, `part` of `parts`.
-    TdmPoints { id: u32, team: u8, part: u8, parts: u8, points: Vec<[f32; 3]> },
+    TdmPoints { id: u32, team: u8, part: u8, parts: u8, points: Vec<TdmSpot> },
     /// The lobby (`part` of `parts`): seconds until it starts by itself, `(player, team, ready)`.
     TdmLobby { id: u32, secs: u16, part: u8, parts: u8, players: Vec<(u16, u8, bool)> },
     /// Held still for `ms`, then the fight starts.
@@ -466,6 +466,32 @@ pub mod tdm_team {
     pub const NONE: u8 = 3;
 }
 
+/// What a `$VLMP:MP:` line's points are (0.25.0): team A's or B's spawns, spawns for either
+/// team, or the corners of the border (in order round it; no heading).
+pub mod tdm_point {
+    pub const A: u8 = 0;
+    pub const B: u8 = 1;
+    pub const FREE: u8 = 2;
+    pub const EDGE: u8 = 3;
+}
+
+/// A spawn: where, and the way it faces in degrees (below 0: none, face the middle).
+pub type TdmSpot = ([f32; 3], f32);
+
+/// Whether `p` is inside the polygon `poly` (x, y; even-odd rule).
+pub fn inside_border(poly: &[[f32; 2]], p: [f32; 2]) -> bool {
+    let mut c = false;
+    let mut j = poly.len().wrapping_sub(1);
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[j]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            c = !c;
+        }
+        j = i;
+    }
+    c
+}
+
 /// Which enemies a Team Deathmatch shows on the map (teammates always show).
 pub mod tdm_blips {
     pub const NEVER: u8 = 0;
@@ -475,7 +501,7 @@ pub mod tdm_blips {
 }
 
 /// Most points one `$VLMP:MP:` line carries; most lobby and board rows one line carries.
-pub const TDM_POINTS_PER_LINE: usize = 7;
+pub const TDM_POINTS_PER_LINE: usize = 5;
 pub const TDM_ROWS_PER_LINE: usize = 10;
 
 #[allow(clippy::too_many_arguments)]
@@ -501,12 +527,13 @@ pub fn encode_tdm_loadouts(id: u32, sets: &[(String, Vec<u32>)]) -> Vec<EventPay
         .collect()
 }
 
-pub fn encode_tdm_points(id: u32, team: u8, points: &[[f32; 3]]) -> Vec<EventPayload> {
-    let chunks: Vec<&[[f32; 3]]> = points.chunks(TDM_POINTS_PER_LINE).collect();
+/// `team` is a [`tdm_point`] kind. An empty list still sends one line (it clears the kind).
+pub fn encode_tdm_points(id: u32, team: u8, points: &[TdmSpot]) -> Vec<EventPayload> {
+    let chunks: Vec<&[TdmSpot]> = points.chunks(TDM_POINTS_PER_LINE).collect();
     let parts = chunks.len().max(1);
     (0..parts)
         .map(|i| {
-            let pts: Vec<String> = chunks.get(i).map_or_else(Vec::new, |c| c.iter().map(|p| point_text(*p)).collect());
+            let pts: Vec<String> = chunks.get(i).map_or_else(Vec::new, |c| c.iter().map(|(p, h)| format!("{},{:.0}", point_text(*p), if *h < 0.0 { -1.0 } else { *h })).collect());
             EventPayload::Chat { text: format!("{PREFIX}MP:{id}:{team}:{i}/{parts}:{}", pts.join(";")) }
         })
         .collect()
@@ -1137,8 +1164,8 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
             let f: Vec<&str> = body.splitn(4, ':').collect();
             let [id, team, spec, list] = f[..] else { return None };
             let (part, parts) = part_of(spec)?;
-            let points = list.split(';').filter(|s| !s.is_empty()).map(parse_xyz).collect::<Option<Vec<_>>>()?;
-            Some(SessionEvent::TdmPoints { id: id.parse().ok()?, team: team.parse().ok().filter(|t| *t <= tdm_team::B)?, part, parts, points })
+            let points = list.split(';').filter(|s| !s.is_empty()).map(parse_point).collect::<Option<Vec<_>>>()?;
+            Some(SessionEvent::TdmPoints { id: id.parse().ok()?, team: team.parse().ok().filter(|t| *t <= tdm_point::EDGE)?, part, parts, points })
         }
         "ML" => {
             let f: Vec<&str> = body.splitn(4, ':').collect();
@@ -1731,11 +1758,17 @@ mod tests {
         let lines = encode_tdm_loadouts(3, &sets);
         assert_eq!(lines.len(), 2);
         assert_eq!(back(lines[0].clone()), Some(SessionEvent::TdmLoadout { id: 3, part: 0, parts: 2, name: "Assault".into(), weapons: vec![0x298d_4e30, 0x362c_337e] }));
-        let pts: Vec<[f32; 3]> = (0..9).map(|i| [i as f32, 2.0, 3.0]).collect();
-        let lines = encode_tdm_points(3, tdm_team::A, &pts);
+        let pts: Vec<TdmSpot> = (0..7).map(|i| ([i as f32, 2.0, 3.0], 90.0)).collect();
+        let lines = encode_tdm_points(3, tdm_point::FREE, &pts);
         assert_eq!(lines.len(), 2);
-        let Some(SessionEvent::TdmPoints { team: 0, part: 1, parts: 2, points, .. }) = back(lines[1].clone()) else { panic!() };
-        assert_eq!(points.len(), 2);
+        let Some(SessionEvent::TdmPoints { team: 2, part: 1, parts: 2, points, .. }) = back(lines[1].clone()) else { panic!() };
+        assert_eq!(points, vec![([5.0, 2.0, 3.0], 90.0), ([6.0, 2.0, 3.0], 90.0)]);
+        // The longest a line can be: five far corners with headings still fit.
+        let far: Vec<TdmSpot> = (0..5).map(|_| ([-12345.6, -12345.6, -1234.5], 359.0)).collect();
+        for l in encode_tdm_points(u32::MAX, tdm_point::EDGE, &far) {
+            let EventPayload::Chat { text } = l else { panic!() };
+            assert!(text.len() <= vicelink_mp_proto::MAX_CHAT_BYTES, "{}", text.len());
+        }
         let players: Vec<(u16, u8, bool)> = (1..=25).map(|i| (i, (i % 2) as u8, i % 3 == 0)).collect();
         let lines = encode_tdm_lobby(3, 40, &players);
         assert_eq!(lines.len(), 3);
