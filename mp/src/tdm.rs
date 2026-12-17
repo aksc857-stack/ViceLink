@@ -348,7 +348,7 @@ pub fn on_event(ev: &SessionEvent, name_of: &dyn Fn(u16) -> String, now: Instant
                     m.team = *team;
                     m.last_spawn = None;
                     if m.stage != Stage::Lobby {
-                        m.callout = Some((format!("YOU JOIN THE {} TEAM", team_name(*team).to_uppercase()), 0, now));
+                        m.callout = Some(("YOU SWITCHED TEAMS".into(), 0, now));
                     }
                     return Feedback::Log(format!("[tdm] we are on the {} team now", team_name(*team)));
                 }
@@ -724,17 +724,19 @@ fn tone(n: u8) -> vicelink_mp_ui::DuelTone {
     }
 }
 
-fn board_card(title: &str, map: &str, right: String, board: &[(u16, u8, u16, u16)], me: u16, name_of: &dyn Fn(u16) -> String) -> vicelink_mp_ui::RaceCard {
+fn board_card(title: &str, map: &str, right: String, board: &[(u16, u8, u16, u16)], me: u16, mine: u8, name_of: &dyn Fn(u16) -> String) -> vicelink_mp_ui::RaceCard {
     use vicelink_mp_ui::{RaceCard, RaceRow};
     let mut rows = Vec::new();
-    for team in [tdm_team::A, tdm_team::B] {
+    // Your team first, in blue; the enemy under it, in red.
+    let theirs = if mine == tdm_team::A { tdm_team::B } else { tdm_team::A };
+    for team in [mine, theirs] {
         for (i, r) in board.iter().filter(|r| r.1 == team).take(8).enumerate() {
             rows.push(RaceRow {
                 place: (i + 1) as u8,
                 name: name_of(r.0),
                 detail: format!("{} / {}", r.2, r.3),
                 me: r.0 == me,
-                tone: if team == tdm_team::A { 4 } else { 5 },
+                tone: if team == mine { 4 } else { 5 },
             });
         }
     }
@@ -767,21 +769,22 @@ pub fn hud(now: Instant, keys: (&str, &str), held: bool, name_of: &dyn Fn(u16) -
                 Stage::Lobby => {
                     let left = u64::from(m.lobby_secs).saturating_sub(now.saturating_duration_since(m.lobby_at).as_secs());
                     let mut rows = Vec::new();
-                    for team in [tdm_team::A, tdm_team::B] {
+                    let theirs = if m.team == tdm_team::A { tdm_team::B } else { tdm_team::A };
+                    for team in [m.team, theirs] {
                         for (id, _) in m.teams.iter().filter(|(_, t)| **t == team) {
                             let ready = m.ready.get(id).copied().unwrap_or(false);
                             rows.push(RaceRow {
                                 place: 0,
                                 name: name_of(*id),
-                                detail: format!("{}{}", if team == tdm_team::A { "Pink" } else { "Cyan" }, if ready { "  \u{00B7}  ready" } else { "" }),
+                                detail: if ready { "ready".into() } else { String::new() },
                                 me: *id == me,
-                                tone: if ready { 1 } else { 0 },
+                                tone: if team == m.team { 4 } else { 5 },
                             });
                         }
                     }
                     h.common.card = Some(RaceCard {
                         title: "TEAM DEATHMATCH".into(),
-                        track: format!("You're on the {} team", team_name(m.team)),
+                        track: "Your team in blue, the enemy in red".into(),
                         right: format!("{}:{:02}", left / 60, left % 60),
                         rows,
                         hint: picked.map_or_else(|| "Waiting for players".into(), |p| format!("Weapons: {p}")),
@@ -836,7 +839,7 @@ pub fn hud(now: Instant, keys: (&str, &str), held: bool, name_of: &dyn Fn(u16) -
                         .collect();
                     if held {
                         let right = format!("{} - {}", m.score[0], m.score[1]);
-                        h.board = Some(board_card("TEAM DEATHMATCH", &m.map, right, &m.board, me, name_of));
+                        h.board = Some(board_card("TEAM DEATHMATCH", &m.map, right, &m.board, me, m.team, name_of));
                     }
                 }
             }
@@ -858,7 +861,7 @@ pub fn hud(now: Instant, keys: (&str, &str), held: bool, name_of: &dyn Fn(u16) -
                     });
                 }
                 let right = if e.mvp == 0 { String::new() } else { format!("Best: {}", name_of(e.mvp)) };
-                h.common.card = Some(board_card("RESULTS", &e.map, right, &e.board, me, name_of));
+                h.common.card = Some(board_card("RESULTS", &e.map, right, &e.board, me, e.my_team, name_of));
             }
         }
         (h.common.invite.is_some() || h.common.card.is_some() || h.common.big.is_some() || h.score.is_some() || !h.feed.is_empty()).then_some(h)

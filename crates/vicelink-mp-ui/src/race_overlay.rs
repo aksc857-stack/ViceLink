@@ -45,9 +45,8 @@ fn row_tone(tone: u8) -> Rgba {
         1 => t::GOOD,
         2 => t::WARN,
         3 => t::MUTED,
-        // Team Deathmatch rows (0.25.0): the pink team, the cyan team.
-        4 => t::ACCENT,
-        5 => t::CYAN,
+        // Team Deathmatch rows (0.25.0): the number is a score (gold); the name carries the team.
+        4 | 5 => t::SCORE,
         _ => t::TEXT2,
     }
 }
@@ -69,7 +68,13 @@ fn row(b: &mut QuadBuilder<'_>, r: &RaceRow, x: f32, y: f32, w: f32, scale: f32)
     }
     let dw = b.atlas().measure_text(px, &r.detail).width;
     let name = b.atlas().truncate_to_width(px, &r.name, (x + w - pad - dw - (10.0 * scale).round() - tx).max(0.0));
-    b.push_text(tx, y + ((h - px) * 0.5).round() - 1.0, px, &name, if r.me { t::TEXT } else { t::TEXT2 }, true);
+    let name_color = match r.tone {
+        4 => t::MATE,
+        5 => t::ENEMY,
+        _ if r.me => t::TEXT,
+        _ => t::TEXT2,
+    };
+    b.push_text(tx, y + ((h - px) * 0.5).round() - 1.0, px, &name, name_color, true);
     b.push_text(x + w - pad - dw, y + ((h - px) * 0.5).round() - 1.0, px, &r.detail, row_tone(r.tone), false);
     h
 }

@@ -15,9 +15,9 @@ use crate::overlays::ease_out;
 use crate::quad::Rgba;
 use crate::theme::{self as t, fade};
 
-/// Team colours: the pink team and the cyan team.
-pub(crate) fn team_color(team: u8) -> Rgba {
-    if team == 0 { t::ACCENT } else { t::CYAN }
+/// A team's colour from where you stand: yours blue, the other red.
+pub(crate) fn team_color(team: u8, mine: u8) -> Rgba {
+    if team == mine { t::MATE } else { t::ENEMY }
 }
 
 /// A feed line slides in over this, stays, then fades out over the last [`FEED_OUT_MS`].
@@ -33,7 +33,7 @@ pub(crate) fn draw(b: &mut QuadBuilder<'_>, m: &TdmHud, vw: f32, vh: f32, scale:
             callout(b, text, *tone, *phase, m.common.warning.is_some(), vw, scale);
         }
     }
-    feed(b, &m.feed, vw, vh, scale);
+    feed(b, &m.feed, m.score.as_ref().map_or(0, |s| s.my_team), vw, vh, scale);
     // The end's big text first: its dark band must not cover the results card.
     let mut rest = m.common.clone();
     if let Some(big) = rest.big.take() {
@@ -61,7 +61,8 @@ fn score_bar(b: &mut QuadBuilder<'_>, s: &TdmScoreBar, vw: f32, scale: f32) {
     t::panel(b, x, y, w, h, 14.0, t::SURFACE, scale, a);
     let (mine, theirs) = (s.my_team.min(1), 1 - s.my_team.min(1));
     let (my_kills, their_kills) = if mine == 0 { (s.a, s.b) } else { (s.b, s.a) };
-    let (mc, tc) = (team_color(mine), team_color(theirs));
+    let (mc, tc) = (t::MATE, t::ENEMY);
+    let _ = theirs;
     // The rule along the top: your colour | theirs.
     let inset = (16.0 * scale).round();
     let rh = (2.0 * scale).round().max(2.0);
@@ -76,8 +77,8 @@ fn score_bar(b: &mut QuadBuilder<'_>, s: &TdmScoreBar, vw: f32, scale: f32) {
     let gap = (48.0 * scale).round();
     let (ms, ts) = (my_kills.to_string(), their_kills.to_string());
     let sy = y + (30.0 * scale).round();
-    block_text(b, cx - gap - block_width(&ms, cell), sy, cell, &ms, fade(mc, a), true);
-    block_text(b, cx + gap, sy, cell, &ts, fade(tc, a), true);
+    block_text(b, cx - gap - block_width(&ms, cell), sy, cell, &ms, fade(t::SCORE, a), true);
+    block_text(b, cx + gap, sy, cell, &ts, fade(t::SCORE, a), true);
     // The clock between them; red in the last minute.
     let left = s.secs_left;
     let clock = format!("{}:{:02}", left / 60, left % 60);
@@ -101,7 +102,7 @@ fn score_bar(b: &mut QuadBuilder<'_>, s: &TdmScoreBar, vw: f32, scale: f32) {
 }
 
 /// The kill feed, newest at the top, on the right below the notifications.
-fn feed(b: &mut QuadBuilder<'_>, rows: &[TdmFeedRow], vw: f32, vh: f32, scale: f32) {
+fn feed(b: &mut QuadBuilder<'_>, rows: &[TdmFeedRow], mine: u8, vw: f32, vh: f32, scale: f32) {
     let px = (13.0 * scale).round();
     let h = (28.0 * scale).round();
     let pad = (12.0 * scale).round();
@@ -132,7 +133,7 @@ fn feed(b: &mut QuadBuilder<'_>, rows: &[TdmFeedRow], vw: f32, vh: f32, scale: f
         let ty = y + ((h - px) * 0.5).round() - 1.0;
         let mut tx = x + pad;
         if !killer.is_empty() {
-            b.push_text(tx, ty, px, &killer, fade(team_color(r.killer_team), a), true);
+            b.push_text(tx, ty, px, &killer, fade(team_color(r.killer_team, mine), a), true);
             tx += kw + space;
         }
         // The mark between them: a small slanted bar, the victim's colour dimmed.
@@ -141,7 +142,7 @@ fn feed(b: &mut QuadBuilder<'_>, rows: &[TdmFeedRow], vw: f32, vh: f32, scale: f
         b.push_round_rect(tx, my, mark, mh, mh * 0.5, fade(t::alpha(t::TEXT, 60), a));
         b.push_round_rect(tx + (3.0 * scale).round(), my + (3.0 * scale).round(), mark - (6.0 * scale).round(), mh - (6.0 * scale).round(), 1.0, fade(t::BAD, a));
         tx += mark + if killer.is_empty() { (6.0 * scale).round() } else { space };
-        b.push_text(tx, ty, px, &victim, fade(team_color(r.victim_team), a), true);
+        b.push_text(tx, ty, px, &victim, fade(team_color(r.victim_team, mine), a), true);
         y += h + (6.0 * scale).round();
     }
 }

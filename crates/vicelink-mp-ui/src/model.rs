@@ -320,7 +320,8 @@ pub struct RaceRow {
     pub name: String,
     pub detail: String,
     pub me: bool,
-    /// 0 plain, 1 good (ready, finished), 2 waiting, 3 out; 4 pink team, 5 cyan team.
+    /// 0 plain, 1 good (ready, finished), 2 waiting, 3 out; 4 your team, 5 the enemy
+    /// (Team Deathmatch: the name in the team's colour, the number in gold).
     pub tone: u8,
 }
 

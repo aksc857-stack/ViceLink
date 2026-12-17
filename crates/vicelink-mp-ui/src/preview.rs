@@ -533,17 +533,17 @@ mod tests {
         };
         let score = |a: u16, b: u16, secs: u32, enter: u16| TdmScoreBar { my_team: 0, a, b, kills: 50, secs_left: secs, enter };
         let kill = |k: &str, kt: u8, v: &str, vt: u8, me: bool, age: u32| TdmFeedRow { killer: k.into(), killer_team: kt, victim: v.into(), victim_team: vt, me, age_ms: age };
-        let lobby_rows = vec![row(0, "Tide", "Pink  \u{00B7}  ready", true, 1), row(0, "Kai", "Pink", false, 0), row(0, "Lumi", "Cyan  \u{00B7}  ready", false, 1), row(0, "Nova", "Cyan", false, 0)];
+        let lobby_rows = vec![row(0, "Tide", "ready", true, 4), row(0, "Kai", "", false, 4), row(0, "Lumi", "ready", false, 5), row(0, "Nova", "", false, 5)];
         v.push(("40-tdm-open", tdm(TdmHud {
             common: RaceHud { invite: Some(RaceInviteCard { title: "TEAM DEATHMATCH".into(), line: "Kai opened a match".into(), sub: "Street Trash III  \u{00B7}  first to 50 kills  \u{00B7}  10 min".into(), accept_key: "Y".into(), decline_key: "N".into(), accept_label: "Join".into(), left_permille: 700, seconds_left: 84 }), ..RaceHud::default() },
             ..TdmHud::default()
         }), vec![]));
         v.push(("41-tdm-lobby", tdm(TdmHud {
-            common: RaceHud { card: Some(RaceCard { title: "TEAM DEATHMATCH".into(), track: "You're on the pink team".into(), right: "1:24".into(), rows: lobby_rows.clone(), hint: "Weapons: Rifle".into(), hint_tone: 0 }), ..RaceHud::default() },
+            common: RaceHud { card: Some(RaceCard { title: "TEAM DEATHMATCH".into(), track: "Your team in blue, the enemy in red".into(), right: "1:24".into(), rows: lobby_rows.clone(), hint: "Weapons: Rifle".into(), hint_tone: 0 }), ..RaceHud::default() },
             ..TdmHud::default()
         }), vec![]));
         v.push(("ar-41b-tdm-lobby", tdm(TdmHud {
-            common: RaceHud { card: Some(RaceCard { title: "TEAM DEATHMATCH".into(), track: "You're on the pink team".into(), right: "1:24".into(), rows: lobby_rows, hint: "Weapons: Rifle".into(), hint_tone: 0 }), ..RaceHud::default() },
+            common: RaceHud { card: Some(RaceCard { title: "TEAM DEATHMATCH".into(), track: "Your team in blue, the enemy in red".into(), right: "1:24".into(), rows: lobby_rows, hint: "Weapons: Rifle".into(), hint_tone: 0 }), ..RaceHud::default() },
             ..TdmHud::default()
         }), vec![]));
         v.push(("42-tdm-countdown", tdm(TdmHud {
@@ -587,9 +587,9 @@ mod tests {
 
         // The end card in motion (0.25.0): letters dropping in, the glint, settled, leaving.
         for (name, text, tone, phase) in [
-            ("47a-end-in-30", "VICTORY", DuelTone::Good, 30u16),
-            ("47b-end-in-80", "VICTORY", DuelTone::Good, 80),
-            ("47c-end-glint", "VICTORY", DuelTone::Good, 150),
+            ("47a-end-in-25", "VICTORY", DuelTone::Good, 25u16),
+            ("47b-end-in-55", "VICTORY", DuelTone::Good, 55),
+            ("47c-end-out-960", "VICTORY", DuelTone::Good, 960),
             ("47d-end-settled", "VICTORY", DuelTone::Good, 400),
             ("47e-end-leaving", "VICTORY", DuelTone::Good, 950),
             ("48-defeat", "DEFEAT", DuelTone::Bad, 400),

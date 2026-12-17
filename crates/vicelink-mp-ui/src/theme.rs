@@ -80,6 +80,11 @@ pub(crate) const SELECT_LINE: Rgba = alpha(VL_CYAN, 170);
 pub(crate) const GOOD: Rgba = SUCCESS;
 pub(crate) const WARN: Rgba = WARNING;
 pub(crate) const BAD: Rgba = DANGER;
+/// Team Deathmatch, always from where you stand (0.25.0): your team a soft sky blue, the enemy a
+/// soft coral red, scores a warm gold. Calm on the eyes, told apart at a glance.
+pub(crate) const MATE: Rgba = Rgba::new(0x6E, 0xB6, 0xFF, 255);
+pub(crate) const ENEMY: Rgba = Rgba::new(0xFF, 0x6B, 0x6B, 255);
+pub(crate) const SCORE: Rgba = Rgba::new(0xFF, 0xD1, 0x66, 255);
 pub(crate) const INFO: Rgba = VL_OCEAN;
 pub(crate) const BAR_OFF: Rgba = alpha(LINE, 255);
 
