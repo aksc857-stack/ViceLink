@@ -147,6 +147,25 @@ pub fn push_car(r: CarReq) -> bool {
     }
 }
 
+/// Teleport Locations (0.25.0): the worlds of the game's four arcade games, built far outside
+/// the map. Each point is where the game itself puts the player when that game starts
+/// (`arg0->m_118` in the arcadegame* scripts, read with SparkIV).
+pub const PLACES: [(&str, &str, [f32; 3]); 4] = [
+    ("Street Trash III: Dezombifier", "The zombie city", [2069.77, -6574.55, 151.48]),
+    ("Time Jackers: Rewind", "The rooftop city", [1240.405, -6331.422, 151.033]),
+    ("Tenebrae Lux", "The puzzle island", [-9892.97, -2893.65, 0.64]),
+    ("Bang! For Your Buck", "The hunting grounds", [-10009.93, -2303.55, 12.88]),
+];
+
+/// Travel to [`PLACES`]`[i]` through the sky.
+pub fn request_place(i: usize) -> bool {
+    let Some((name, _, pos)) = PLACES.get(i) else { return false };
+    allowed() && {
+        crate::sync::sky_camera::request_place(*pos, (*name).to_owned());
+        true
+    }
+}
+
 pub fn request_waypoint() -> bool {
     allowed() && {
         state().waypoint = true;

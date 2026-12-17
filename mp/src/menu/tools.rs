@@ -12,6 +12,7 @@ pub(super) fn tools_pages() -> Vec<MenuPage> {
         sectioned(
             vec![
                 MenuItem::action("tools_waypoint", "Teleport to Waypoint").with_detail("Through the sky, lands on the ground"),
+                MenuItem::submenu("places", "Teleport Locations", "places").with_detail("Hidden worlds outside the map"),
                 MenuItem::submenu("weapons", "Weapon List", "weapons").with_detail("Pick any weapon"),
                 MenuItem::action("tools_weap_all", "Give Weapon Set").with_detail("One gun of each kind and four throwables"),
                 MenuItem::action("tools_loadout_save", "Save My Loadout").with_detail("The weapons you carry now, kept with your account"),
@@ -25,7 +26,7 @@ pub(super) fn tools_pages() -> Vec<MenuPage> {
                 MenuItem::action("tools_tune", "Tune This Car").with_detail("Paint, wheels, parts"),
             ],
             &[
-                (ui::LOCATION, "Travel", &[("tools_waypoint", ui::LOCATION)]),
+                (ui::LOCATION, "Travel", &[("tools_waypoint", ui::LOCATION), ("places", ui::FLAG)]),
                 (
                     ui::HEALTH,
                     "Weapons",
@@ -42,7 +43,13 @@ pub(super) fn tools_pages() -> Vec<MenuPage> {
     .with_wide(true)
     .with_max_visible_rows(14);
     let empty = |id: &str, title: &str| MenuPage::new(id, title, vec![MenuItem::label(format!("{id}_none"), "", "")]).with_wide(true).with_max_visible_rows(14);
-    vec![tools, empty("weapons", "Weapons"), empty("cars", "Spawn a Car"), empty("saved_cars", "My Saved Cars"), empty("tune", "Tune This Car")]
+    let places = MenuPage::new(
+        "places",
+        "Teleport Locations",
+        ft::PLACES.iter().enumerate().map(|(i, (name, detail, _))| MenuItem::action(format!("place_{i}"), *name).with_detail(*detail)).collect(),
+    )
+    .with_wide(true);
+    vec![tools, places, empty("weapons", "Weapons"), empty("cars", "Spawn a Car"), empty("saved_cars", "My Saved Cars"), empty("tune", "Tune This Car")]
 }
 
 /// The Tune page: the factory looks, then one row per slot (Stock, then its parts), named slots
@@ -172,6 +179,8 @@ impl MpMenuController {
                     if let Some(c) = crate::cars_table::CARS.get(i) {
                         refused(ft::push_car(CarReq::Spawn(c.0)));
                     }
+                } else if let Some(i) = num("place_") {
+                    refused(ft::request_place(i));
                 } else if let Some(i) = num("saved_del_") {
                     ft::delete_car(i);
                 } else if let Some(i) = num("saved_") {

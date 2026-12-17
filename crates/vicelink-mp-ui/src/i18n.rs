@@ -388,6 +388,12 @@ const EXACT: &[(&str, &str)] = &[
     // Tools.
     ("Teleport to Waypoint", "انتقل إلى النقطة"),
     ("Through the sky, lands on the ground", "عبر السماء، وتنزل على الأرض"),
+    ("Teleport Locations", "أماكن الانتقال"),
+    ("Hidden worlds outside the map", "عوالم مخفية خارج الخريطة"),
+    ("The zombie city", "مدينة الزومبي"),
+    ("The rooftop city", "مدينة الأسطح"),
+    ("The puzzle island", "جزيرة الألغاز"),
+    ("The hunting grounds", "أرض الصيد"),
     ("Weapon List", "قائمة الأسلحة"),
     ("Pick any weapon", "اختر أي سلاح"),
     ("Give Weapon Set", "أعطني طقم أسلحة"),

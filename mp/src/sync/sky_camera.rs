@@ -49,6 +49,8 @@ pub static SKY_SWEEP_REMOVED: AtomicU32 = AtomicU32::new(0);
 pub const SKY_TRAVEL_M: f32 = 300.0;
 /// Longest wait at the top for the ground under a waypoint before landing at a safe height.
 pub const GROUND_WAIT: Duration = Duration::from_secs(6);
+/// The same for a place outside the map (Teleport Locations): those areas stream in slower.
+pub const PLACE_GROUND_WAIT: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Travel {
@@ -56,6 +58,11 @@ pub struct Travel {
     pub to: String,
     /// The target height is unknown (a map waypoint): find the ground first.
     pub need_ground: bool,
+    /// Where the ground search starts (1000 m above a waypoint, or just above a known place).
+    pub probe_z: f32,
+    /// Ground lower than this is not the place (an area that has not loaded yet shows the floor
+    /// far below it): keep waiting.
+    pub min_z: f32,
 }
 
 static TRAVEL: std::sync::Mutex<Option<Travel>> = std::sync::Mutex::new(None);
@@ -81,7 +88,21 @@ pub fn busy() -> bool {
 }
 
 pub fn request_travel(pos: [f32; 3], to: String, need_ground: bool) {
-    *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Travel { pos, to, need_ground });
+    *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Travel { pos, to, need_ground, probe_z: 1000.0, min_z: -150.0 });
+}
+
+/// A place whose height is known (Teleport Locations, 0.25.0): land on the floor right under
+/// `pos`, never on a roof above it, and only once that floor has loaded.
+pub fn request_place(pos: [f32; 3], to: String) {
+    *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(place_travel(pos, to));
+}
+
+fn ground_wait(t: &Travel) -> Duration {
+    if t.probe_z < 1000.0 { PLACE_GROUND_WAIT } else { GROUND_WAIT }
+}
+
+fn place_travel(pos: [f32; 3], to: String) -> Travel {
+    Travel { pos, to, need_ground: true, probe_z: pos[2] + 3.0, min_z: pos[2] - 25.0 }
 }
 
 fn take_travel() -> Option<Travel> {
@@ -391,7 +412,7 @@ impl SkyCameraModule {
         if t.need_ground {
             #[repr(C, align(16))]
             struct V4([f32; 4]);
-            let probe = [t.pos[0], t.pos[1], 1000.0];
+            let probe = [t.pos[0], t.pos[1], t.probe_z];
             let _ = Self::n(ctx, gt, "native.request_collision_at_coord", switch_rva::REQUEST_COLLISION_AT_COORD, &[Arg::Vec3(probe)]);
             let mut gz = 0.0f32;
             let mut normal = V4([0.0; 4]);
@@ -403,12 +424,12 @@ impl SkyCameraModule {
                 &[Arg::Vec3(probe), Arg::U64(&raw mut gz as u64), Arg::U64(&raw mut normal as u64)],
             )
             .is_some_and(natives::ret_bool);
-            if hit && gz.is_finite() && gz > -150.0 {
+            if hit && gz.is_finite() && gz > t.min_z && gz <= t.probe_z {
                 land[2] = gz + 0.6;
-            } else if ctx.now.saturating_duration_since(top) < GROUND_WAIT {
+            } else if ctx.now.saturating_duration_since(top) < ground_wait(&t) {
                 return;
             } else {
-                self.log(ctx, format!("[sky] travel to {}: no ground found in {GROUND_WAIT:?}; staying here", t.to));
+                self.log(ctx, format!("[sky] travel to {}: no ground found in {:?}; staying here", t.to, ground_wait(&t)));
                 crate::toasts::push(crate::toasts::ToastKind::Warn, "That place did not load: try again", ctx.now);
                 self.travel = None;
                 return;
@@ -604,6 +625,22 @@ impl SyncModule for SkyCameraModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_lands_on_the_floor_under_it_and_waits_longer_than_a_waypoint() {
+        let t = place_travel([2069.77, -6574.55, 151.48], "x".into());
+        assert!(t.need_ground);
+        assert!((t.probe_z - 154.48).abs() < 0.01, "starts just above the place, not on a roof 1000 m up");
+        assert!(t.min_z > 120.0, "the sea floor far below is not the place");
+        assert_eq!(ground_wait(&t), PLACE_GROUND_WAIT);
+        request_travel([0.0, 0.0, 0.0], "w".into(), true);
+        let w = take_travel().unwrap();
+        assert_eq!((w.probe_z, w.min_z), (1000.0, -150.0));
+        assert_eq!(ground_wait(&w), GROUND_WAIT);
+        for (name, _, p) in crate::free_tools::PLACES {
+            assert!(!name.is_empty() && p.iter().all(|v| v.is_finite()));
+        }
+    }
 
     #[test]
     fn a_coop_or_full_world_sky_lets_the_character_change_at_the_top() {
