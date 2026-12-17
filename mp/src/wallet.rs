@@ -41,7 +41,15 @@ struct State {
     /// The target the tries are for (a new one starts them over).
     tries_for: Option<Option<Money>>,
     display_field: usize,
+    /// The game's amounts read this second (`None`: not read).
+    seen: Option<Money>,
+    /// Since when the game's wallet has not shown the server's money.
+    off_since: Option<Instant>,
 }
+
+/// After this long without the server's money in the game's wallet, the mod's own money card
+/// shows it instead.
+const OWN_CARD_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
@@ -67,6 +75,12 @@ pub fn on_connected(report: bool) {
         s.written = None;
         s.tries = 0;
     });
+}
+
+/// The game's wallet does not show the server's money (it failed, or this build can't): the
+/// mod's own money card shows it.
+pub fn needs_own_card(now: Instant) -> bool {
+    with(|s| s.off_since.is_some_and(|t| now.saturating_duration_since(t) >= OWN_CARD_AFTER))
 }
 
 /// `/spent` lines for the server, taken by the players module.
@@ -146,7 +160,16 @@ pub fn tick(gt: &GameThread, base: u64, now: Instant) {
         due
     });
     if due {
+        with(|s| s.seen = None);
         crate::safety::guard("wallet", || step(gt, base));
+        let target = crate::economy::balance();
+        with(|s| {
+            if target.is_none() || s.seen == target {
+                s.off_since = None;
+            } else if s.off_since.is_none() {
+                s.off_since = Some(now);
+            }
+        });
     }
 }
 
@@ -160,6 +183,7 @@ fn step(gt: &GameThread, base: u64) {
     }
     let (Some(inv), Some(game)) = (cash::inventory_id(gt, base), cash::totals(gt, base)) else { return };
     with(|s| {
+        s.seen = Some(game);
         if s.inv != Some(inv) {
             s.inv = Some(inv);
             s.written = None;

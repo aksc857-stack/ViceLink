@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The story wallet and bank (0.25.0): read and set the money the game itself shows.
 //!
-//! Ported from VISE (letilav0/VISE, MIT, `core/src/cash.cpp`, `docs/re-deep/
-//! inventory-weapons-combat-1.0.2.1.md`), found for the same image (game_scarlett_master 1.0.2.1):
+//! For this image (game_scarlett_master 1.0.2.1):
 //! - 1.0.2.1 has no `MONEY::` natives. Money is the inventory item `CURRENCY_CASH` (`0x7C407083`)
 //!   with an `i64` quantity at `+0x18`, in stacks per bucket ("pathset"): wallet `0x96F2DE61`,
 //!   bank `0x545AA73A` (tiered stacks, filled from the last).
@@ -47,7 +46,7 @@ const STASH_TOTAL: usize = 0x00B7_C990;
 const CASH_TOTAL: usize = 0x00B7_C9E0;
 const ALL_TOTAL: usize = 0x00B7_CA30;
 const HUD_WALLET_UPDATED: usize = 0x00B7_CA60;
-/// The scripts' UI lock and the field notify (SixM `game_home.rs`, same build).
+/// The scripts' UI lock and the field notify (the same pair `crate::phone` uses).
 const UI_LOCK: usize = 0x0AAD_44E0;
 const LOCK: usize = 0x0000_4B40;
 const UNLOCK: usize = 0x04D9_DAB0;
@@ -133,7 +132,7 @@ extern "system" fn collect(payload: *mut c_void, element: *const c_void, variant
         return 1;
     }
     // SAFETY: the payload is our closure's first field (a pointer to our collector), and the
-    // element is the game's (item list at +0x08, count at +0x10), as VISE read them.
+    // element is the game's (item list at +0x08, count at +0x10). 
     unsafe {
         let c = *(payload as *const *mut Collector);
         let Some(c) = c.as_mut() else { return 1 };
@@ -350,9 +349,9 @@ fn region(_at: usize) -> Option<(bool, usize)> {
     None
 }
 
-/// Tells the UI one field changed, with the scripts' UI lock held (as SixM does).
+/// Tells the UI one field changed, with the scripts' UI lock held.
 fn notify(base: usize, field: usize) -> bool {
-    // SAFETY: the lock pair is the title's (checked by SixM on this build); notify compared above.
+    // SAFETY: the lock pair is the title's (checked on this build); notify compared above.
     unsafe {
         let lock = std::mem::transmute::<usize, extern "system" fn(usize)>(base + LOCK);
         let unlock = std::mem::transmute::<usize, extern "system" fn(usize)>(base + UNLOCK);

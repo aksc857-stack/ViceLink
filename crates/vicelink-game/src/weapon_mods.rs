@@ -37,8 +37,8 @@ pub const REASON_DEFAULT: u32 = 0xE4DF_46D5;
 pub const GET_DEFAULT_AMMO_TYPE_FOR_WEAPON: u64 = 0x04A8_2C20;
 pub const GET_MAX_AMMO_BY_TYPE: u64 = 0x04A8_4070;
 pub const SET_PED_AMMO_BY_TYPE: u64 = 0x04A9_0910;
-/// `GET_PED_AMMO_BY_TYPE(ped, ammo type) -> int` (`0xAA86B93EC62DDFCE`, handler from SixM's
-/// natives list for this build, next to the setter above).
+/// `GET_PED_AMMO_BY_TYPE(ped, ammo type) -> int` (`0xAA86B93EC62DDFCE`, handler for this build,
+/// next to the setter above).
 pub const GET_PED_AMMO_BY_TYPE: u64 = 0x04A8_4F50;
 /// Keys our array holds (the game keeps at most 40 per weapon).
 pub const CAPACITY: usize = 256;

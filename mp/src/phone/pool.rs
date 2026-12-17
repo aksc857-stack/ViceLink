@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The few helpers the phone code from SixM (`mods/sixm/src/pool.rs`, GPL-3.0-or-later) uses:
+//! The few helpers the phone code uses:
 //! where the game is mapped, guarded copies and readability checks, and code patches with every
 //! other thread held still. Vice Link knows the game's base already (`set_title`).
 
@@ -18,7 +18,7 @@ pub(crate) fn title() -> Option<usize> {
     BASE.get().copied()
 }
 
-/// The log, as SixM's `Mod` gives it.
+/// The log.
 pub struct Mod;
 
 impl Mod {

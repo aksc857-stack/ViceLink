@@ -1193,8 +1193,13 @@ impl CharacterModule {
         let freeze = crate::duel::frozen(ctx.now) || crate::tdm::frozen(ctx.now);
         // While frozen, every frame: a teleport letting go during the 3-2-1 must not free us.
         if freeze || freeze != self.duel.frozen {
+            let released = self.duel.frozen && !freeze;
             self.duel.frozen = freeze;
             let _ = Self::n(ctx, gt, "native.freeze_entity_position", rva::FREEZE_ENTITY_POSITION, &[Arg::Handle(h), Arg::Bool(freeze)]);
+            // The match's first spawn is safe for a moment too, from GO.
+            if released && crate::tdm::playing() && Self::n(ctx, gt, "native.set_entity_invincible", rva::SET_ENTITY_INVINCIBLE, &[Arg::Handle(h), Arg::Bool(true)]).is_some() {
+                self.duel.shield_until = Some(ctx.now + SPAWN_SHIELD);
+            }
         }
         if self.duel.armed_body != body.entity {
             self.duel.armed_body = body.entity;
@@ -1215,7 +1220,7 @@ impl CharacterModule {
             }
             self.duel.infinite = Self::n(ctx, gt, "native.set_ped_infinite_ammo_all", rva::SET_PED_INFINITE_AMMO_ALL, &[Arg::Handle(h), Arg::Bool(true)]).is_some();
             self.duel.last_check = None;
-            // A Team Deathmatch respawn is safe for a moment (not the first body: the 3-2-1 holds it).
+            // A Team Deathmatch respawn is safe for a moment (the first body gets it at GO, above).
             if crate::tdm::playing() && !freeze && Self::n(ctx, gt, "native.set_entity_invincible", rva::SET_ENTITY_INVINCIBLE, &[Arg::Handle(h), Arg::Bool(true)]).is_some() {
                 self.duel.shield_until = Some(ctx.now + SPAWN_SHIELD);
             }

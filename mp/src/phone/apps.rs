@@ -15,7 +15,7 @@ use super::{game_home as home, game_phone as phone};
 
 pub const OWNER: &str = "vicelink";
 const SETTINGS: u32 = 0xA4FE_B6F7;
-/// The game's own Contacts: crashes the game in free roam (SixM), so it is hidden.
+/// The game's own Contacts: crashes the game in free roam, so it is hidden.
 const CONTACTS: u32 = 0xDAAF_4950;
 const WHATUP: u32 = 0xDE4C_1007;
 const NEWS: u32 = 0x6EAF_6B7D;
