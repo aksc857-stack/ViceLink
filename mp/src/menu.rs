@@ -3786,6 +3786,7 @@ mod tests {
 
     #[test]
     fn players_page_host_can_kick_others_not_self_and_non_host_is_read_only() {
+        let _g = crate::phone::apps::tests::LOCK.lock().unwrap_or_else(|p| p.into_inner());
         // The staff badge is global: another test changing it would redraw this one's menu.
         let _g = crate::staff::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 1. Host view: self marked (you) (host) & non-selectable, others offer Kick.

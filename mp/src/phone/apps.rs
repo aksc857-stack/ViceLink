@@ -275,8 +275,26 @@ pub(crate) fn hold_game_phone(ctx: &crate::sync::TickCtx<'_>) -> Option<&'static
     if !live() || ctx.game.is_none() || GAME_PHONE_TEST.load(Ordering::Relaxed) {
         return None;
     }
-    let held = crate::sync::coop_scene::call(ctx, "native.disable_control_action", 0x04BC_94F0, &[vicelink_game::natives::Arg::I32(0), vicelink_game::natives::Arg::U32(INPUT_PHONE), vicelink_game::natives::Arg::Bool(true)]);
+    use vicelink_game::natives::Arg;
+    // Read before it is held shut this frame: the game's phone key takes ours out (and puts it away).
+    let down = crate::sync::coop_scene::call(ctx, "native.is_control_pressed", 0x04BC_F600, &[Arg::I32(0), Arg::U32(INPUT_PHONE)]).is_some_and(vicelink_game::natives::ret_bool);
+    let first = down && !GAME_KEY_WAS.swap(true, Ordering::Relaxed);
+    if !down {
+        GAME_KEY_WAS.store(false, Ordering::Relaxed);
+    }
+    if first {
+        GAME_KEY_PRESSES.fetch_add(1, Ordering::Relaxed);
+    }
+    let held = crate::sync::coop_scene::call(ctx, "native.disable_control_action", 0x04BC_94F0, &[Arg::I32(0), Arg::U32(INPUT_PHONE), Arg::Bool(true)]);
     (held.is_none() && !HOLD_REFUSED.swap(true, Ordering::Relaxed)).then_some("[phone] the game refused to hold its phone shut: its Contacts app may close the game")
+}
+
+static GAME_KEY_WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GAME_KEY_PRESSES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A press of the game's own phone key since the last call (on a server, it works ours).
+pub fn take_game_key() -> bool {
+    GAME_KEY_PRESSES.swap(0, std::sync::atomic::Ordering::Relaxed) > 0
 }
 
 /// Up, or still sliding (redraw every frame).

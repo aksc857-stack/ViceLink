@@ -11,4 +11,5 @@ pub mod game_picture;
 pub mod game_text;
 pub mod pool;
 pub mod apps;
-pub mod probe;
+pub mod in_hand;
+pub mod glass_watch;

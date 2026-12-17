@@ -216,6 +216,9 @@ pub struct MpConfig {
     /// Lets the game's own phone out on a server (default `false`: its Contacts app closes the
     /// game outside the story). For testing the game's phone only.
     pub game_phone_test: bool,
+    /// The character holds the game's phone while the Vice Link phone is out, ours drawn over
+    /// its screen (default `false` until proven in the game).
+    pub phone_in_hand: bool,
     /// Show other players' names above their heads (default `true`).
     pub nameplates: bool,
     /// Show other players on the map and radar at any distance (default `true`).
@@ -325,6 +328,7 @@ impl Default for MpConfig {
             mod_sounds: true,
             phone_key: DEFAULT_PHONE_KEY_VK,
             game_phone_test: false,
+            phone_in_hand: false,
             nameplates: true,
             player_blips: true,
             arabic: false,
@@ -502,6 +506,11 @@ impl MpConfig {
                 "phone_key" => {
                     if let Some(vk) = parse_vk(val) {
                         cfg.phone_key = vk;
+                    }
+                }
+                "phone_in_hand" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.phone_in_hand = b;
                     }
                 }
                 "game_phone_test" => {
@@ -744,6 +753,9 @@ impl MpConfig {
         ));
         out.push_str(&format!("mod_sounds = {} ; Vice Link's own sounds (countdowns, kills, results, messages)\r\n", self.mod_sounds));
         out.push_str(&format!("phone_key = 0x{:02X} ; {} (the Vice Link phone)\r\n", self.phone_key, vk_display_name(self.phone_key)));
+        if self.phone_in_hand {
+            out.push_str("phone_in_hand = true ; the character holds the game's phone while the Vice Link phone is out\r\n");
+        }
         if self.game_phone_test {
             out.push_str("game_phone_test = true ; the game's own phone comes out on a server (testing only: its Contacts app closes the game)\r\n");
         }
@@ -1185,6 +1197,7 @@ mod tests {
             mod_sounds: false,
             phone_key: 0x50,
             game_phone_test: true,
+            phone_in_hand: true,
             nameplates: false,
             player_blips: false,
             // Stays English: loading applies it to the whole overlay (and every test in this run).
@@ -1238,6 +1251,7 @@ mod tests {
         assert!(!reloaded.nameplates && !reloaded.player_blips && !reloaded.mod_sounds);
         assert_eq!(reloaded.phone_key, 0x50, "phone_key round-trips");
         assert!(reloaded.game_phone_test, "game_phone_test round-trips");
+        assert!(reloaded.phone_in_hand, "phone_in_hand round-trips");
         assert_eq!(reloaded.chat_key, 0x59, "chat_key = Y round-trips");
         assert_eq!(reloaded.scoreboard_key, 0x09, "scoreboard_key round-trips");
         assert_eq!(super::parse_vk("t"), Some(0x54));
