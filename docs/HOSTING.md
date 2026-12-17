@@ -112,6 +112,7 @@ The first start writes `server.ini` with every setting and a comment for each. T
 | `free_tools` | `true` | Players may give themselves weapons, spawn cars and teleport to their waypoint. |
 | `duel`, `duel_first_to`, `duel_arena_m`, `duel_minutes`, `duel_weapons`, `duel_loadout` | `true`, `10`, `60`, `30`, `own` | 1v1 duels (Experimental). |
 | `races`, `race_makers` | `true`, `all` | Races (Experimental); who may save tracks: `all`, `signed_in` or `staff`. |
+| `tdm`, `tdm_kills`, `tdm_minutes`, `tdm_team_max`, `tdm_respawn_s`, `tdm_enemy_blips`, `tdm_loadouts` | `true`, `50`, `10`, `8`, `5`, `shooting` | Team Deathmatch (Experimental, 0.25.0): kills to win (5-500), minutes (2-60), players per team (1-16), seconds before a respawn (2-20), when enemies show on the map (`never`, `shooting` or `always`), and the weapon sets players pick from (`Rifle:298d4e30+362c337e, SMG:241c85a2`, at most 6 sets). Maps are kept in `tdm_maps.txt`; players make them in the menu. |
 | `coop` | `false` | Co-op story mode (Experimental), 6 players at most. |
 | `teleport` | `ask` | `/tp` to a player: `off`, `ask` or `on`. |
 | `voice_range_m` | `60` | Voice range in metres (0 turns voice off). |

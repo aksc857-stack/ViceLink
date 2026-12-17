@@ -95,6 +95,7 @@ impl State {
         self.generation = self.generation.wrapping_add(1).max(1);
         self.dirty = true;
         self.pics.insert(hash.to_owned(), Pic::Ready { cell, generation: self.generation });
+        self.notes.push(format!("[avatars] picture {}: ready (square {cell})", short(hash)));
     }
 
     fn key_for(&self, player: u16) -> Option<u32> {
@@ -162,6 +163,11 @@ pub fn take_sheet() -> Option<(u32, Vec<u8>)> {
 /// Generation of the sheet the renderer has drawn.
 pub fn set_uploaded(generation: u32) {
     with(|s| s.uploaded = generation);
+}
+
+/// Players here whose picture is drawn now (for the log).
+pub fn shown_count() -> usize {
+    with(|s| s.by_player.keys().filter(|&&p| s.key_for(p).is_some()).count())
 }
 
 /// Icon key of `player`'s picture, once it is on the GPU; `None` draws no picture.

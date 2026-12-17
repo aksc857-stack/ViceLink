@@ -987,8 +987,17 @@ fn run_ui_input_loop(
         // as the menu does them.
         crate::phone::apps::set_live(ctrl.connected());
         let phone_down = ctrl.config.phone_key != 0 && input::key_down(ctrl.config.phone_key as i32) && input::foreground_is_our_process();
-        if (phone_down && !phone_key_was) || crate::phone::apps::take_game_button() {
+        let by_button = crate::phone::apps::take_game_button();
+        if (phone_down && !phone_key_was) || by_button {
             ctrl.toggle_phone();
+            let out = crate::phone::apps::is_open();
+            logger.info(format!(
+                "[phone] {} ({}; Player IDs known: {}, pictures shown: {})",
+                if out { "taken out" } else { "put away or refused (menu open, typing or driving)" },
+                if by_button { "the game's phone button" } else { "the phone key" },
+                crate::player_ids::known(),
+                crate::avatars::shown_count(),
+            ));
         }
         phone_key_was = phone_down;
         if crate::phone::apps::live() != phone_live {
@@ -1001,6 +1010,7 @@ fn run_ui_input_loop(
                 crate::phone::apps::publish(ctrl.phone_snapshot());
             }
             for req in crate::phone::apps::take_requests() {
+                logger.info(format!("[phone] choice: {req:?}"));
                 let pfx = ctrl.phone_request(req);
                 fx.save_config |= pfx.save_config;
                 fx.menu_closed |= pfx.menu_closed;
@@ -1297,7 +1307,7 @@ fn run_ui_input_loop(
         ctrl.set_logos_uploaded(renderer().server_logos_uploaded());
         // Players' pictures (0.25.0): bounded fetches; an unreachable list only means no pictures.
         for line in crate::avatars::pump(&ctrl.config.master_url) {
-            logger.warn(line);
+            if line.ends_with(')') && line.contains(": ready") { logger.info(line) } else { logger.warn(line) }
         }
         if let Some((generation, sheet)) = crate::avatars::take_sheet() {
             renderer().set_avatars(generation, sheet);

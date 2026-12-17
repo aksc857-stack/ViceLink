@@ -175,6 +175,19 @@ Both players on 0.24.0, on a 0.24.0 server. Both send logs with `/sendlogs` at t
 4. In a session, open **Players**: you should see **you** (and **host**) beside the names and the ping on the right.
 5. Send `ViceLink.log` with anything that looks wrong (a picture cut, text over text, a logo that does not move).
 
+## 6i. The Vice Link phone, Team Deathmatch, money, Player IDs and pictures (0.25.0, two players)
+
+Both players on 0.25.0, on a 0.25.0 server, both **signed in with Fluxer**. Both send logs with `/sendlogs` at the end.
+
+- [ ] **Phone:** press the game's own phone button. Does the **Vice Link phone** come up, and the game's phone stay shut? Look for `[phone] the game's phone button opens the Vice Link phone` (or the line that says why not; then try `F2`). Move with the arrows or D-pad, choose with Enter or A, go back with Esc or B.
+- [ ] **Players** in the phone: do you see the other one with their **picture** and **ID**? Open them: **Add friend**, **Message**, **Pay** ($100), **Teleport to them**. Does each one happen? Look for `[phone] choice:` lines.
+- [ ] **Calls:** call the other one from the phone. Does their phone open on **Answer** when they press the phone button? Can you hear each other far apart? Hang up.
+- [ ] **Wallet:** is the server's cash where the game shows money? Deposit $100, withdraw $100. Buy something in a shop: does the server's money go down? Leave the server: does your story money come back?
+- [ ] **Player card over heads:** picture, `ID` label, name, health and armour bars with their numbers. Shoot the other one: does health go down and turn red at 25?
+- [ ] **Team Deathmatch:** Events → Team Deathmatch → open a match, the other one joins. 3-2-1, GO; are you safe for 3 seconds (until you shoot)? Kill each other a few times: score bar, kill feed, callouts, VICTORY / DEFEAT. Do you come back where you were 3 seconds after the end?
+- [ ] **Ammo:** fire half a clip, leave and join again: is the ammo the same?
+- [ ] Send both logs, with anything that looked wrong.
+
 ## 7. A good report
 
 ```

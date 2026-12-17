@@ -4,6 +4,52 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.25.0 (Vice Link) — The Vice Link phone, Team Deathmatch, money in the game's wallet, Player IDs
+
+**Official release.** The **Vice Link phone** on the game's own phone button, **Team Deathmatch** (Experimental), the server's **money in the game's own wallet**, **Player IDs**, **Fluxer pictures** on players, a new **player card** over heads, **ammo that is kept**, **sounds** for every event, and a **safety valve** that turns a failing part into a message instead of a crash. Protocol stays 7: 0.24.0 players and servers still play with 0.25.0; the phone, Team Deathmatch, Player IDs and pictures need 0.25.0 on both sides. Everything new is covered by automated tests; none of it has been played with two players yet.
+
+### New
+- **The Vice Link phone:** on a server, the game's own phone button opens the Vice Link phone and the game's phone stays shut (**F2** does too; **Settings → Keys → Phone Key**). Arrows or the D-pad move, Enter or A chooses, Esc or B goes back. It does not open while you drive.
+  - **Players:** everyone here with their picture and Player ID; open one to add or remove a friend, message, call, pay, challenge to a 1v1 or teleport to them. The scoreboard is one press away.
+  - **Friends:** who is here and who is away; add a friend by code.
+  - **Messages:** what was said to you and by you, unread count on the icon; reply in one press.
+  - **Calls:** call anyone on the server and hear each other from anywhere; answer or decline. A ringing call opens the phone on **Answer**.
+  - **Wallet:** your cash and bank on a card; deposit, withdraw, pay a player.
+  - **My Cars:** spawn your saved cars, repair the one you sit in.
+  - **Server:** name, players, ping, rules and help, leave.
+  - In Arabic the phone reads from the right.
+- **Team Deathmatch (Experimental):** **Events → Team Deathmatch**. Open a match, teams fill evenly, everyone travels to the map, 3-2-1, GO.
+  - Kills to win or a time limit; the score bar, kill feed, callouts ("2 to win", last minute), a team board on the scoreboard key, and **VICTORY / DEFEAT / DRAW** at the end with the best player.
+  - Your team in blue, the enemy in red, the score in gold. Enemies show on the map only while they shoot (the server decides).
+  - Spawn points away from enemies, never the same one twice, facing the middle. **3 seconds of protection** after every spawn and at GO, gone as soon as you shoot.
+  - Your weapon set every spawn, with ammo that never runs out; taken back after the match. Back where you were 3 seconds after the end.
+  - A map border drawn as light pillars; leave it and the screen edges glow red while 8 seconds count down.
+  - **Make a map** from the menu: spawn points for each team, border corners, the way each point faces.
+  - Weapon, car and teleport tools are closed during a match.
+- **Money in the game's own wallet:** the server's cash shows where the game shows money; the mod's own money card is gone. What you spend in the game is taken from the server's money. Your story money is kept aside and comes back when you leave the server, even after a crash.
+- **Player ID:** every player has one lasting ID on a server (`ID 17`). Shown over heads, in the phone, `/players`, `/whoami` and the staff lists; commands take `17` or `ID17`.
+- **Fluxer pictures:** the list service keeps your Fluxer picture when you sign in (PNG only, 256 KB and 1024x1024 at most, checked) and other players see it over your head and in their phone. The mod downloads it by its SHA-256, checks it, and shows at most 64 different pictures in one game run.
+- **New player card over heads:** picture, a coloured ID label (pink for friends, cyan for team-mates), the name in bold, health and armour bars with their numbers; health turns red at 25.
+- **Teleport Locations:** four worlds outside the map, the game's own arcade worlds (Street Trash III, Time Jackers, Tenebrae Lux, Bang! For Your Buck). The teleport looks for the ground and gives up with a reason after 12 seconds.
+- **New death screen and end screens:** no box, the killer's name big, a smooth comeback bar; lines rise one after another.
+- **Sounds** for countdowns, kills, the last minute, results and messages, from a licensed sound library (**Settings → Sound → Vice Link Sounds**).
+- **Safety valve:** an error in any part of the mod or the server is caught and skipped instead of taking the game down, with a message asking you to send your logs.
+
+### Fixed
+- **Ammo is kept:** every weapon comes back with its ammo (it came back empty after a reload of the game).
+- **Arabic numbers:** amounts like `$1,250,000`, times like `12:30` and `50%` no longer come out reversed in Arabic text.
+- **"Your player number"** is now called **Player ID** everywhere.
+
+### Logs (send them with `/sendlogs`)
+- Mod: `[phone] taken out / put away ... (Player IDs known: N, pictures shown: N)`, `[phone] choice: ...` for every phone choice, `[phone] the game's phone button opens the Vice Link phone` the first time (or why it could not), `[avatars] picture ...: ready / not shown (<why>)`, `[safety] ...` for every caught error.
+- Server: `[account] ... verified as Fluxer ... (picture: yes|none)`, `[tdm] ...` for every match event, every refused command with its reason.
+
+### For server owners
+- **Update your server to 0.25.0** to offer the phone, Team Deathmatch, Player IDs and pictures to 0.25.0 players. Protocol 7 and the scripting API 2 stay.
+- New `server.ini` keys: `tdm`, `tdm_kills`, `tdm_minutes`, `tdm_team_max`, `tdm_respawn_s`, `tdm_enemy_blips` (never / shooting / always), `tdm_loadouts`. Maps are kept in `tdm_maps.txt`.
+
+---
+
 ## 0.24.0 (Vice Link) — Official release: new menus, Events (races, 1v1 duels), mods for servers
 
 **Official release**, the first since 0.20.0. **New menus** with pictures from your own game and bold fonts, **Arabic**, **server logos** in the Server Browser, a new **Events** menu with **races** and **1v1 duels** (both **Experimental**), **mods for servers** (SixM resources run with no changes), and fixes from the two-player tests. Protocol stays 7: 0.22.0 players and servers still play with 0.24.0, but races and server mods need 0.24.0 on both sides. The new parts are covered by automated tests; they have not been played with two players yet.

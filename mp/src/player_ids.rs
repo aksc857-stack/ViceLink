@@ -36,6 +36,11 @@ pub fn forget(player: u16) {
     });
 }
 
+/// How many players' IDs the server told (for the log).
+pub fn known() -> usize {
+    with(|s| s.by_player.len())
+}
+
 /// The ID to show for `player`: the Player ID; on an older server the session number; `0` while
 /// the server has not told it yet (nothing shown).
 pub fn shown(player: u16) -> u32 {

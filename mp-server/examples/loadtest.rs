@@ -1444,7 +1444,7 @@ impl Bot {
                         nonce: self.nonce,
                         mp_version: MP_VERSION.into(),
                         player_name: self.name.clone(),
-                        caps: caps::ALL_V3,
+                        caps: caps::ALL_V3 | caps::WALLET | caps::TDM,
                         password: PASSWORD.get().cloned().unwrap_or_default(),
                         host_key: None,
                     });
@@ -1650,7 +1650,17 @@ impl Bot {
                 if now >= self.next_chat_at {
                     did_work = true;
                     self.chat_seq += 1;
-                    let text = format!("{} ping check #{}", self.name, self.chat_seq);
+                    // 0.25.0: the phone's commands too (calls, Player IDs, Team Deathmatch), under load.
+                    let text = match self.chat_seq % 8 {
+                        1 => "/phone".to_owned(),
+                        2 => "/whoami".to_owned(),
+                        3 => "/players".to_owned(),
+                        4 => format!("/call #{}", 1 + (self.idx as u32 + 1) % 8),
+                        5 => "/answer".to_owned(),
+                        6 => "/hangup".to_owned(),
+                        7 => "/tdm maps".to_owned(),
+                        _ => format!("{} ping check #{}", self.name, self.chat_seq),
+                    };
                     self.enqueue_and_flush_reliable(
                         EventPayload::Chat { text },
                         epoch,

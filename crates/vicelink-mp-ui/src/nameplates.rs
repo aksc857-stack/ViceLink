@@ -683,7 +683,7 @@ mod tests {
     fn render_nameplate_previews() {
         use crate::icons::IconAtlas;
         use crate::preview::Canvas;
-        let dir = std::path::PathBuf::from(std::env::var("VICELINK_PREVIEW_DIR").unwrap_or_else(|_| "E:/MOD WORKS/GotTwoApplesMP-builds/previews-0.25.0/nameplates".into()));
+        let dir = std::path::PathBuf::from(std::env::var("VICELINK_PREVIEW_DIR").unwrap_or_else(|_| "target/previews/nameplates".into()));
         std::fs::create_dir_all(&dir).expect("preview dir");
         let icons = std::env::var("VICELINK_PREVIEW_ICONS").ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| IconAtlas::parse(&b));
         crate::icons::set_icon_atlas(IconAtlas::with_banner(icons));

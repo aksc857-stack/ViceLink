@@ -420,7 +420,7 @@ impl Server {
                         .filter(|c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'))
                         .take(32)
                         .collect();
-                    self.cfg.logger.info(format!("[account] {asked_as} (id={id}) verified as Fluxer {account}"));
+                    self.cfg.logger.info(format!("[account] {asked_as} (id={id}) verified as Fluxer {account} (picture: {})", if avatar.is_some() { "yes" } else { "none" }));
                     c.account = Some(account.clone());
                     c.account_id = Some(account_id.clone());
                     c.avatar = avatar.clone();

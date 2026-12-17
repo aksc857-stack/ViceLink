@@ -3,7 +3,7 @@
 <h1 align="center">Vice Link</h1>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.24.0-ff78aa">
+  <img alt="version" src="https://img.shields.io/badge/version-0.25.0-ff78aa">
   <img alt="loaders" src="https://img.shields.io/badge/runs%20on-LarpCity%20%7C%20VODKA-8a5cff">
   <img alt="status" src="https://img.shields.io/badge/status-official%20release-5bd68a">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0--or--later-lightgrey">
@@ -13,7 +13,7 @@
 Play together with friends: shared world, cars, chat, voice, PvP, **1v1 duels and races** (experimental), the story in **Co-op** (experimental), and mods made for your server, on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** **0.24.0 is the current official release** ([what changed](CHANGELOG.md)): a new **Events** menu with **races** and **1v1 duels**, **mods for servers** (SixM resources run as they are when they use only what Vice Link has), and fixes from the two-player tests. **1v1 duels, races and Co-op are experimental**; some features are still being tested (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
+> **Status:** **0.25.0 is the current official release** ([what changed](CHANGELOG.md)): the **Vice Link phone** on the game's own phone button, **Team Deathmatch**, the server's **money in the game's own wallet**, **Player IDs** and **Fluxer pictures** on players. **Team Deathmatch, 1v1 duels, races and Co-op are experimental**; some features are still being tested (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -26,7 +26,7 @@ Play together with friends: shared world, cars, chat, voice, PvP, **1v1 duels an
 
 | | |
 |---|---|
-| [New in 0.24.0](#new-in-0240) | The highlights of this release |
+| [New in 0.25.0](#new-in-0250) | The highlights of this release |
 | [Install](#install) | First install and updates |
 | [Controls](#controls) | Keys and controller |
 | [Features](#features) | What the mod does |
@@ -42,24 +42,21 @@ Play together with friends: shared world, cars, chat, voice, PvP, **1v1 duels an
 
 ---
 
-## New in 0.24.0
+## New in 0.25.0
 
-The first **official** release since 0.20.0.
+- **The Vice Link phone:** on a server, **the game's own phone button** opens the Vice Link phone and the game's phone stays shut (`F2` works too). Arrows or the D-pad move, Enter or A chooses, Esc or B goes back.
+  - **Players** with their picture and Player ID: add a friend, message, call, pay, challenge to a 1v1, teleport to them.
+  - **Friends**, **Messages** (unread count on the icon), **Calls** (hear each other from anywhere; a ringing call opens on **Answer**), **Wallet** (cash and bank on a card, deposit, withdraw, pay), **My Cars** (spawn your saved cars, repair), **Server** (players, ping, rules, leave).
+  - In Arabic it reads from the right.
+- **Team Deathmatch (Experimental):** **Events → Team Deathmatch**. Even teams, a trip to the map, 3-2-1, GO. Kills to win or a time limit, a score bar, kill feed and callouts, your team in blue and the enemy in red, **VICTORY / DEFEAT / DRAW** with the best player. Safe spawn points away from enemies, 3 seconds of protection after each spawn, your weapon set every time, a map border you can't leave for long, and a **map maker** in the menu.
+- **Money in the game's own wallet:** the server's cash shows where the game shows money, and what you spend in the game comes off it. Your story money is kept aside and comes back when you leave the server.
+- **Player ID:** one lasting ID for every player on a server (`ID 17`), over heads, in the phone, `/players` and `/whoami`.
+- **Fluxer pictures:** sign in with Fluxer and the others see your picture over your head and in their phone (checked, small, PNG only).
+- **New player card over heads:** picture, coloured ID (pink for friends, cyan for team-mates), the name in bold, health and armour with their numbers.
+- **Teleport Locations:** four worlds outside the map, the game's own arcade worlds.
+- **Ammo is kept**, a **new death screen**, **sounds** for countdowns, kills and results, and a **safety valve**: a failing part shows a message and keeps the game running.
 
-- **New menus:** every menu opens with a picture taken from **your own game files** (a car for the car menu, a crowd for the players, and so on; nothing from the game ships with the mod) under the whole Vice Link logo. Bolder fonts: **Cairo** for Arabic, **Exo 2** for titles. The home cards have pictures too.
-- **Arabic or English:** **Settings → Screen → Language** (or `language = ar` in `mp.ini`). Arabic menus read from the right.
-- **Server logos:** each server in the **Server Browser** can show its own logo (PNG or animated GIF) next to its name, and a bigger one in its details. Server owners add `icon = logo.gif` to `server.ini` ([how](docs/HOSTING.md)).
-- **Player list:** **you** and **host** tags beside the names, the ping on the right.
-- **Events** (new card in the main menu): one place for what you play together.
-  - **Races (Experimental):** open a race on a server track (only who you invite, or anyone), pick the laps, or start a **quick race to your map waypoint**. Invite players, get ready at your grid spot (done for you once you sit in a car there), 3-2-1 with your car held still, then **GO**. A race panel shows your place, lap, time, the distance to the next checkpoint and the standings; the next checkpoint has a pin on screen and a marker on the map. Missed one? You are sent back to the last checkpoint. **Make your own tracks** from the menu.
-  - **1v1 Duels (Experimental):** challenge a player, answer, give up, and (for the host) the rules, all from the menu. The score is now right: a kill counts once, a death is never lost to a bystander's hit, and the HUD calls **YOU SCORED**, **KAI SCORED** and **MATCH POINT**.
-  - **Team Deathmatch is coming next.**
-- **Mods for your server:** a server can now run **SixM resources** (Luau scripts) as they are, **when they use only the parts Vice Link has** (some game functions are not there yet), and send their client part to players, who install nothing. Mods can set **the time and weather for everyone**, watch **areas** players walk or drive into, move players to their own **dimensions**, keep data in a **database**, and ship **files** players download once (after they agree). See [Make mods for your server](#make-mods-for-your-server).
-- **Smoother on-screen animations:** the 3-2-1 and every card are drawn at an even pace (the mod asks Windows for a finer timer while they run).
-- **Fixes:** spawning a car while you drive replaces your car; the menu closes once you are connected and opens on the main page; typing in the menu or console no longer moves your character; other players' map markers keep moving on the pause map.
-- **More logs** to find faults: duel points, races, standing on a moving car, thrown weapons, the first shots of every gun, and on servers the clock and weather, mod files, refused race and duel commands, and what each player's mod can do.
-
-> Works with 0.22.0 servers and players (protocol 7), but races and mods need **0.24.0** on both sides. The new parts have been tested by automated tests, not yet by two players in game: please test and send your logs with `/sendlogs`. Earlier highlights: [CHANGELOG.md](CHANGELOG.md).
+> Works with 0.24.0 servers and players (protocol 7), but the phone, Team Deathmatch, Player IDs and pictures need **0.25.0** on both sides. The new parts have been tested by automated tests, not yet by two players in game: please test and send your logs with `/sendlogs`. Earlier highlights: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -69,10 +66,10 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 
 | File | For |
 |---|---|
-| `ViceLink-v0.24.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
-| `ViceLink-v0.24.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
+| `ViceLink-v0.25.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
+| `ViceLink-v0.25.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
 | `SHA256SUMS.txt` | Checksums to confirm your download is the original, unmodified file. |
-| `ViceLink-v0.24.0-source.zip` | The source code of this release. |
+| `ViceLink-v0.25.0-source.zip` | The source code of this release. |
 
 ### First install (game closed)
 
@@ -94,7 +91,7 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 ### Check your download
 
 ```powershell
-Get-FileHash .\ViceLink-v0.24.0-FULL.zip   # compare with SHA256SUMS.txt
+Get-FileHash .\ViceLink-v0.25.0-FULL.zip   # compare with SHA256SUMS.txt
 ```
 
 ---
@@ -104,6 +101,7 @@ Get-FileHash .\ViceLink-v0.24.0-FULL.zip   # compare with SHA256SUMS.txt
 | Action | Keyboard | Controller |
 |---|---|---|
 | Menu (Online, Co-op Story, Me, Settings; in a game: Players, Tools, Leave) | `F11` | `RB + D-pad Right` |
+| Vice Link phone (on a server) | the game's phone button, or `F2` | the game's phone button |
 | Chat | `]` | — |
 | Scoreboard (hold) | `~` | — |
 | Voice (hold, or Open Mic in Settings) | `N` | — |
@@ -132,9 +130,10 @@ Pick your own character from about 1,400 people in the game and keep your look. 
 ### 🔫 Fight
 - **Free-for-all PvP** with every weapon in the game, plus a kill feed. Hits show blood and reactions, and one hit never takes more than 40% of your health, so fights stay fair.
 - **1v1 duels (Experimental):** aim at a player and press `G`, or **Events → 1v1 Duels**. A 3-2-1 countdown, a private arena, a live score with **YOU SCORED** and **MATCH POINT**, and a big VICTORY at the end. Both start each round at full health, and you come back facing your opponent. The host picks the kills, the time and the arena size.
+- **Team Deathmatch (Experimental):** **Events → Team Deathmatch**: even teams, safe spawns with 3 seconds of protection, your weapon set every spawn, a score bar, kill feed and callouts, a map border, and VICTORY or DEFEAT at the end. Make your own maps from the menu.
 
 ### 🏁 Races (Experimental)
-**Events → Races**: tracks made by the players of each server, laps or a sprint, open races anyone can join, and quick races to your map waypoint. Invitations come with a card you answer with the same keys as a duel. A race panel, checkpoint pins and map markers show the way; the server checks every checkpoint and keeps the best times. **Team Deathmatch** is next.
+**Events → Races**: tracks made by the players of each server, laps or a sprint, open races anyone can join, and quick races to your map waypoint. Invitations come with a card you answer with the same keys as a duel. A race panel, checkpoint pins and map markers show the way; the server checks every checkpoint and keeps the best times.
 
 ### 🧰 Tools: weapons, cars, waypoint
 When the host allows it (**Free Tools**, on by default), the menu has a **Tools** page:
@@ -142,8 +141,11 @@ When the host allows it (**Free Tools**, on by default), the menu has a **Tools*
 - **Weapons by group**, or a **Weapon Set** (one gun of each kind and four throwables), and **Remove All**. **Save your loadout** and load it again on any server; signed in, it follows your account to any PC.
 - **Spawn any of 290 cars**, bikes, boats and aircraft; it stands on the ground under you and you sit in it at once. **Repair** it, **tune** it slot by slot (slot names, Stock, Factory Look), and **save it** with its paint and every part to bring it back later (with your account too).
 
+### 📱 The Vice Link phone (new in 0.25.0)
+On a server, the game's own phone button opens the **Vice Link phone**: everyone here with their picture and Player ID, friends, messages, calls you hear from anywhere, your wallet, your saved cars and the server. Every button does what it says.
+
 ### 💰 Your money and weapons, saved
-Every server keeps your **cash, bank and weapons**. They come back each time you join, and you keep them when you die. Pay friends with `/pay`, and server admins can give or take money and weapons. Drop a weapon and the others see its name above it on the ground: the first to press `E` next to it gets it, and it can never be duplicated.
+Every server keeps your **cash, bank and weapons**, and its cash shows in the game's own wallet. They come back each time you join, and you keep them when you die. Pay friends with `/pay`, and server admins can give or take money and weapons. Drop a weapon and the others see its name above it on the ground: the first to press `E` next to it gets it, and it can never be duplicated.
 
 ### 🎙️ Talk
 Chat, private messages, and **voice chat in stereo**: you hear your friends from where they stand.
@@ -246,23 +248,26 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | 0.21.0: other players posed by the game itself (also in cars), weapon kept in the hand, shared car damage (body, windows, doors, repair), new log lines | ⚗️ **Experimental**, new in 0.21.0, covered by automated tests, not yet played with two players |
 | 0.22.0: poses next to other mods, car copies no longer stuck, no frozen body after death, same look after death, fair fist fights, shared rockets, steady doors, quicker car entry, wider logs | ⚗️ **Experimental**, new in 0.22.0, covered by automated tests, not yet played with two players |
 | Grenades and other thrown weapons | 🚧 Not shared with other players yet (the log says when a player holds one) |
-| Team Deathmatch | 📐 Next |
+| **Team Deathmatch** in the Events menu: teams, safe spawns, protection, score bar, kill feed, border, map maker | ⚗️ **Experimental**, new in 0.25.0, covered by automated tests, not yet played with two players |
+| **Vice Link phone** on the game's phone button: players, friends, messages, calls, wallet, cars, server | 🧪 New in 0.25.0, covered by automated tests and rendered previews, not yet seen in game |
+| Money in the game's own wallet, story money kept aside, ammo kept | 🧪 New in 0.25.0, covered by automated tests, not yet played |
+| Player IDs, Fluxer pictures, new player card over heads | 🧪 New in 0.25.0, covered by automated tests; pictures not yet seen with two players |
 | Staff tools, private log reports, cutscene study | 🧪 New in 0.20.0, in testing |
 
 **Known limits**
 - Only the game version that LarpCity and VODKA run (the game addresses are version-specific).
 - Duels need an MP character. Jason and Lucia respawn at the hospital, which would end a duel.
 - With the **Duel Set** option, the weapons the duel gave you are taken back when it ends (new in 0.19.0, not yet played); the weapons you already had stay.
-- The invite chime is made by the mod (no game UI sound could be confirmed for this build).
 - Icons are built from your own game files (`mods\ViceLink\icons.rgba`) the first time the mod starts. If the mod can't find the game files, weapons show as text.
-- Money lives on the server, not in the story wallet: the game's own cash is not changed. Other items (not weapons) are not saved yet.
+- On a server the game's wallet shows the server's money; your story money is kept aside and put back when you leave. Other items (not weapons) are not saved yet.
 - A dropped weapon is a real object only for the one who dropped it; the others see its name on the ground. The weapon's own ammo is not carried over (the game keeps ammo per type, not per weapon).
 - Weapon attachments are not shared with other players and not put back on returned weapons: the only call that reads them makes the game drop the weapon.
 - After a server update that changes the Vice Link version, players must update the mod before they can rejoin.
-- 0.24.0 plays with 0.22.0 (protocol 7), but races and server mods need 0.24.0. 0.21.0 and older are told to update.
+- 0.25.0 plays with 0.24.0 and 0.22.0 (protocol 7), but the phone, Team Deathmatch, Player IDs and pictures need 0.25.0. 0.21.0 and older are told to update.
+- If the game's phone button does not open the Vice Link phone on your setup, `F2` does (the log says why).
 - Server mods: only the parts of SixM's API listed in [docs/MODDING.md](docs/MODDING.md) work; the rest answers "not available" (no car spawning, weather or time, F3 pages or NUI yet). FiveM resources are refused.
 - Standing on a moving NPC vehicle is not shared, and changing seats jumps without the shuffle animation.
-- Server icons are not drawn yet (each card shows the server's first letter); the spectate tool puts you next to the player, hidden, but the camera stays on you.
+- The spectate tool puts you next to the player, hidden, but the camera stays on you.
 - Shared people and cars: damage to a shared car is not sent back to the area owner, and objects and pickups are not shared. Each area shares up to 24 people and 16 cars.
 - **Co-op is experimental.** Each player's game runs its own copy of the story; Vice Link keeps them in step but can't share everything yet (phone calls, objects, every mission). Full list: [docs/COOP.md](docs/COOP.md).
 
@@ -270,7 +275,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 
 ## Roadmap
 
-**Where we are:** `0.24.0`, the current official release. Playing together already works: players, cars, chat, voice, PvP, hosting by link, the server list, experimental duels, races and story Co-op, and mods for servers. Every `0.x` release is a test build that fixes what the last test session showed.
+**Where we are:** `0.25.0`, the current official release. Playing together already works: players, cars, chat, voice, PvP, hosting by link, the server list, the Vice Link phone, experimental duels, races, Team Deathmatch and story Co-op, and mods for servers. Every `0.x` release is a test build that fixes what the last test session showed.
 
 **Version 1.0** comes when every step below works in real sessions, not only in tests.
 
@@ -284,7 +289,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | **5. Homes** | Buy a house or an apartment, see it on the map, store what you own, and come back to it every session | 📐 Designed |
 | **6. Shared trains** | The same trains for everyone, on time and in the same place | 📐 Designed |
 | **7. A home for your server's ideas** | Server owners and mod makers build their own modes on Vice Link: role play, races, homes and anything else, with stable APIs that never force an update | 🧪 Scripting API 1 in `0.20.0`, API 2 (races) in `0.20.3`, SixM resources in `0.24.0`; the rest 📐 being designed |
-| **8. Team modes** | Team Deathmatch, then more modes in the Events menu | 📐 Next |
+| **8. Team modes** | Team Deathmatch, then more modes in the Events menu | 🧪 Team Deathmatch in `0.25.0`, in testing; more modes 📐 next |
 
 **What we aim for:** a living Vice City online, where you and your friends share the same streets, keep what you earn and have a place to call home. Free, open-source and safe: when you host by link, your IP stays hidden.
 
