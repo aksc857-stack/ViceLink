@@ -141,7 +141,14 @@ struct Death {
     since: Instant,
     respawn_in: Option<Duration>,
     back_as: String,
+    /// When we came back: the screen then goes the way it came, over [`DEATH_OUT`].
+    gone: Option<Instant>,
 }
+
+/// The death screen comes in over this (its lines one after another, 0.25.0)...
+pub const DEATH_IN: Duration = Duration::from_millis(650);
+/// ...and goes over this once you are back.
+pub const DEATH_OUT: Duration = Duration::from_millis(420);
 
 /// The server's update countdown, from the network side to the menu thread: (seconds, reason),
 /// `0` seconds = cancelled. The newest wins; the menu takes it.
@@ -221,31 +228,56 @@ pub fn on_local_death(killer: Option<String>, weapon_hash: u32, now: Instant) {
         since: now,
         respawn_in: wearing.then_some(crate::sync::character::DEATH_RETURN),
         back_as,
+        gone: None,
     });
 }
 
-/// The local player is alive (called every frame; cheap when nothing is shown).
-pub fn on_local_alive() {
-    if DEAD.swap(false, Ordering::AcqRel) {
-        *DEATH.lock().unwrap_or_else(|e| e.into_inner()) = None;
+/// The local player is alive (called every frame; cheap when nothing is shown): the death
+/// screen starts going.
+pub fn on_local_alive(now: Instant) {
+    if DEAD.swap(false, Ordering::AcqRel)
+        && let Some(d) = DEATH.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+    {
+        d.gone = Some(now);
     }
 }
 
-/// Session over: nothing left on screen.
+/// A session starts or ends: no death screen, at once.
+pub fn clear_death() {
+    DEAD.store(false, Ordering::Release);
+    *DEATH.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Session over: nothing left on screen, at once.
 pub fn clear() {
     QUEUE.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    on_local_alive();
+    clear_death();
+}
+
+/// How far in the death screen is (0..=255): up over [`DEATH_IN`], then down over [`DEATH_OUT`]
+/// from wherever it was when you came back.
+fn death_level(age: Duration, out: Option<Duration>) -> u8 {
+    let inn = frac255(age, DEATH_IN);
+    match out {
+        None => inn,
+        Some(o) => ((u32::from(inn) * u32::from(255 - frac255(o, DEATH_OUT))) / 255) as u8,
+    }
 }
 
 pub fn death_card(now: Instant) -> Option<DeathCard> {
-    if !DEAD.load(Ordering::Acquire) {
-        return None;
-    }
-    let d = DEATH.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    let d = {
+        let mut g = DEATH.lock().unwrap_or_else(|e| e.into_inner());
+        if g.as_ref()?.gone.is_some_and(|t| now.saturating_duration_since(t) >= DEATH_OUT) {
+            *g = None;
+            return None;
+        }
+        g.clone()?
+    };
     let age = now.saturating_duration_since(d.since);
-    let headline = match &d.killer {
-        Some(k) => format!("Killed by {k}"),
-        None => "You died".to_owned(),
+    let out = d.gone.map(|t| now.saturating_duration_since(t));
+    let (kicker, headline) = match &d.killer {
+        Some(k) => ("Killed by".to_owned(), k.clone()),
+        None => (String::new(), "You died".to_owned()),
     };
     let weapon = if d.weapon_hash != 0 && d.killer.is_some() {
         format!("{}{}", crate::weapons::icon_text(d.weapon_hash), crate::weapons::display_name(d.weapon_hash))
@@ -261,7 +293,7 @@ pub fn death_card(now: Instant) -> Option<DeathCard> {
         }
         None => (None, 0, String::new()),
     };
-    Some(DeathCard { headline, weapon, footer, progress_permille, seconds_left, alpha: frac255(age, FADE_IN), calm: false })
+    Some(DeathCard { kicker, headline, weapon, footer, progress_permille, seconds_left, alpha: death_level(age, out), calm: false })
 }
 
 /// Teleport loading card: shown from the jump until the area had time to load.
@@ -295,7 +327,8 @@ pub fn card(now: Instant) -> Option<DeathCard> {
         let alpha = if age >= t.hold { 255 - frac255(age - t.hold, FADE_OUT) } else { frac255(age, FADE_IN) };
         let done = (age.as_secs_f32() / t.hold.as_secs_f32()).clamp(0.0, 1.0);
         Some(DeathCard {
-            headline: format!("Teleporting to {}", t.to),
+            kicker: "Teleporting to".to_owned(),
+            headline: t.to.clone(),
             weapon: String::new(),
             footer: if age >= t.hold { "Here".to_owned() } else { "Loading the area...".to_owned() },
             progress_permille: Some((done * 1000.0).round() as u16),
@@ -308,7 +341,7 @@ pub fn card(now: Instant) -> Option<DeathCard> {
 
 /// Anything on screen that changes with time (the UI then redraws every poll).
 pub fn animating() -> bool {
-    DEAD.load(Ordering::Acquire)
+    DEATH.lock().unwrap_or_else(|e| e.into_inner()).is_some()
         || TRAVEL.lock().unwrap_or_else(|e| e.into_inner()).is_some()
         || !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
         || PLAYER_EVENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|e| e.at.elapsed() < life())
@@ -341,7 +374,7 @@ mod tests {
         let t0 = Instant::now();
         on_teleport("Bob", Duration::from_secs(2), t0);
         let c = card(t0 + Duration::from_millis(500)).unwrap();
-        assert!(c.calm && c.headline == "Teleporting to Bob" && c.seconds_left == 2);
+        assert!(c.calm && c.kicker == "Teleporting to" && c.headline == "Bob" && c.seconds_left == 2);
         assert_eq!(card(t0 + Duration::from_secs(2) + FADE_OUT / 2).unwrap().footer, "Here");
         assert!(card(t0 + Duration::from_secs(3)).is_none());
         assert!(card(t0).is_none(), "dropped once over");
@@ -376,14 +409,26 @@ mod tests {
         clear();
         let t0 = Instant::now();
         on_local_death(None, 0, t0);
+        assert_eq!(death_card(t0).unwrap().alpha, 0, "comes in from nothing");
+        assert!(death_card(t0 + DEATH_IN / 2).unwrap().alpha > 60);
         let c = death_card(t0 + Duration::from_secs(1)).unwrap();
-        assert_eq!(c.headline, "You died");
+        assert_eq!((c.kicker.as_str(), c.headline.as_str()), ("", "You died"));
         assert_eq!(c.progress_permille, None);
         assert_eq!(c.alpha, 255);
         assert!(animating());
-        on_local_alive();
-        assert!(death_card(t0).is_none());
+        // Back: it goes the way it came, never all at once.
+        let back = t0 + Duration::from_secs(2);
+        on_local_alive(back);
+        let going = death_card(back + DEATH_OUT / 2).unwrap();
+        assert!(going.alpha > 60 && going.alpha < 200, "{}", going.alpha);
+        assert!(animating());
+        assert!(death_card(back + DEATH_OUT).is_none());
         assert!(!animating());
+        // Back before it was fully in: it leaves from where it was.
+        on_local_death(None, 0, t0);
+        on_local_alive(t0 + DEATH_IN / 4);
+        assert!(death_card(t0 + DEATH_IN / 4).unwrap().alpha < 128);
+        clear();
 
         // With an MP character: a countdown and where you come back.
         *DEATH.lock().unwrap() = Some(Death {
@@ -392,10 +437,11 @@ mod tests {
             since: t0,
             respawn_in: Some(Duration::from_millis(2500)),
             back_as: "Back as Street Vendor".into(),
+            gone: None,
         });
         DEAD.store(true, Ordering::Release);
         let c = death_card(t0 + Duration::from_millis(1000)).unwrap();
-        assert_eq!((c.headline.as_str(), c.progress_permille, c.seconds_left), ("Killed by Alex", Some(400), 2));
+        assert_eq!((c.kicker.as_str(), c.headline.as_str(), c.progress_permille, c.seconds_left), ("Killed by", "Alex", Some(400), 2));
         assert_eq!(c.footer, "Back as Street Vendor");
         assert_eq!(death_card(t0 + Duration::from_secs(3)).unwrap().footer, "Coming back...");
         clear();

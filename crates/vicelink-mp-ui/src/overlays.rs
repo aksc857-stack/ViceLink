@@ -284,71 +284,109 @@ fn centered(b: &mut QuadBuilder<'_>, cx: f32, y: f32, px: f32, text: &str, color
     b.push_text_with_icons((cx - w / 2.0).round(), y, px, text, color);
 }
 
-/// The death card: the screen dims a little, and a card at the bottom centre says who did it,
-/// with what, and counts down the respawn on a ring.
-fn death(b: &mut QuadBuilder<'_>, d: &DeathCard, vw: f32, vh: f32, scale: f32) {
-    let a = d.alpha;
-    b.push_rect(0.0, 0.0, vw, vh, fade(Rgba::new(0, 0, 0, 60), a));
-    b.push_gradient(0.0, (vh * 0.55).round(), vw, (vh * 0.45).round(), 0.0, Rgba::new(0, 0, 0, 0), fade(Rgba::new(0, 0, 0, 120), a));
-    let cx = (vw / 2.0).round();
-    let head_px = (26.0 * scale).round();
-    let body_px = (14.0 * scale).round();
-    let small_px = (13.0 * scale).round();
-    let ring_r = (22.0 * scale).round();
-    let pad = (22.0 * scale).round();
-    let accent = if d.calm { t::INFO } else { t::BAD };
-
-    let head_w = b.atlas().measure_text(head_px, &d.headline).width;
-    let w = (head_w + pad * 2.0).max(340.0 * scale).min(vw - pad * 2.0).round();
-    let mut h = pad * 2.0 + head_px + (6.0 * scale).round();
-    if !d.weapon.is_empty() {
-        h += body_px + (10.0 * scale).round();
-    }
-    if d.progress_permille.is_some() {
-        h += ring_r * 2.0 + (16.0 * scale).round();
-    }
-    if !d.footer.is_empty() {
-        h += small_px + (6.0 * scale).round();
-    }
-    let h = h.round();
-    let x = (cx - w / 2.0).round();
-    let y = (vh * 0.88 - h).round();
-    t::panel(b, x, y, w, h, 16.0, t::SURFACE, scale, a);
-    // A short rule in the card's color above the headline: red for a death, blue while teleporting.
-    let rule_w = (48.0 * scale).round();
-    let rule_h = (3.0 * scale).round().max(2.0);
-    b.push_round_rect(cx - rule_w / 2.0, y + (12.0 * scale).round(), rule_w, rule_h, rule_h * 0.5, fade(accent, a));
-    let mut cy = y + pad;
-    centered(b, cx, cy, head_px, &d.headline, fade(t::TEXT, a));
-    cy += head_px + (12.0 * scale).round();
-    if !d.weapon.is_empty() {
-        centered(b, cx, cy, body_px, &d.weapon, fade(t::MUTED, a));
-        cy += body_px + (12.0 * scale).round();
-    }
-    if let Some(done) = d.progress_permille {
-        let rcy = cy + ring_r;
-        ring(b, cx, rcy, ring_r, scale, f32::from(done.min(1000)) / 1000.0, a, accent);
-        let n = d.seconds_left.to_string();
-        let npx = (18.0 * scale).round();
-        let ext = b.atlas().measure_text(npx, &n);
-        b.push_text((cx - ext.width / 2.0).round(), (rcy - ext.height / 2.0).round(), npx, &n, fade(t::TEXT, a), true);
-        cy = rcy + ring_r + (14.0 * scale).round();
-    }
-    if !d.footer.is_empty() {
-        centered(b, cx, cy, small_px, &d.footer, fade(t::TEXT2, a));
-    }
+/// Ease-out cubic: fast at first, settling softly (every overlay that moves uses it, 0.25.0).
+pub(crate) fn ease_out(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    1.0 - (1.0 - x).powi(3)
 }
 
-/// A ring of 40 round dots, lit clockwise from the top as the countdown runs.
-#[allow(clippy::too_many_arguments)]
-fn ring(b: &mut QuadBuilder<'_>, cx: f32, cy: f32, r: f32, scale: f32, done: f32, a: u8, color: Rgba) {
-    const DOTS: usize = 40;
-    let dot = (3.5 * scale).round().max(2.0);
-    let lit = (done * DOTS as f32).round() as usize;
-    for i in 0..DOTS {
-        let ang = -core::f32::consts::FRAC_PI_2 + i as f32 / DOTS as f32 * core::f32::consts::TAU;
-        let (x, y) = (cx + r * ang.cos() - dot / 2.0, cy + r * ang.sin() - dot / 2.0);
-        b.push_round_rect(x.round(), y.round(), dot, dot, dot * 0.5, fade(if i < lit { color } else { t::BAR_OFF }, a));
+/// Where line `i` of a staggered entrance is, 0..=1, when the whole is at `p` (linear 0..=1):
+/// each line starts [`STAGGER`] after the one above it and takes the rest of the time.
+pub(crate) fn staggered(p: f32, i: usize) -> f32 {
+    const STAGGER: f32 = 0.14;
+    let start = STAGGER * i as f32;
+    ease_out(((p - start) / (1.0 - STAGGER * 3.0)).clamp(0.0, 1.0))
+}
+
+/// The death screen (0.25.0, replaces the boxed card with the dotted ring): the edges of the
+/// screen darken and a band of shade rises from the bottom; over it, centred low, a small line
+/// ("Killed by"), the killer's name large, the weapon, and a smooth bar that fills until you
+/// come back. Each line rises a little and fades in after the one above it; when you are back
+/// it all goes the same way in reverse. A teleport uses it too, in blue.
+fn death(b: &mut QuadBuilder<'_>, d: &DeathCard, vw: f32, vh: f32, scale: f32) {
+    let p = f32::from(d.alpha) / 255.0;
+    let shade = ease_out(p);
+    let lvl = |x: f32| (x * 255.0).round() as u8;
+    let accent = if d.calm { t::INFO } else { t::BAD };
+    // The shade: soft at the top, deeper at the bottom where the text sits; a thin glow of the
+    // accent along the very bottom edge.
+    b.push_rect(0.0, 0.0, vw, vh, fade(Rgba::new(4, 2, 8, 92), lvl(shade)));
+    b.push_gradient(0.0, (vh * 0.48).round(), vw, (vh * 0.52).round() + 1.0, 0.0, Rgba::new(0, 0, 0, 0), fade(Rgba::new(6, 4, 10, 215), lvl(shade)));
+    let glow_h = (90.0 * scale).round();
+    b.push_gradient(0.0, vh - glow_h, vw, glow_h, 0.0, Rgba::new(0, 0, 0, 0), fade(t::alpha(accent, 34), lvl(shade)));
+
+    let cx = (vw / 2.0).round();
+    let kick_px = (15.0 * scale).round();
+    let head_px = (44.0 * scale).round();
+    let body_px = (16.0 * scale).round();
+    let small_px = (14.0 * scale).round();
+    let rise = (26.0 * scale).round();
+    let bar_w = (300.0 * scale).round().min(vw * 0.6);
+    let bar_h = (4.0 * scale).round().max(3.0);
+
+    // Block height, so the block sits with its bottom at 84% of the screen.
+    let gap = (10.0 * scale).round();
+    let mut h = head_px;
+    if !d.kicker.is_empty() {
+        h += kick_px + gap;
+    }
+    if !d.weapon.is_empty() {
+        h += body_px + gap;
+    }
+    if d.progress_permille.is_some() {
+        h += gap * 2.0 + bar_h;
+    }
+    if !d.footer.is_empty() {
+        h += small_px + gap;
+    }
+    let mut cy = (vh * 0.84 - h).round();
+    let mut line = 0usize;
+    let mut next = |cy: f32| {
+        let s = staggered(p, line);
+        line += 1;
+        ((cy + (1.0 - s) * rise).round(), lvl(s))
+    };
+
+    if !d.kicker.is_empty() {
+        let (y, a) = next(cy);
+        centered(b, cx, y, kick_px, &d.kicker, fade(accent, a));
+        cy += kick_px + gap;
+    }
+    let (y, a) = next(cy);
+    if d.kicker.is_empty() {
+        centered(b, cx, y, head_px, &d.headline, fade(t::TEXT, a));
+    } else {
+        // Under a kicker the headline is a player's or a place's name: drawn as it is (never
+        // translated) and cut to fit the screen.
+        let _raw = crate::i18n::raw();
+        let name = b.atlas().truncate_to_width(head_px, &d.headline, vw * 0.8);
+        centered(b, cx, y, head_px, &name, fade(t::TEXT, a));
+    }
+    cy += head_px + gap;
+    if !d.weapon.is_empty() {
+        let (y, a) = next(cy);
+        centered(b, cx, y, body_px, &d.weapon, fade(t::TEXT2, a));
+        cy += body_px + gap;
+    }
+    if let Some(done) = d.progress_permille {
+        cy += gap;
+        let (y, a) = next(cy);
+        let x = (cx - bar_w / 2.0).round();
+        b.push_round_rect(x, y, bar_w, bar_h, bar_h * 0.5, fade(t::alpha(t::TEXT, 40), a));
+        let fill = (bar_w * (f32::from(done.min(1000)) / 1000.0)).max(bar_h);
+        b.push_round_rect(x, y, fill, bar_h, bar_h * 0.5, fade(accent, a));
+        // A soft light at the end of the fill, so the bar reads as moving.
+        let dot = bar_h * 3.0;
+        b.push_round_rect((x + fill - dot / 2.0).round(), (y + bar_h / 2.0 - dot / 2.0).round(), dot, dot, dot * 0.5, fade(t::alpha(accent, 90), a));
+        if d.seconds_left > 0 {
+            let n = d.seconds_left.to_string();
+            b.push_text((x + bar_w + (12.0 * scale).round()).round(), (y + bar_h / 2.0 - small_px * 0.55).round(), small_px, &n, fade(t::TEXT, a), true);
+        }
+        cy += bar_h + gap;
+    }
+    if !d.footer.is_empty() {
+        let (y, a) = next(cy);
+        centered(b, cx, y, small_px, &d.footer, fade(t::MUTED, a));
     }
 }
 
@@ -437,7 +475,8 @@ mod tests {
         let hud = Hud::default().with_overlays(
             vec![Toast { tone: ToastTone::Good, text: "Alex joined".into(), alpha: 255, slide: 0 }],
             Some(DeathCard {
-                headline: "Killed by Alex".into(),
+                kicker: "Killed by".into(),
+                headline: "Alex".into(),
                 weapon: "Girardi ES9".into(),
                 footer: "Back as Street Vendor".into(),
                 progress_permille: Some(400),

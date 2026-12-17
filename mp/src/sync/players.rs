@@ -3914,7 +3914,7 @@ fn tick_local_combat(
     if let Some((killer_id, weapon_hash)) = died {
         crate::toasts::on_local_death((killer_id != 0).then(|| name(killer_id)), weapon_hash, ctx.now);
     } else if !dead {
-        crate::toasts::on_local_alive();
+        crate::toasts::on_local_alive(ctx.now);
     }
     if let Some((killer_id, weapon_hash)) = died
         && pvp

@@ -391,9 +391,12 @@ pub struct Toast {
     pub slide: u8,
 }
 
-/// The death screen: "Killed by X" with the weapon, a countdown ring and where you come back.
+/// The death screen (redrawn in 0.25.0): a small line ("Killed by"), the big line (the killer's
+/// name), the weapon, a smooth respawn bar and where you come back. Also the teleport card.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeathCard {
+    /// The small line above the headline; empty = none.
+    pub kicker: String,
     pub headline: String,
     /// Weapon line (may hold icon characters); empty = none.
     pub weapon: String,
@@ -402,7 +405,8 @@ pub struct DeathCard {
     /// Countdown done, 0..=1000; `None` = no countdown (the game's own respawn).
     pub progress_permille: Option<u16>,
     pub seconds_left: u8,
-    /// Fade in, 0..=255.
+    /// How far in the screen is, 0..=255, linear in time: rises while it comes in, falls while it
+    /// goes (the drawer eases it and staggers the lines).
     pub alpha: u8,
     /// Not a death (teleport loading): blue accent instead of red.
     pub calm: bool,

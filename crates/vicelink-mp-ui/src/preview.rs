@@ -448,10 +448,26 @@ mod tests {
         let mut death = UiState::new();
         death.set_hud(hud_base().with_overlays(
             vec![],
-            Some(DeathCard { headline: "Killed by Kai".into(), weapon: "Pistol \u{00B7} 24 m".into(), footer: "Back as Street Vendor".into(), progress_permille: Some(400), seconds_left: 3, alpha: 255, calm: false }),
+            Some(DeathCard { kicker: "Killed by".into(), headline: "Kai".into(), weapon: "Pistol \u{00B7} 24 m".into(), footer: "Back as Street Vendor".into(), progress_permille: Some(400), seconds_left: 3, alpha: 255, calm: false }),
             None,
         ));
         v.push(("09-death-card", death, vec![]));
+        // 0.25.0: the death screen while it comes in (its lines one after another), in Arabic,
+        // with no killer, and the teleport card that shares it.
+        let card = |kicker: &str, headline: &str, weapon: &str, footer: &str, alpha: u8, calm: bool, done: u16| {
+            let mut s = UiState::new();
+            s.set_hud(hud_base().with_overlays(
+                vec![],
+                Some(DeathCard { kicker: kicker.into(), headline: headline.into(), weapon: weapon.into(), footer: footer.into(), progress_permille: Some(done), seconds_left: 3, alpha, calm }),
+                None,
+            ));
+            s
+        };
+        v.push(("09a-death-in-25", card("Killed by", "Kai", "Pistol \u{00B7} 24 m", "Back as Street Vendor", 64, false, 60), vec![]));
+        v.push(("09b-death-in-55", card("Killed by", "Kai", "Pistol \u{00B7} 24 m", "Back as Street Vendor", 140, false, 150), vec![]));
+        v.push(("09c-no-killer", card("", "You died", "", "Back as Street Vendor", 255, false, 700), vec![]));
+        v.push(("ar-09d-death", card("Killed by", "Kai", "Pistol \u{00B7} 24 m", "Back as Street Vendor", 255, false, 400), vec![]));
+        v.push(("09e-teleport", card("Teleporting to", "Street Trash III: Dezombifier", "", "Loading the area...", 255, true, 500), vec![]));
 
         let mut duel = UiState::new();
         duel.set_hud(Hud::new("", "Vice Link 0.17.1").with_duel(
@@ -781,6 +797,7 @@ mod tests {
         let atlas = FontAtlas::default_for_platform();
         let (w, h) = std::env::var("VICELINK_PREVIEW_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((1920u32, 1080u32));
         for (name, state, plates) in screens() {
+            crate::i18n::set_arabic(name.starts_with("ar-"));
             let out = crate::layout::build_layout(&state, &atlas, w, h);
             assert!(out.quads.len() <= crate::quad::MAX_QUADS, "{name}");
             let mut c = Canvas::scene(w, h);

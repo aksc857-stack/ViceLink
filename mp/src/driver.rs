@@ -360,7 +360,7 @@ impl SessionDriver {
                         self.disconnect_notice = None;
                         crate::chat::clear();
                         crate::staff::reset();
-                        crate::toasts::on_local_alive();
+                        crate::toasts::clear_death();
                         crate::chat::set_server_commands(
                             welcome.negotiated_caps & vicelink_mp_proto::caps::SERVER_EXTRAS != 0,
                         );
@@ -420,7 +420,7 @@ impl SessionDriver {
                         let was_coop = crate::coop::active();
                         crate::coop::link(None);
                         crate::coop::set_active(false);
-                        crate::toasts::on_local_alive();
+                        crate::toasts::clear_death();
                         self.registry.on_session_end(&reason);
                         if was_coop && let Some(l) = self.logger.as_ref() {
                             l.important(format!("[coop] co-op session over: {reason}"));
