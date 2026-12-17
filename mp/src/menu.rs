@@ -1102,7 +1102,8 @@ impl MpMenuController {
             // The console's band shows every line itself, on every tab: no chat box under it.
             let chat = if self.console_band_shown() { Vec::new() } else { crate::chat::visible_lines(std::time::Instant::now(), chat_open) };
             let now = std::time::Instant::now();
-            let board = self.scoreboard_held.then(|| self.build_scoreboard());
+            // In a Team Deathmatch the held key shows the team board instead (0.25.0).
+            let board = (self.scoreboard_held && !crate::tdm::playing()).then(|| self.build_scoreboard());
             let (accept, decline) = (
                 crate::config::vk_display_name(self.config.duel_accept_key),
                 crate::config::vk_display_name(self.config.duel_decline_key),
@@ -1121,6 +1122,12 @@ impl MpMenuController {
                 .with_people(self.voice_rows(now), crate::toasts::player_banner(now))
                 .with_duel(duel, prompt)
                 .with_race(crate::race::hud(now, (&accept, &decline), &|id| {
+                    self.session.roster.iter().find(|p| p.id == id).map_or_else(|| format!("Player {id}"), |p| p.name.clone())
+                }))
+                .with_tdm(crate::tdm::hud(now, (&accept, &decline), self.scoreboard_held, &|id| {
+                    if id == self.session.local_player_id {
+                        return self.session.local_player_name.clone();
+                    }
                     self.session.roster.iter().find(|p| p.id == id).map_or_else(|| format!("Player {id}"), |p| p.name.clone())
                 }))
                 .with_money(crate::economy::money_view(now))

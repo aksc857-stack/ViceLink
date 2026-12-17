@@ -39,6 +39,11 @@ use crate::sync::{SessionStartInfo, SyncModule, TickCtx};
 
 /// Body dead this long before control goes back to the story ped (Kerosene: 2.5 s).
 pub const DEATH_RETURN: Duration = Duration::from_millis(2500);
+
+/// How long a death waits before the respawn: the match's wait in a Team Deathmatch (0.25.0).
+pub fn death_return() -> Duration {
+    crate::tdm::respawn_wait().unwrap_or(DEATH_RETURN)
+}
 /// True while the player's character is wanted but not on yet: the sky camera waits at the top
 /// for it (0.14.0).
 pub static CHARACTER_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1042,10 +1047,10 @@ impl CharacterModule {
                 if Self::is_dead(ctx, gt, handle) {
                     let since = dead_since.unwrap_or(ctx.now);
                     if dead_since.is_none() {
-                        self.log(ctx, format!("[character] body died; respawning in {DEATH_RETURN:?}"));
+                        self.log(ctx, format!("[character] body died; respawning in {:?}", death_return()));
                         set_status(|s| s.state = "Down".into());
                     }
-                    if ctx.now.saturating_duration_since(since) < DEATH_RETURN {
+                    if ctx.now.saturating_duration_since(since) < death_return() {
                         self.phase = Phase::Active { body, handle, outfit, wish, dead_since: Some(since) };
                         return;
                     }
@@ -1061,6 +1066,13 @@ impl CharacterModule {
                     if let Some((p, face)) = duel_at {
                         self.log(ctx, format!("[duel] respawn inside the arena at ({:.1}, {:.1}, {:.1}) facing {face:.0} deg", p[0], p[1], p[2]));
                     }
+                    // Team Deathmatch (0.25.0): a spawn point of our side, away from the enemies.
+                    let duel_at = duel_at.or_else(|| {
+                        let positions = crate::sync::world::with_world(|w| w.player_positions.iter().map(|(id, p)| (*id, p.pos)).collect());
+                        let at = crate::tdm::respawn_point(&positions, ctx.now)?;
+                        self.log(ctx, format!("[tdm] respawn at ({:.1}, {:.1}, {:.1}) facing {:.0} deg", at.0[0], at.0[1], at.0[2], at.1));
+                        Some(at)
+                    });
                     let at = duel_at
                         .map(|(p, face)| ([p[0], p[1], p[2] + 0.3], face))
                         .or_else(|| here.and_then(|(p, _)| spawn_point_near(p)))
@@ -1138,7 +1150,7 @@ impl CharacterModule {
     /// 1v1 on the worn body (0.7.0): held still for 3-2-1, the duel weapons (given once per
     /// body, endless ammo, nothing else in hand), and the arena check. Undone when the duel ends.
     fn duel_step(&mut self, ctx: &TickCtx<'_>, gt: &GameThread, ped_ctx: &PedContext<'_>, body: &CopyHandle, h: ScriptHandle) {
-        let Some(loadout) = crate::duel::wants_loadout() else {
+        let Some(loadout) = crate::duel::wants_loadout().or_else(crate::tdm::wants_loadout) else {
             if self.duel.frozen {
                 let _ = Self::n(ctx, gt, "native.freeze_entity_position", rva::FREEZE_ENTITY_POSITION, &[Arg::Handle(h), Arg::Bool(false)]);
             }
@@ -1163,7 +1175,7 @@ impl CharacterModule {
             self.duel = DuelBody::default();
             return;
         };
-        let freeze = crate::duel::frozen(ctx.now);
+        let freeze = crate::duel::frozen(ctx.now) || crate::tdm::frozen(ctx.now);
         // While frozen, every frame: a teleport letting go during the 3-2-1 must not free us.
         if freeze || freeze != self.duel.frozen {
             self.duel.frozen = freeze;
@@ -1216,6 +1228,13 @@ impl CharacterModule {
         {
             self.log(ctx, "[duel] out of the arena too long: forfeiting".into());
             let _ = ctx.outbound.send_reliable_event(vicelink_mp_proto::EventPayload::Chat { text: cmd.to_owned() });
+        }
+        // Team Deathmatch: out of the area too long, back to our side.
+        if let Some(p) = pos
+            && let Some(crate::tdm::Area::SendBack(back)) = crate::tdm::tick_local(p, in_vehicle, ctx.now)
+        {
+            self.log(ctx, format!("[tdm] out of the area too long: back to our side at ({:.1}, {:.1}, {:.1})", back[0], back[1], back[2]));
+            request_teleport([back[0], back[1], back[2] + 0.3], "your side".into());
         }
     }
 }

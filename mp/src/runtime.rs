@@ -819,6 +819,16 @@ fn run_ui_input_loop(
                     }
                     Err(why) => crate::toasts::push(crate::toasts::ToastKind::Warn, why, now_duel),
                 }
+            } else if hit && duel_cmd.is_none() && crate::tdm::pending_answer(now_duel) {
+                // An open Team Deathmatch: accept joins, decline passes (0.25.0).
+                match crate::tdm::answer(accept, crate::profile::has_character(), now_duel) {
+                    Ok(Some(cmd)) => {
+                        logger.info(format!("[tdm] answered with the keys: {cmd}"));
+                        duel_cmd = Some(cmd);
+                    }
+                    Ok(None) => logger.info("[tdm] passed on the open match"),
+                    Err(why) => crate::toasts::push(crate::toasts::ToastKind::Warn, why, now_duel),
+                }
             } else if hit && duel_cmd.is_none() && crate::race::pending_answer(now_duel) {
                 // No 1v1 or teleport waiting: the same keys answer a race invitation or open race.
                 match crate::race::answer(accept, now_duel) {
@@ -841,7 +851,7 @@ fn run_ui_input_loop(
         // blocked it stays blocked until let go, so the game never sees half a press.
         {
             let keys = [ctrl.config.interact_key, ctrl.config.duel_accept_key, ctrl.config.duel_decline_key];
-            let inviting = free_keys && (crate::duel::pending_answer(now_duel) || crate::race::pending_answer(now_duel));
+            let inviting = free_keys && (crate::duel::pending_answer(now_duel) || crate::race::pending_answer(now_duel) || crate::tdm::pending_answer(now_duel));
             let want = [free_keys && aimed_now.is_some(), inviting, inviting];
             let mut vks = [0u32; 3];
             for i in 0..3 {
@@ -870,7 +880,7 @@ fn run_ui_input_loop(
         }
 
         // One more redraw after the last one ends, so it leaves the screen.
-        let animating = crate::toasts::animating() || crate::duel::animating(now_duel) || crate::race::animating(now_duel);
+        let animating = crate::toasts::animating() || crate::duel::animating(now_duel) || crate::race::animating(now_duel) || crate::tdm::animating(now_duel);
         if animating || overlays_were_animating {
             ctrl.refresh_hud();
         }

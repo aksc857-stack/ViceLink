@@ -388,6 +388,8 @@ impl SessionDriver {
                         );
                         let races = welcome.negotiated_caps & vicelink_mp_proto::caps::RACE != 0;
                         crate::race::on_connected(welcome.player_id, races);
+                        let tdm = welcome.negotiated_caps & vicelink_mp_proto::caps::TDM != 0;
+                        crate::tdm::on_connected(welcome.player_id, tdm);
                         if let Some(l) = self.logger.as_ref() {
                             l.info(format!("[race] races on this server: {}", if races { "yes" } else { "no (an older server or races off)" }));
                         }
@@ -414,6 +416,7 @@ impl SessionDriver {
                         crate::sync::character::set_spawn_points(Vec::new());
                         crate::duel::reset();
                         crate::race::reset();
+                        crate::tdm::reset();
                         crate::economy::reset();
                         crate::staff::reset();
                         crate::gate::reset();
@@ -660,6 +663,48 @@ impl SessionDriver {
                             }
                             if let (Some(line), Some(l)) = (crate::race::on_event(&ev, &name, now), self.logger.as_ref()) {
                                 l.info(line);
+                            }
+                        }
+                        ev @ (Sev::TdmOpen { .. }
+                        | Sev::TdmSetup { .. }
+                        | Sev::TdmLoadout { .. }
+                        | Sev::TdmPoints { .. }
+                        | Sev::TdmLobby { .. }
+                        | Sev::TdmCountdown { .. }
+                        | Sev::TdmScore { .. }
+                        | Sev::TdmBoard { .. }
+                        | Sev::TdmTeam { .. }
+                        | Sev::TdmEnd { .. }
+                        | Sev::TdmLeft { .. }) => {
+                            let log = |m: String| {
+                                if let Some(l) = self.logger.as_ref() {
+                                    l.info(m);
+                                }
+                            };
+                            match crate::tdm::on_event(&ev, &name, now) {
+                                crate::tdm::Feedback::Opened => {
+                                    if let Sev::TdmOpen { id, from, ref map, .. } = ev {
+                                        log(format!("[tdm] {} (id={from}) opened match {id} on {map}", name(from)));
+                                    }
+                                    let _ = crate::sound::invite();
+                                }
+                                crate::tdm::Feedback::Travel(pos, map) => {
+                                    log(format!("[tdm] travelling to {map} at ({:.1}, {:.1}, {:.1})", pos[0], pos[1], pos[2]));
+                                    crate::sync::sky_camera::request_place(pos, map);
+                                }
+                                crate::tdm::Feedback::Countdown => log("[tdm] 3-2-1".into()),
+                                crate::tdm::Feedback::Ended { won, draw } => {
+                                    if let Sev::TdmEnd { a, b, ref reason, .. } = ev {
+                                        log(format!("[tdm] over: {} ({a} - {b}; {reason})", if draw { "a draw" } else if won { "we won" } else { "we lost" }));
+                                    }
+                                    let _ = crate::sound::invite();
+                                }
+                                crate::tdm::Feedback::Left(why) => {
+                                    log(format!("[tdm] out of the match: {why}"));
+                                    crate::chat::push_line("Team Deathmatch", &why, now);
+                                }
+                                crate::tdm::Feedback::Log(line) => log(line),
+                                crate::tdm::Feedback::None => {}
                             }
                         }
                         ev @ (Sev::DuelInvite { .. } | Sev::DuelStart { .. } | Sev::DuelScore { .. } | Sev::DuelEnd { .. } | Sev::DuelDraw { .. }) => {

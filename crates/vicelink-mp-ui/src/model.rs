@@ -25,6 +25,8 @@ pub struct Hud {
     pub duel: Option<DuelHud>,
     /// Races (0.24.0): invitation, lobby, the race panel, the countdown and the results.
     pub race: Option<RaceHud>,
+    /// Team Deathmatch (0.25.0): the match card, the team score, the kill feed, the board.
+    pub tdm: Option<TdmHud>,
     /// Interact hint while aiming at a player: `"key\tlabel"`, drawn bottom right like the
     /// game's own button hints (0.13.0; was "[G]  Name" under the crosshair).
     pub prompt: Option<String>,
@@ -318,7 +320,7 @@ pub struct RaceRow {
     pub name: String,
     pub detail: String,
     pub me: bool,
-    /// 0 plain, 1 good (ready, finished), 2 waiting, 3 out.
+    /// 0 plain, 1 good (ready, finished), 2 waiting, 3 out; 4 pink team, 5 cyan team.
     pub tone: u8,
 }
 
@@ -363,6 +365,48 @@ pub struct RaceHud {
     pub big: Option<DuelBig>,
     /// A red pill at the top centre ("BACK TO CHECKPOINT 3").
     pub warning: Option<String>,
+}
+
+/// Team Deathmatch score at the top centre: your team on the left in its colour.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TdmScoreBar {
+    /// 0 = the pink team, 1 = the cyan team.
+    pub my_team: u8,
+    /// Kills of the pink and the cyan team.
+    pub a: u16,
+    pub b: u16,
+    /// Kills to win.
+    pub kills: u16,
+    pub secs_left: u32,
+    /// How far in it slid, 0..=1000 (it comes down and fades in once, at the start).
+    pub enter: u16,
+}
+
+/// One kill in the feed (right edge): who killed whom, in their team colours.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TdmFeedRow {
+    /// Empty: nobody (a fall, their own hand).
+    pub killer: String,
+    pub killer_team: u8,
+    pub victim: String,
+    pub victim_team: u8,
+    /// You are in it (drawn brighter).
+    pub me: bool,
+    /// Since it came, in ms (it slides in, stays, then fades).
+    pub age_ms: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TdmHud {
+    /// The open match card, the lobby or results card, the 3-2-1 and the end, a warning: drawn
+    /// as the race ones are.
+    pub common: RaceHud,
+    pub score: Option<TdmScoreBar>,
+    pub feed: Vec<TdmFeedRow>,
+    /// Under the score bar: text, tone, how far through (0..1000; 0 = steady).
+    pub callout: Option<(String, DuelTone, u16)>,
+    /// Both teams while the scoreboard key is held (replaces the lobby / results card).
+    pub board: Option<RaceCard>,
 }
 
 /// Meaning of a notification; one color each across the UI.
@@ -538,6 +582,12 @@ impl Hud {
         self
     }
 
+    /// Same HUD with the Team Deathmatch overlay (0.25.0).
+    pub fn with_tdm(mut self, tdm: Option<TdmHud>) -> Self {
+        self.tdm = tdm;
+        self
+    }
+
     /// Same HUD with the race overlay (0.24.0).
     pub fn with_race(mut self, race: Option<RaceHud>) -> Self {
         self.race = race;
@@ -546,6 +596,7 @@ impl Hud {
 
     pub fn is_empty(&self) -> bool {
         self.race.is_none()
+            && self.tdm.is_none()
             && self.status.is_none()
             && self.notice.is_none()
             && self.top_left.is_empty()

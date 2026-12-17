@@ -103,12 +103,13 @@ pub fn session_pvp() -> bool {
 /// Whether hits between us and `player_id` count (0.7.0): in a duel only our opponent, and
 /// nobody in someone else's duel; otherwise the host's PvP switch. The server applies the same rule.
 pub fn pvp_with(player_id: u16) -> bool {
-    crate::duel::pvp_with(player_id, session_pvp())
+    // Team Deathmatch (0.25.0): only the other team, whatever PvP says.
+    crate::tdm::pvp_with(player_id).unwrap_or_else(|| crate::duel::pvp_with(player_id, session_pvp()))
 }
 
 /// Whether anyone can hurt us right now (PvP on, or we are in a duel).
 pub fn any_pvp() -> bool {
-    crate::duel::any_pvp(session_pvp())
+    crate::tdm::any_pvp() || crate::duel::any_pvp(session_pvp())
 }
 
 /// Kills and deaths between the local player and one other player.
@@ -673,6 +674,11 @@ impl CombatState {
     /// Damage received since the last call, to subtract from the local ped's health.
     pub fn take_pending_damage(&mut self) -> f32 {
         std::mem::take(&mut self.pending_damage)
+    }
+
+    /// We attacked: our spawn protection is over (0.25.0).
+    pub fn end_spawn_protection(&mut self) {
+        self.revived_at = None;
     }
 
     /// Feeds whether the local player is dead. On the frame they die, returns the

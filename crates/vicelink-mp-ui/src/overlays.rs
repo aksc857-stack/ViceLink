@@ -36,6 +36,9 @@ pub(crate) fn draw(b: &mut QuadBuilder<'_>, hud: &Hud, vw: f32, vh: f32, scale: 
     if let Some(r) = &hud.race {
         crate::race_overlay::draw(b, r, vw, vh, scale);
     }
+    if let Some(m) = &hud.tdm {
+        crate::tdm_overlay::draw(b, m, vw, vh, scale);
+    }
     if let Some(p) = &hud.prompt {
         crate::duel_overlay::prompt(b, p, vw, vh, scale);
     }

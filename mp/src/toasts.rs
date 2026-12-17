@@ -226,7 +226,7 @@ pub fn on_local_death(killer: Option<String>, weapon_hash: u32, now: Instant) {
         killer,
         weapon_hash,
         since: now,
-        respawn_in: wearing.then_some(crate::sync::character::DEATH_RETURN),
+        respawn_in: wearing.then_some(crate::sync::character::death_return()),
         back_as,
         gone: None,
     });

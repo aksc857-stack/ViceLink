@@ -369,6 +369,10 @@ pub fn build_visible_nameplates(
     let mut out = Vec::with_capacity(peers.len().min(MAX_NAMEPLATES));
 
     for &(_player_id, raw_name, head_world) in peers {
+        // Team Deathmatch: no name tags on enemies (they would show through walls).
+        if crate::tdm::is_enemy(_player_id) {
+            continue;
+        }
         let label = if crate::coop::player_paused(_player_id) {
             truncate_nameplate_label(&format!("{raw_name} (paused)"))
         } else {
@@ -397,7 +401,7 @@ pub fn build_visible_nameplates(
             ndc_y: proj.ndc_y,
             dist_m: proj.dist_m,
             health_pct,
-            friend: player && crate::friends::is_friend_player(_player_id),
+            friend: player && (crate::friends::is_friend_player(_player_id) || crate::tdm::is_mate(_player_id)),
             armor_pct,
             player_id: if player { _player_id } else { 0 },
             waypoint,
@@ -726,6 +730,13 @@ struct LiveMarkerBlip {
     blip: OwnedBlip,
     /// Drawn with the friend style; recreated when the player's friend status changes.
     friend: bool,
+    /// The colour it was made with; recreated when it should change (a Team Deathmatch team).
+    color: u32,
+}
+
+/// The colour `player`'s blip should have: their team's in a Team Deathmatch, else their own.
+fn blip_color_for(player: u16) -> u32 {
+    crate::tdm::blip_color(player).unwrap_or_else(|| peer_color_hash(player))
 }
 
 /// Map style for friends: the game's own companion marker, so friends stand out from other players.
@@ -970,8 +981,8 @@ impl MarkersModule {
             let mut i = 0;
             while i < self.live_blips.len() {
                 let h = self.live_blips[i].blip.handle();
-                let friend_changed =
-                    self.live_blips[i].friend != crate::friends::is_friend_player(self.live_blips[i].player_id);
+                let friend_changed = self.live_blips[i].friend != crate::friends::is_friend_player(self.live_blips[i].player_id)
+                    || self.live_blips[i].color != blip_color_for(self.live_blips[i].player_id);
                 if friend_changed || !is_blip_live(gt, base, rvas, h) {
                     vanished.push(self.live_blips.remove(i));
                 } else {
@@ -1030,7 +1041,7 @@ impl MarkersModule {
                         if caps.can_text {
                             set_blip_text(gt, base, rvas, handle, &name);
                         }
-                        let color = peer_color_hash(player_id);
+                        let color = blip_color_for(player_id);
                         let colored = if caps.can_color {
                             set_blip_color(gt, base, rvas, &blip, color)
                         } else {
@@ -1048,6 +1059,7 @@ impl MarkersModule {
                             name: name.clone(),
                             blip,
                             friend,
+                            color,
                         });
                         self.book.note_created_entity(player_id, ped, &name);
                         if self.logged_blip_created.insert(player_id) {
@@ -1090,7 +1102,7 @@ impl MarkersModule {
                         if caps.can_text {
                             set_blip_text(gt, base, rvas, handle, &name);
                         }
-                        let color = peer_color_hash(player_id);
+                        let color = blip_color_for(player_id);
                         let colored = if caps.can_color {
                             set_blip_color(gt, base, rvas, &blip, color)
                         } else {
@@ -1108,6 +1120,7 @@ impl MarkersModule {
                             name: name.clone(),
                             blip,
                             friend,
+                            color,
                         });
                         self.book.note_created_coords(player_id, pos, &name);
                         if self.logged_blip_created.insert(player_id) {
@@ -1420,8 +1433,11 @@ impl SyncModule for MarkersModule {
         }
 
         // 1. Reconcile long-range player blips (entity-attached preferred, coords fallback for far peers).
+        // Team Deathmatch: an enemy the server's rule hides gets no blip (0.25.0).
+        let blip_now = std::time::Instant::now();
         let blip_targets: Vec<BlipTarget<'_>> = resolved
             .iter()
+            .filter(|p| !crate::tdm::blip_hidden(p.player_id, blip_now))
             .map(|p| BlipTarget {
                 player_id: p.player_id,
                 name: p.name.as_str(),

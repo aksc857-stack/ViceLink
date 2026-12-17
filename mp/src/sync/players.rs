@@ -1261,6 +1261,7 @@ impl SyncModule for PlayerSyncModule {
                             crate::stats::on_kill();
                         }
                         let before = self.combat.notice(now).map(str::to_owned);
+                        crate::tdm::on_death(ev.sender_id, killer_id, now);
                         if let Some(line) = self.combat.on_remote_death(ev.sender_id, killer_id, weapon_hash, now, name) {
                             crate::chat::push_line("PvP", &line, now);
                         }
@@ -1268,6 +1269,7 @@ impl SyncModule for PlayerSyncModule {
                         // in a 1v1 against them: its own score bar and callout say it (0.24.0: the
                         // two different counts read as a wrong score).
                         if crate::duel::opponent() != Some(ev.sender_id)
+                            && !crate::tdm::playing()
                             && let Some(text) = self.combat.notice(now).filter(|t| Some(*t) != before.as_deref())
                         {
                             crate::toasts::push(crate::toasts::ToastKind::Kill, text, now);
@@ -1418,6 +1420,10 @@ impl SyncModule for PlayerSyncModule {
                     }
                 }
                 let marker_pos = remote_pos_from_state(&msg.state);
+                // Team Deathmatch: an enemy who fires shows on the map for a moment.
+                if msg.state.flags & vicelink_mp_proto::player::pflag::SHOOTING != 0 {
+                    crate::tdm::on_shot(player_id, Instant::now());
+                }
                 with_world(|w| {
                     if is_new {
                         w.player_copies
@@ -3807,6 +3813,10 @@ fn tick_local_combat(
     }
     let firing = local.discrete_flags.contains(DiscreteFlags::SHOOTING);
     let attacking = firing || combat.local_attack || local.discrete_flags.contains(DiscreteFlags::MELEE);
+    // 0.25.0: attacking ends your own spawn protection (no shooting from behind a shield).
+    if attacking {
+        combat.end_spawn_protection();
+    }
     if attacking && !combat.local_firing {
         log_line(
             log,
@@ -3912,6 +3922,7 @@ fn tick_local_combat(
     let name = |id: u16| names.get(&id).cloned().unwrap_or_else(|| format!("Player {id}"));
     let died = combat.on_local_state(dead, ctx.now, name);
     if let Some((killer_id, weapon_hash)) = died {
+        crate::tdm::on_local_death(killer_id, ctx.now);
         crate::toasts::on_local_death((killer_id != 0).then(|| name(killer_id)), weapon_hash, ctx.now);
     } else if !dead {
         crate::toasts::on_local_alive(ctx.now);

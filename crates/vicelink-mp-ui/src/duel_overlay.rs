@@ -234,7 +234,7 @@ fn score_bar(b: &mut QuadBuilder<'_>, s: &DuelScoreBar, warning: Option<&str>, v
 
 /// A pill under the score bar (under the warning when one shows): a point just scored pops in
 /// and fades; a steady one (`phase` 0, match point) stays.
-fn callout(b: &mut QuadBuilder<'_>, text: &str, t: DuelTone, phase: u16, below_warning: bool, vw: f32, scale: f32) {
+pub(crate) fn callout(b: &mut QuadBuilder<'_>, text: &str, t: DuelTone, phase: u16, below_warning: bool, vw: f32, scale: f32) {
     let p = f32::from(phase.min(1000)) / 1000.0;
     let a = if phase == 0 { 255 } else { ((p / 0.08).min(1.0) * ((1.0 - p) / 0.25).min(1.0) * 255.0) as u8 };
     let pop = if phase == 0 { 1.0 } else { 1.0 + 0.25 * (1.0 - (p * 6.0).min(1.0)).powi(2) };

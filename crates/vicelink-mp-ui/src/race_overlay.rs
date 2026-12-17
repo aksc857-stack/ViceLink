@@ -45,6 +45,9 @@ fn row_tone(tone: u8) -> Rgba {
         1 => t::GOOD,
         2 => t::WARN,
         3 => t::MUTED,
+        // Team Deathmatch rows (0.25.0): the pink team, the cyan team.
+        4 => t::ACCENT,
+        5 => t::CYAN,
         _ => t::TEXT2,
     }
 }
@@ -120,7 +123,7 @@ fn panel(b: &mut QuadBuilder<'_>, p: &RacePanel, vw: f32, vh: f32, scale: f32) {
     }
 }
 
-fn card(b: &mut QuadBuilder<'_>, c: &RaceCard, vw: f32, vh: f32, scale: f32) {
+pub(crate) fn card(b: &mut QuadBuilder<'_>, c: &RaceCard, vw: f32, vh: f32, scale: f32) {
     let pad = (18.0 * scale).round();
     let small = (11.0 * scale).round();
     let track_px = (18.0 * scale).round();

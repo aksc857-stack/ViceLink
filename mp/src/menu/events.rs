@@ -19,6 +19,7 @@ const MAKER_LAPS: [(&str, u8); 5] = [("Sprint (A to B)", 0), ("1 lap", 1), ("2 l
 pub(super) struct EventsView {
     connected: bool,
     race: crate::race::MenuView,
+    tdm: crate::tdm::MenuView,
     duels: bool,
     duel_invite: Option<(String, u8, u16)>,
     opponent: Option<String>,
@@ -40,6 +41,10 @@ impl EventsView {
             Some((r.stage.into(), 0))
         } else if self.opponent.is_some() {
             Some(("In a 1v1".into(), 0))
+        } else if self.tdm.joined {
+            Some(("In a match".into(), 0))
+        } else if self.tdm.open.is_some() {
+            Some(("Match open".into(), 4))
         } else if !self.race.offers.is_empty() {
             Some((format!("{} open", self.race.offers.len()), 4))
         } else {
@@ -49,7 +54,7 @@ impl EventsView {
 
     /// Whether the root shows the Events card.
     pub(super) fn shown(&self) -> bool {
-        self.connected && (self.race.available || self.duels)
+        self.connected && (self.race.available || self.duels || self.tdm.available)
     }
 
     fn events(&self) -> Vec<MenuItem> {
@@ -75,7 +80,47 @@ impl EventsView {
         if let Some((t, l)) = duels {
             d = d.with_chip(t, l);
         }
-        vec![r, d]
+        let mut m = tile("ev_tdm", ui::GANGS, "Team Deathmatch", "tdm", "Two teams, one map: first to the kill count wins");
+        if !self.tdm.available {
+            m = m.with_chip("Off here", 2);
+        } else if self.tdm.joined {
+            m = m.with_chip("In a match", 0);
+        } else if self.tdm.open.is_some() {
+            m = m.with_chip("Match open", 4);
+        }
+        vec![r, d, m]
+    }
+
+    fn tdm_page(&self) -> Vec<MenuItem> {
+        let v = &self.tdm;
+        if !v.available {
+            return vec![MenuItem::label("tdm_off", "Team Deathmatch is off on this server", "")];
+        }
+        let mut items = Vec::new();
+        if v.joined {
+            if !v.loadouts.is_empty() {
+                items.push(MenuItem::choice("tdm_weapons", "Weapons", v.loadouts.clone(), v.pick.min(v.loadouts.len() - 1)).with_detail("From your next spawn"));
+            }
+            items.push(MenuItem::action("tdm_team", "Switch Team"));
+            if !v.playing {
+                items.push(MenuItem::action("tdm_ready", "I'm Ready"));
+                items.push(MenuItem::action("tdm_start", "Start Now (organizer)"));
+            }
+            items.push(MenuItem::action("tdm_leave", "Leave the Match"));
+            items.push(MenuItem::action("tdm_end", "Call It Off (organizer or staff)"));
+        } else {
+            if let Some((from, map)) = &v.open {
+                items.push(MenuItem::label("tdm_open_now", format!("{from} opened a match"), map.clone()));
+                items.push(MenuItem::action("tdm_join", "Join the Match"));
+            } else {
+                items.push(MenuItem::action("tdm_open_zombie", "Open a Match in the Zombie City"));
+                items.push(MenuItem::text_input("tdm_open_map", "Open a Match on Another Map", TextInputField::new("Map name", 40)));
+            }
+            items.push(MenuItem::action("tdm_maps", "List This Server's Maps"));
+            items.push(MenuItem::submenu("tdm_make", "Make a Map", "tdm_maker"));
+        }
+        items.push(MenuItem::label("tdm_how", "How it works", "Two teams, 3-2-1, first to the kill count wins"));
+        items
     }
 
     fn races(&self) -> Vec<MenuItem> {
@@ -200,6 +245,21 @@ pub(super) fn event_pages() -> Vec<MenuPage> {
         MenuPage::new("race_invite", "Invite Players", v.invite_list()).with_wide(true),
         MenuPage::new("race_maker", "Make a Track", maker).with_wide(true),
         MenuPage::new("duels", "1v1 Duels", v.duels_page()).with_wide(true),
+        MenuPage::new("tdm", "Team Deathmatch", v.tdm_page()).with_wide(true),
+        MenuPage::new(
+            "tdm_maker",
+            "Make a Map",
+            vec![
+                MenuItem::text_input("tdm_new_name", "1. Name It", TextInputField::new("Map name", 40)),
+                MenuItem::action("tdm_map_a", "2. Add a Pink Team Spawn Where I Stand"),
+                MenuItem::action("tdm_map_b", "3. Add a Cyan Team Spawn Where I Stand"),
+                MenuItem::action("tdm_map_undo", "Remove the Last Spawn"),
+                MenuItem::action("tdm_map_save", "4. Save the Map"),
+                MenuItem::action("tdm_map_cancel", "Drop It"),
+                MenuItem::label("tdm_mk_tip", "Tip", "Put each team's spawns on its own side, under cover"),
+            ],
+        )
+        .with_wide(true),
         MenuPage::new("duel_pick", "Challenge a Player", v.duel_pick()).with_wide(true),
     ]
 }
@@ -236,6 +296,7 @@ impl MpMenuController {
         EventsView {
             connected: self.session.is_connected() && !crate::coop::active(),
             race: preview.as_ref().map_or_else(|| crate::race::menu_view(now), |p| p.0.clone()),
+            tdm: crate::tdm::menu_view(now),
             duels: preview.as_ref().map_or_else(crate::duel::available, |p| p.1),
             duel_invite: crate::duel::invite(now).map(|i| (i.name, i.first_to, i.minutes)),
             opponent: crate::duel::opponent().map(name_of),
@@ -255,6 +316,7 @@ impl MpMenuController {
             choice_value(&self.ui.menu, "race_tracks", "race_laps").unwrap_or(0),
         );
         let (events, races, tracks, invite, duels, pick) = (v.events(), v.races(), v.tracks(public, laps), v.invite_list(), v.duels_page(), v.duel_pick());
+        let tdm = v.tdm_page();
         let shown = v.shown();
         let organizer_lobby = v.race.race.as_ref().is_some_and(|r| r.organizer && r.stage == "Lobby");
         let racing = v.race.race.is_some();
@@ -266,9 +328,10 @@ impl MpMenuController {
             replace_items(m, "race_invite", invite);
             replace_items(m, "duels", duels);
             replace_items(m, "duel_pick", pick);
+            replace_items(m, "tdm", tdm);
             // Pages that no longer apply close (the session ended, the lobby started, ...).
             let gone = |id: &str| match id {
-                "events" | "races" | "duels" | "duel_pick" | "race_maker" => !shown,
+                "events" | "races" | "duels" | "duel_pick" | "race_maker" | "tdm" | "tdm_maker" => !shown,
                 "race_invite" => !shown || !organizer_lobby,
                 "race_tracks" => !shown || racing,
                 _ => false,
@@ -298,6 +361,22 @@ impl MpMenuController {
                 true
             }
             UiAction::ChoiceChanged { id, .. } | UiAction::ToggleChanged { id, .. } if id == "race_laps" || id == "race_public" => true,
+            UiAction::ChoiceChanged { id, index, .. } if id == "tdm_weapons" => {
+                crate::tdm::pick_loadout(*index);
+                true
+            }
+            UiAction::TextSubmitted { id, value } if id == "tdm_open_map" || id == "tdm_new_name" => {
+                let name = value.trim();
+                if !name.is_empty() {
+                    if id == "tdm_open_map" && !crate::profile::has_character() {
+                        crate::toasts::push(crate::toasts::ToastKind::Warn, "Choose a character (Profile) to play a match", now);
+                        self.refresh_hud();
+                    } else {
+                        send(fx, format!("{} {name}", if id == "tdm_open_map" { "/tdm open" } else { "/tdm map new" }));
+                    }
+                }
+                true
+            }
             UiAction::TextSubmitted { id, value } if id == "race_new_name" => {
                 let name = value.trim();
                 if !name.is_empty() {
@@ -412,6 +491,28 @@ impl MpMenuController {
                             }
                         }
                     }
+                    "tdm_open_zombie" | "tdm_join" => {
+                        if crate::profile::has_character() {
+                            send(fx, if id == "tdm_join" { "/tdm join".into() } else { "/tdm open Street Trash III".into() });
+                        } else {
+                            crate::toasts::push(crate::toasts::ToastKind::Warn, "Choose a character (Profile) to play a match", now);
+                            self.refresh_hud();
+                        }
+                    }
+                    "tdm_team" => send(fx, "/tdm team".into()),
+                    "tdm_ready" => send(fx, "/tdm ready".into()),
+                    "tdm_start" => {
+                        send(fx, "/tdm start".into());
+                        close(self, fx, "starting the match");
+                    }
+                    "tdm_leave" => send(fx, "/tdm leave".into()),
+                    "tdm_end" => send(fx, "/tdm end".into()),
+                    "tdm_maps" => send(fx, "/tdm maps".into()),
+                    "tdm_map_a" => send(fx, "/tdm map a".into()),
+                    "tdm_map_b" => send(fx, "/tdm map b".into()),
+                    "tdm_map_undo" => send(fx, "/tdm map undo".into()),
+                    "tdm_map_save" => send(fx, "/tdm map save".into()),
+                    "tdm_map_cancel" => send(fx, "/tdm map cancel".into()),
                     "duel_forfeit" => {
                         send(fx, "/forfeit".into());
                         close(self, fx, "giving up the duel");

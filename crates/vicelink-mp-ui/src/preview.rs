@@ -524,6 +524,67 @@ mod tests {
             ..RaceHud::default()
         }), vec![]));
 
+        // Team Deathmatch (0.25.0): the open match, the lobby, the 3-2-1, the fight, the held
+        // board, the result.
+        let tdm = |h: TdmHud| {
+            let mut st = UiState::new();
+            st.set_hud(Hud::new("", "").with_tdm(Some(h)));
+            st
+        };
+        let score = |a: u16, b: u16, secs: u32, enter: u16| TdmScoreBar { my_team: 0, a, b, kills: 50, secs_left: secs, enter };
+        let kill = |k: &str, kt: u8, v: &str, vt: u8, me: bool, age: u32| TdmFeedRow { killer: k.into(), killer_team: kt, victim: v.into(), victim_team: vt, me, age_ms: age };
+        let lobby_rows = vec![row(0, "Tide", "Pink  \u{00B7}  ready", true, 1), row(0, "Kai", "Pink", false, 0), row(0, "Lumi", "Cyan  \u{00B7}  ready", false, 1), row(0, "Nova", "Cyan", false, 0)];
+        v.push(("40-tdm-open", tdm(TdmHud {
+            common: RaceHud { invite: Some(RaceInviteCard { title: "TEAM DEATHMATCH".into(), line: "Kai opened a match".into(), sub: "Street Trash III  \u{00B7}  first to 50 kills  \u{00B7}  10 min".into(), accept_key: "Y".into(), decline_key: "N".into(), accept_label: "Join".into(), left_permille: 700, seconds_left: 84 }), ..RaceHud::default() },
+            ..TdmHud::default()
+        }), vec![]));
+        v.push(("41-tdm-lobby", tdm(TdmHud {
+            common: RaceHud { card: Some(RaceCard { title: "TEAM DEATHMATCH".into(), track: "You're on the pink team".into(), right: "1:24".into(), rows: lobby_rows.clone(), hint: "Weapons: Rifle".into(), hint_tone: 0 }), ..RaceHud::default() },
+            ..TdmHud::default()
+        }), vec![]));
+        v.push(("ar-41b-tdm-lobby", tdm(TdmHud {
+            common: RaceHud { card: Some(RaceCard { title: "TEAM DEATHMATCH".into(), track: "You're on the pink team".into(), right: "1:24".into(), rows: lobby_rows, hint: "Weapons: Rifle".into(), hint_tone: 0 }), ..RaceHud::default() },
+            ..TdmHud::default()
+        }), vec![]));
+        v.push(("42-tdm-countdown", tdm(TdmHud {
+            common: RaceHud { big: Some(DuelBig { text: "3".into(), sub: String::new(), tone: DuelTone::Pink, phase_permille: 250 }), ..RaceHud::default() },
+            score: Some(score(0, 0, 600, 700)),
+            ..TdmHud::default()
+        }), vec![]));
+        let feed = vec![kill("Tide", 0, "Nova", 1, true, 900), kill("Lumi", 1, "Kai", 0, false, 2400), kill("", 1, "Remy", 1, false, 4000), kill("Kai", 0, "Lumi", 1, false, 5600)];
+        v.push(("43-tdm-fight", tdm(TdmHud {
+            score: Some(score(37, 34, 214, 1000)),
+            feed: feed.clone(),
+            callout: Some(("YOUR TEAM TAKES THE LEAD".into(), DuelTone::Good, 300)),
+            ..TdmHud::default()
+        }), vec![]));
+        v.push(("ar-43b-tdm-fight", tdm(TdmHud {
+            score: Some(score(37, 34, 214, 1000)),
+            feed: feed.clone(),
+            callout: Some(("YOUR TEAM TAKES THE LEAD".into(), DuelTone::Good, 300)),
+            ..TdmHud::default()
+        }), vec![]));
+        v.push(("44-tdm-last-minute-outside", tdm(TdmHud {
+            common: RaceHud { warning: Some("BACK TO THE FIGHT  5".into()), ..RaceHud::default() },
+            score: Some(score(46, 48, 41, 1000)),
+            callout: Some(("2 KILLS TO WIN".into(), DuelTone::Pink, 400)),
+            ..TdmHud::default()
+        }), vec![]));
+        let board_rows = vec![row(1, "Tide", "14 / 6", true, 4), row(2, "Kai", "11 / 9", false, 4), row(3, "Remy", "9 / 10", false, 4), row(1, "Lumi", "16 / 8", false, 5), row(2, "Nova", "10 / 12", false, 5), row(3, "Sol", "8 / 11", false, 5)];
+        v.push(("45-tdm-board", tdm(TdmHud {
+            score: Some(score(34, 34, 260, 1000)),
+            board: Some(RaceCard { title: "TEAM DEATHMATCH".into(), track: "Street Trash III".into(), right: "34 - 34".into(), rows: board_rows.clone(), hint: "Kills / deaths".into(), hint_tone: 0 }),
+            ..TdmHud::default()
+        }), vec![]));
+        v.push(("46-tdm-victory", tdm(TdmHud {
+            common: RaceHud {
+                big: Some(DuelBig { text: "VICTORY".into(), sub: "Your team 50 - 47 Enemy".into(), tone: DuelTone::Good, phase_permille: 300 }),
+                card: Some(RaceCard { title: "RESULTS".into(), track: "Street Trash III".into(), right: "Best: Tide".into(), rows: board_rows, hint: "Kills / deaths".into(), hint_tone: 0 }),
+                ..RaceHud::default()
+            },
+            ..TdmHud::default()
+        }), vec![]));
+
         let mut join_card = UiState::new();
         join_card.set_hud(hud_base().with_people(vec![], Some(PlayerBanner { name: "Kai".into(), what: "joined the game".into(), joined: true, alpha: 255, slide: 0 })));
         v.push(("13-player-joined", join_card, vec![]));
