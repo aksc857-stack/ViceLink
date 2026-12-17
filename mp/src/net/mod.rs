@@ -455,14 +455,20 @@ pub struct NetConfig {
     pub host_key: Option<[u8; 32]>,
 }
 
+/// What this mod asks a server for. `pose_sync` off leaves out `PED_POSE`. Races (0.24.0): the mod
+/// side ships, so we take part in them and their zones (`RACE` is not in `ALL_V3`).
+pub fn client_caps(pose_sync: bool) -> u32 {
+    let all = caps::ALL_V3 | caps::RACE;
+    if pose_sync { all } else { all & !caps::PED_POSE }
+}
+
 impl Default for NetConfig {
     fn default() -> Self {
         Self {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             lost_timeout: DEFAULT_LOST_TIMEOUT,
             ping_interval: DEFAULT_PING_INTERVAL,
-            // Races (0.24.0): the mod side ships, so we take part in them and their zones.
-            caps: caps::ALL_V3 | caps::RACE,
+            caps: client_caps(true),
             mp_version: MP_VERSION.to_owned(),
             password: String::new(),
             queues: None,
@@ -1613,6 +1619,17 @@ mod tests {
     use super::*;
     use vicelink_mp_proto::{BoneRotation, pose_flag};
     use vicelink_mp_server::{Config as ServerConfig, start as start_server};
+
+    #[test]
+    fn the_mod_asks_for_races_when_it_joins_or_hosts() {
+        // 0.24.0 shipped with the join and host paths asking for ALL_V3 only: races stayed off.
+        for pose in [true, false] {
+            assert_ne!(client_caps(pose) & caps::RACE, 0, "pose_sync={pose}");
+            assert_eq!(client_caps(pose) & caps::ALL_V3 & !caps::PED_POSE, caps::ALL_V3 & !caps::PED_POSE);
+        }
+        assert_eq!(client_caps(false) & caps::PED_POSE, 0);
+        assert_eq!(NetConfig::default().caps, client_caps(true));
+    }
 
     #[test]
     fn ping_window_counts_lost_and_round_trips() {

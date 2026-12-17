@@ -37,6 +37,7 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 - **After connecting,** the menu closes by itself and opens on the main page next time.
 - **Typing in the menu or the console no longer moves your character** (LarpCity turns keys into a game pad inside the game; the game's own controls are now held off while you type, the way SixM does it).
 - **Other players' markers keep moving on the pause map.**
+- **Races turn on** when you join or host: the mod now asks the server for them.
 - **Long server names** are no longer cut at 32 characters in the Server Browser: names up to 64 characters are listed and cut to fit only when drawn.
 - **Reading the game's lists of cars and people:** a slip in working out which memory page is safe to read could let the scan step past it (an order-of-operations mistake).
 

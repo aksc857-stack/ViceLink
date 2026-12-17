@@ -1286,12 +1286,7 @@ fn run_ui_input_loop(
                             };
                             let display = target.display().to_owned();
                             let net_cfg = NetConfig {
-                                caps: if ctrl.config.pose_sync {
-                                    vicelink_mp_proto::caps::ALL_V3
-                                } else {
-                                    vicelink_mp_proto::caps::ALL_V3
-                                        & !vicelink_mp_proto::caps::PED_POSE
-                                },
+                                caps: crate::net::client_caps(ctrl.config.pose_sync),
                                 password: ctrl.config.server_password.clone(),
                                 host_key: host_mgr.host_key(),
                                 ..NetConfig::default()
@@ -1379,12 +1374,7 @@ fn run_ui_input_loop(
 
                             let display = target.display().to_owned();
                             let net_cfg = NetConfig {
-                                caps: if ctrl.config.pose_sync {
-                                    vicelink_mp_proto::caps::ALL_V3
-                                } else {
-                                    vicelink_mp_proto::caps::ALL_V3
-                                        & !vicelink_mp_proto::caps::PED_POSE
-                                },
+                                caps: crate::net::client_caps(ctrl.config.pose_sync),
                                 password: ctrl.join_password_for(&raw),
                                 known_servers: Some(paths.data_dir.join(crate::net::known_servers::FILE_NAME)),
                                 // (the content cache lives next to it: `crate::content`)
