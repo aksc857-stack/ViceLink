@@ -144,7 +144,13 @@ struct State {
     /// Parts being put together: lobby rows, board rows.
     lobby_parts: Vec<(u16, u8, bool)>,
     board_parts: Vec<(u16, u8, u16, u16)>,
+    /// Where we stood before the trip to the map, and when to go back there after the match.
+    home: Option<[f32; 3]>,
+    go_home: Option<([f32; 3], Instant)>,
 }
+
+/// After the result, this long before the trip back to where we stood (the card shows first).
+pub const HOME_AFTER: Duration = Duration::from_secs(3);
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
@@ -434,6 +440,9 @@ pub fn on_event(ev: &SessionEvent, name_of: &dyn Fn(u16) -> String, now: Instant
             }
             SessionEvent::TdmEnd { id, winner, a, b, mvp, reason } => {
                 let Some(m) = s.m.take().filter(|m| m.id == *id) else { return Feedback::None };
+                if m.stage != Stage::Lobby {
+                    s.go_home = s.home.map(|h| (h, now + HOME_AFTER));
+                }
                 let my_team = m.team;
                 let draw = *winner == tdm_team::DRAW;
                 let won = *winner == my_team;
@@ -454,8 +463,10 @@ pub fn on_event(ev: &SessionEvent, name_of: &dyn Fn(u16) -> String, now: Instant
                 Feedback::Ended { won, draw }
             }
             SessionEvent::TdmLeft { id, reason } => {
-                if s.m.as_ref().is_some_and(|m| m.id == *id) {
-                    s.m = None;
+                if let Some(m) = s.m.take_if(|m| m.id == *id)
+                    && m.stage != Stage::Lobby
+                {
+                    s.go_home = s.home.map(|h| (h, now));
                 }
                 s.open = None;
                 Feedback::Left(reason.clone())
@@ -715,6 +726,25 @@ pub enum Area {
 
 /// Our position this frame. Records places we stood on foot inside the area (later spawn
 /// choices), and counts down while we are outside it.
+/// Our position every frame outside a match: kept as the place to come back to; after a match,
+/// that place once it is time to go back.
+pub fn home_tick(pos: [f32; 3], now: Instant) -> Option<[f32; 3]> {
+    with(|s| {
+        if s.m.as_ref().is_some_and(|m| m.stage != Stage::Lobby) {
+            return None;
+        }
+        if let Some((h, at)) = s.go_home {
+            if now < at {
+                return None;
+            }
+            s.go_home = None;
+            return Some(h);
+        }
+        s.home = Some(pos);
+        None
+    })
+}
+
 pub fn tick_local(pos: [f32; 3], in_vehicle: bool, now: Instant) -> Option<Area> {
     with(|s| {
         let m = s.m.as_mut().filter(|m| matches!(m.stage, Stage::Countdown | Stage::Fight) && (m.radius > 0.0 || m.border.len() >= 3))?;
@@ -1116,5 +1146,27 @@ mod tests {
         let hud = hud(t, ("Y", "N"), false, &name).unwrap();
         assert!(hud.outside_ms.is_some());
         assert!(!hud.fence.is_empty() && hud.fence.iter().all(|p| p.top_ndc > p.foot_ndc && p.dist_mm <= 70_000));
+    }
+    #[test]
+    fn after_a_match_we_go_back_where_we_stood() {
+        let _g = test_lock();
+        reset();
+        let t = Instant::now();
+        on_connected(1, true);
+        let street = [10.0, 20.0, 30.0];
+        assert_eq!(home_tick(street, t), None, "outside a match: only kept");
+        let _ = on_event(&SessionEvent::TdmLobby { id: 6, secs: 100, part: 0, parts: 1, players: vec![(1, 0, false), (2, 1, false)] }, &name, t);
+        assert_eq!(home_tick(street, t), None, "the lobby is still where we stand");
+        let _ = on_event(&SessionEvent::TdmSetup { id: 6, team: 0, center: [0.0; 3], radius: 300.0, respawn_ms: 4000, blips: 0, kills: 10, minutes: 5, map: "M".into() }, &name, t);
+        assert_eq!(home_tick([0.0; 3], t), None, "the map is not home");
+        let _ = on_event(&SessionEvent::TdmEnd { id: 6, winner: 0, a: 10, b: 2, mvp: 1, reason: "done".into() }, &name, t);
+        assert_eq!(home_tick([0.0; 3], t), None, "the result card first");
+        assert_eq!(home_tick([0.0; 3], t + HOME_AFTER), Some(street));
+        assert_eq!(home_tick([0.0; 3], t + HOME_AFTER), None, "once");
+        // Called off in the lobby: no trip.
+        let _ = on_event(&SessionEvent::TdmLobby { id: 7, secs: 100, part: 0, parts: 1, players: vec![(1, 0, false)] }, &name, t);
+        let _ = on_event(&SessionEvent::TdmEnd { id: 7, winner: tdm_team::NONE, a: 0, b: 0, mvp: 0, reason: "called off".into() }, &name, t);
+        assert_eq!(home_tick(street, t + HOME_AFTER * 2), None);
+        reset();
     }
 }

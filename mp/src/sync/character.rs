@@ -296,7 +296,12 @@ struct DuelBody {
     carried_before: Vec<u32>,
     /// The duel gave a weapon set (0.19.0: it is taken back at the end).
     set_given: bool,
+    /// Team Deathmatch spawn protection (0.25.0): no damage until then or our first shot.
+    shield_until: Option<Instant>,
 }
+
+/// How long a Team Deathmatch respawn is safe from damage (ends at our first shot).
+const SPAWN_SHIELD: Duration = Duration::from_secs(3);
 
 impl CharacterModule {
     pub fn new(logger: Option<LogHandle>) -> Self {
@@ -1150,7 +1155,17 @@ impl CharacterModule {
     /// 1v1 on the worn body (0.7.0): held still for 3-2-1, the duel weapons (given once per
     /// body, endless ammo, nothing else in hand), and the arena check. Undone when the duel ends.
     fn duel_step(&mut self, ctx: &TickCtx<'_>, gt: &GameThread, ped_ctx: &PedContext<'_>, body: &CopyHandle, h: ScriptHandle) {
+        // Team Deathmatch: where we stand outside a match, and the trip back there after one.
+        if let Some((p, _)) = Self::coords(ctx, gt, h)
+            && let Some(home) = crate::tdm::home_tick(p, ctx.now)
+        {
+            self.log(ctx, format!("[tdm] match over: back to where we stood at ({:.1}, {:.1}, {:.1})", home[0], home[1], home[2]));
+            crate::sync::sky_camera::request_place(home, "where you were".into());
+        }
         let Some(loadout) = crate::duel::wants_loadout().or_else(crate::tdm::wants_loadout) else {
+            if self.duel.shield_until.is_some() {
+                let _ = Self::n(ctx, gt, "native.set_entity_invincible", rva::SET_ENTITY_INVINCIBLE, &[Arg::Handle(h), Arg::Bool(false)]);
+            }
             if self.duel.frozen {
                 let _ = Self::n(ctx, gt, "native.freeze_entity_position", rva::FREEZE_ENTITY_POSITION, &[Arg::Handle(h), Arg::Bool(false)]);
             }
@@ -1200,11 +1215,19 @@ impl CharacterModule {
             }
             self.duel.infinite = Self::n(ctx, gt, "native.set_ped_infinite_ammo_all", rva::SET_PED_INFINITE_AMMO_ALL, &[Arg::Handle(h), Arg::Bool(true)]).is_some();
             self.duel.last_check = None;
+            // A Team Deathmatch respawn is safe for a moment (not the first body: the 3-2-1 holds it).
+            if crate::tdm::playing() && !freeze && Self::n(ctx, gt, "native.set_entity_invincible", rva::SET_ENTITY_INVINCIBLE, &[Arg::Handle(h), Arg::Bool(true)]).is_some() {
+                self.duel.shield_until = Some(ctx.now + SPAWN_SHIELD);
+            }
             if loadout.is_empty() {
                 self.log(ctx, format!("[duel] body {:#x}: own weapons ({} carried), endless ammo {}", body.entity, self.duel.carried_before.len(), self.duel.infinite));
             } else {
                 self.log(ctx, format!("[duel] body {:#x} armed: {given}/{} duel weapons, endless ammo {}", body.entity, loadout.len(), self.duel.infinite));
             }
+        }
+        if self.duel.shield_until.is_some_and(|t| ctx.now >= t || crate::input::attack_input_down()) {
+            self.duel.shield_until = None;
+            let _ = Self::n(ctx, gt, "native.set_entity_invincible", rva::SET_ENTITY_INVINCIBLE, &[Arg::Handle(h), Arg::Bool(false)]);
         }
         // Only duel weapons in hand (fists count as not one): checked twice a second.
         if !loadout.is_empty() && self.duel.last_check.is_none_or(|t| ctx.now.saturating_duration_since(t) >= Duration::from_millis(500)) {

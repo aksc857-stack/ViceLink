@@ -519,7 +519,7 @@ impl MpMenuController {
                         if crate::free_tools::request_place(0) {
                             close(self, fx, "travelling to Street Trash III");
                         } else {
-                            crate::toasts::push(crate::toasts::ToastKind::Warn, "This server does not allow the tools", std::time::Instant::now());
+                            crate::toasts::push(crate::toasts::ToastKind::Warn, crate::free_tools::blocked().unwrap_or("This server does not allow the tools"), std::time::Instant::now());
                         }
                     }
                     "tdm_map_undo" => send(fx, "/tdm map undo".into()),

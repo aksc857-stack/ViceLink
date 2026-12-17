@@ -142,7 +142,8 @@ impl MpMenuController {
     pub(super) fn tools_action(&mut self, action: &UiAction) -> bool {
         let refused = |ok: bool| {
             if !ok {
-                crate::toasts::push(crate::toasts::ToastKind::Warn, "This server does not allow the tools", std::time::Instant::now());
+                let why = ft::blocked().unwrap_or("This server does not allow the tools");
+                crate::toasts::push(crate::toasts::ToastKind::Warn, why, std::time::Instant::now());
             }
         };
         match action {

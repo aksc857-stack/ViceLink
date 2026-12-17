@@ -133,15 +133,27 @@ pub fn allowed() -> bool {
     return ALLOWED.with(|a| a.load(Ordering::Acquire));
 }
 
+/// Why the tools can't be used now: the server's rule, or a match (0.25.0: no weapons, cars or
+/// teleports in a 1v1, a race or Team Deathmatch).
+pub fn blocked() -> Option<&'static str> {
+    if !allowed() {
+        Some("This server does not allow the tools")
+    } else if crate::tdm::joined() || crate::duel::opponent().is_some() || crate::race::keep_in_car() {
+        Some("Not during a match")
+    } else {
+        None
+    }
+}
+
 pub fn push_weapon(r: WeaponReq) -> bool {
-    allowed() && {
+    blocked().is_none() && {
         state().weapons.push_back(r);
         true
     }
 }
 
 pub fn push_car(r: CarReq) -> bool {
-    allowed() && {
+    blocked().is_none() && {
         state().cars.push_back(r);
         true
     }
@@ -160,14 +172,14 @@ pub const PLACES: [(&str, &str, [f32; 3]); 4] = [
 /// Travel to [`PLACES`]`[i]` through the sky.
 pub fn request_place(i: usize) -> bool {
     let Some((name, _, pos)) = PLACES.get(i) else { return false };
-    allowed() && {
+    blocked().is_none() && {
         crate::sync::sky_camera::request_place(*pos, (*name).to_owned());
         true
     }
 }
 
 pub fn request_waypoint() -> bool {
-    allowed() && {
+    blocked().is_none() && {
         state().waypoint = true;
         true
     }
