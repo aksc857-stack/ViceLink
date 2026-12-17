@@ -528,9 +528,18 @@ fn title(page: Page, snap: &Snapshot) -> (String, String) {
 
 /// The phone as the overlay draws it now; `None` once it is all the way down.
 pub fn view(now: Instant, keys: &PhoneKeys) -> Option<PhoneView> {
+    view_at(now, keys, false)
+}
+
+/// The phone as it shows all the way up, open or not (the picture for the game phone's glass).
+pub fn glass_view(now: Instant) -> Option<PhoneView> {
+    view_at(now, &PhoneKeys::default(), true)
+}
+
+fn view_at(now: Instant, keys: &PhoneKeys, all_up: bool) -> Option<PhoneView> {
     with(|s| {
         let t = s.moved.map_or(1.0, |m| (now.saturating_duration_since(m).as_secs_f32() / SLIDE.as_secs_f32()).min(1.0));
-        let up = if s.open { t } else { 1.0 - t };
+        let up = if all_up { 1.0 } else if s.open { t } else { 1.0 - t };
         if !s.live || up <= 0.0 {
             return None;
         }

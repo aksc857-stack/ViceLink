@@ -61,6 +61,13 @@ static HOOKED: AtomicBool = AtomicBool::new(false);
 static FIRST_CALL: AtomicBool = AtomicBool::new(false);
 static NOTES: Mutex<Vec<Note>> = Mutex::new(Vec::new());
 static UNDO: Mutex<Option<Hooked>> = Mutex::new(None);
+/// The picture tied to the phone in the hand now, or -1.
+static BOUND: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// The picture on the phone's glass now (the game's own), if one is tied to a phone.
+pub(crate) fn bound() -> Option<i32> {
+    Some(BOUND.load(Ordering::Acquire)).filter(|&id| id >= 0)
+}
 
 fn keep(n: Note) {
     if let Ok(mut v) = NOTES.try_lock()
@@ -118,6 +125,7 @@ extern "system" fn on_free(ctx: *const CallCtx) {
     let go: extern "system" fn(*const CallCtx) = unsafe { std::mem::transmute(TRAMPOLINES[1].load(Ordering::Acquire)) };
     first_through(|| go(ctx));
     if let Some(id) = id {
+        let _ = BOUND.compare_exchange(id as i32, -1, Ordering::AcqRel, Ordering::Acquire);
         keep(Note::Free { id });
     }
 }
@@ -127,6 +135,10 @@ extern "system" fn on_bind(ctx: *const CallCtx) {
     let go: extern "system" fn(*const CallCtx) = unsafe { std::mem::transmute(TRAMPOLINES[2].load(Ordering::Acquire)) };
     first_through(|| go(ctx));
     if let Some((a, ret)) = read(ctx, 4) {
+        // (entity, 0, picture id): the id is the last slot.
+        if ret as i32 != 0 && (a[3] as i32) >= 0 {
+            BOUND.store(a[3] as i32, Ordering::Release);
+        }
         keep(Note::Bind { handle: [a[0], a[1]], id: a[2], slot: a[3], ret });
     }
 }
@@ -229,6 +241,7 @@ fn describe(ctx: &TickCtx<'_>, id: i32) -> String {
 
 /// Before the mod unloads: the entries back.
 pub fn unhook() {
+    BOUND.store(-1, Ordering::Release);
     if !HOOKED.swap(false, Ordering::AcqRel) {
         return;
     }

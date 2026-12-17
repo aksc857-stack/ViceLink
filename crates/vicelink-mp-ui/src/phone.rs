@@ -57,6 +57,16 @@ fn width(b: &QuadBuilder<'_>, px: f32, s: &str) -> f32 {
     b.atlas().measure_text(px, s).width
 }
 
+/// The phone's screen (inside the bezel) when it is all the way up with no key hints.
+pub(crate) fn glass_rect(vw: f32, vh: f32, scale: f32) -> [f32; 4] {
+    let s = |v: f32| (v * scale).round();
+    let (w, h) = (s(300.0), s(600.0));
+    let x = (vw - s(28.0) - w).round().max(0.0);
+    let y = (vh - s(28.0) - h).round().max(s(8.0));
+    let bez = s(7.0);
+    [x + bez, y + bez, w - bez * 2.0, h - bez * 2.0]
+}
+
 pub(crate) fn draw(b: &mut QuadBuilder<'_>, p: &PhoneView, vw: f32, vh: f32, scale: f32) {
     if p.slide == 0 {
         return;
@@ -576,6 +586,19 @@ mod tests {
     fn home(n: usize, selected: usize) -> PhoneView {
         let apps = (0..n).map(|i| PhoneApp { label: format!("App {i}"), icon: 32 + i as u8, accent: PhoneAccent::Violet, badge: i as u32 * 40 }).collect();
         PhoneView { slide: 255, clock: "9:05".into(), screen: PhoneScreen::Home { apps, selected }, ..Default::default() }
+    }
+
+    #[test]
+    fn the_glass_picture_is_the_phone_screen() {
+        let px = crate::preview::phone_glass_rgba(&home(8, 3), 512);
+        assert_eq!(px.len(), 512 * 512 * 4);
+        // Middle of the screen: the screen's dark glass, not the black around the phone.
+        let at = |x: usize, y: usize| &px[(y * 512 + x) * 4..(y * 512 + x) * 4 + 4];
+        assert!(at(256, 256)[3] == 255 && at(256, 256)[..3].iter().any(|&c| c > 8), "{:?}", at(256, 256));
+        if let Ok(dir) = std::env::var("VICELINK_PREVIEW_DIR") {
+            let rgb: Vec<u8> = (0..512).flat_map(|y| std::iter::once(0u8).chain((0..512).flat_map(move |x| [0usize, 1, 2].map(|c| (y * 512 + x) * 4 + c)).map(|i| px[i])).collect::<Vec<_>>()).collect();
+            std::fs::write(format!("{dir}/phone-glass.png"), crate::preview::encode_png_rgb(512, 512, &rgb)).unwrap();
+        }
     }
 
     #[test]

@@ -2182,6 +2182,15 @@ fn layout_confirm_dialog_revamp(b: &mut QuadBuilder<'_>, dlg: &ConfirmDialog, vw
     rect
 }
 
+/// The phone alone at `scale` in a `vw` x `vh` view (the phone's picture for the game's glass).
+#[cfg(any(test, feature = "preview"))]
+pub(crate) fn phone_quads(atlas: &FontAtlas, p: &crate::model::PhoneView, vw: f32, vh: f32, scale: f32) -> Vec<QuadInstance> {
+    let mut b = QuadBuilder::new(atlas);
+    b.view = [vw, vh];
+    crate::phone::draw(&mut b, p, vw, vh, scale);
+    b.finish()
+}
+
 pub(crate) struct QuadBuilder<'a> {
     atlas: &'a FontAtlas,
     quads: Vec<QuadInstance>,

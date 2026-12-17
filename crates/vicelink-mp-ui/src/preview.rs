@@ -23,6 +23,22 @@ pub fn render_png(state: &crate::model::UiState, w: u32, h: u32) -> Vec<u8> {
     c.png()
 }
 
+/// The phone's screen alone, `side` x `side` RGBA8: the picture for the game phone's glass. The
+/// glass picture is square; the phone model's own mapping gives it the phone's shape.
+pub fn phone_glass_rgba(p: &crate::model::PhoneView, side: u32) -> Vec<u8> {
+    const SCALE: f32 = 2.0;
+    let (w, h) = (700u32, 1300u32);
+    let atlas = FontAtlas::default_for_platform();
+    let mut p = p.clone();
+    p.slide = 255;
+    p.hints.clear();
+    let quads = crate::layout::phone_quads(&atlas, &p, w as f32, h as f32, SCALE);
+    let mut c = Canvas { w, h, px: vec![[0.0; 3]; (w * h) as usize] };
+    c.draw(&quads, &atlas, crate::icons::icon_atlas().as_deref());
+    let [x, y, gw, gh] = crate::phone::glass_rect(w as f32, h as f32, SCALE);
+    c.rgba_box([x, y, gw, gh], side, side)
+}
+
 pub struct Canvas {
     pub w: u32,
     pub h: u32,
@@ -202,6 +218,31 @@ impl Canvas {
     }
 
     /// RGB PNG bytes (8-bit, stored deflate blocks).
+    /// The rectangle `r` (x, y, w, h) scaled to `ow` x `oh` RGBA8 (each pixel the mean of its box).
+    pub fn rgba_box(&self, r: [f32; 4], ow: u32, oh: u32) -> Vec<u8> {
+        let mut out = Vec::with_capacity((ow * oh * 4) as usize);
+        let clamp_x = |v: f32| (v.max(0.0) as u32).min(self.w);
+        let clamp_y = |v: f32| (v.max(0.0) as u32).min(self.h);
+        for oy in 0..oh {
+            let (y0, y1) = (clamp_y(r[1] + r[3] * oy as f32 / oh as f32), clamp_y(r[1] + r[3] * (oy + 1) as f32 / oh as f32));
+            for ox in 0..ow {
+                let (x0, x1) = (clamp_x(r[0] + r[2] * ox as f32 / ow as f32), clamp_x(r[0] + r[2] * (ox + 1) as f32 / ow as f32));
+                let (mut sum, mut n) = ([0.0f32; 3], 0u32);
+                for y in y0..y1.max(y0 + 1).min(self.h) {
+                    for x in x0..x1.max(x0 + 1).min(self.w) {
+                        let p = self.px[(y * self.w + x) as usize];
+                        sum = [sum[0] + p[0], sum[1] + p[1], sum[2] + p[2]];
+                        n += 1;
+                    }
+                }
+                let n = n.max(1) as f32;
+                out.extend(sum.map(|v| (v / n * 255.0).round().clamp(0.0, 255.0) as u8));
+                out.push(255);
+            }
+        }
+        out
+    }
+
     pub fn png(&self) -> Vec<u8> {
         let mut raw = Vec::with_capacity(((self.w * 3 + 1) * self.h) as usize);
         for y in 0..self.h {
