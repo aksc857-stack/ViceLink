@@ -10,7 +10,9 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+#[cfg(not(test))]
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use vicelink_mp_proto::MAX_HIT_DAMAGE;
@@ -58,9 +60,21 @@ pub static EXPLOSION_PROOF_BODY: std::sync::atomic::AtomicU64 = std::sync::atomi
 pub fn mirrored_blast_active(now: Instant) -> bool {
     BLAST_UNTIL.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| now < t)
 }
+#[cfg(not(test))]
 static SESSION_PVP: AtomicBool = AtomicBool::new(false);
+// Tests run in parallel threads: each gets its own flag, so a world test turning PvP on never
+// adds K / D to another test's Players page.
+#[cfg(test)]
+thread_local! {
+    static SESSION_PVP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 /// Per-player score shared with the UI thread (Players page).
+#[cfg(not(test))]
 static SCORES: Mutex<Option<HashMap<u16, Score>>> = Mutex::new(None);
+#[cfg(test)]
+thread_local! {
+    static SCORES: std::cell::RefCell<Option<HashMap<u16, Score>>> = const { std::cell::RefCell::new(None) };
+}
 
 /// Host's own `[server] pvp` preference (from `mp.ini` / Settings).
 pub fn set_host_pvp_setting(enabled: bool) {
@@ -73,11 +87,17 @@ pub fn host_pvp_setting() -> bool {
 
 /// Whether PvP is active in the current session (host's flag, as last broadcast or received).
 pub fn set_session_pvp(enabled: bool) {
+    #[cfg(not(test))]
     SESSION_PVP.store(enabled, Ordering::Release);
+    #[cfg(test)]
+    SESSION_PVP.with(|c| c.set(enabled));
 }
 
 pub fn session_pvp() -> bool {
-    SESSION_PVP.load(Ordering::Acquire)
+    #[cfg(not(test))]
+    return SESSION_PVP.load(Ordering::Acquire);
+    #[cfg(test)]
+    SESSION_PVP.with(std::cell::Cell::get)
 }
 
 /// Whether hits between us and `player_id` count (0.7.0): in a duel only our opponent, and
@@ -102,12 +122,11 @@ pub struct Score {
 
 /// Score against `player_id` for the UI (zero when none yet).
 pub fn score_for(player_id: u16) -> Score {
-    SCORES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|m| m.get(&player_id).copied())
-        .unwrap_or_default()
+    let get = |m: &Option<HashMap<u16, Score>>| m.as_ref().and_then(|m| m.get(&player_id).copied()).unwrap_or_default();
+    #[cfg(not(test))]
+    return get(&SCORES.lock().unwrap_or_else(|e| e.into_inner()));
+    #[cfg(test)]
+    SCORES.with(|m| get(&m.borrow()))
 }
 
 /// Last `(hp, max, armour)` each remote player reported (`Health` events), for nameplates.
@@ -198,26 +217,53 @@ pub fn forget_remote_health(player_id: Option<u16>) {
 }
 
 /// Session-wide PvP kills/deaths of every player (from `Death` events), for the Scoreboard.
+#[cfg(not(test))]
 static BOARD: Mutex<Option<HashMap<u16, Score>>> = Mutex::new(None);
 /// Bumped on every board change so the menu knows to redraw.
+#[cfg(not(test))]
 static BOARD_REV: AtomicU32 = AtomicU32::new(0);
+// Per test thread, like SCORES: one test's kills never redraw another test's menu.
+#[cfg(test)]
+thread_local! {
+    static BOARD: std::cell::RefCell<(Option<HashMap<u16, Score>>, u32)> = const { std::cell::RefCell::new((None, 0)) };
+}
 
 /// Every player's PvP score this session.
 pub fn board() -> HashMap<u16, Score> {
-    BOARD.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+    #[cfg(not(test))]
+    return BOARD.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    #[cfg(test)]
+    BOARD.with(|b| b.borrow().0.clone().unwrap_or_default())
 }
 
 pub fn board_revision() -> u32 {
-    BOARD_REV.load(Ordering::Acquire)
+    #[cfg(not(test))]
+    return BOARD_REV.load(Ordering::Acquire);
+    #[cfg(test)]
+    BOARD.with(|b| b.borrow().1)
 }
 
 fn publish_board(board: &HashMap<u16, Score>) {
-    *BOARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(board.clone());
-    BOARD_REV.fetch_add(1, Ordering::AcqRel);
+    #[cfg(not(test))]
+    {
+        *BOARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(board.clone());
+        BOARD_REV.fetch_add(1, Ordering::AcqRel);
+    }
+    #[cfg(test)]
+    BOARD.with(|b| {
+        let mut b = b.borrow_mut();
+        b.0 = Some(board.clone());
+        b.1 = b.1.wrapping_add(1);
+    });
 }
 
 fn publish_scores(scores: &HashMap<u16, Score>) {
-    *SCORES.lock().unwrap_or_else(|e| e.into_inner()) = Some(scores.clone());
+    #[cfg(not(test))]
+    {
+        *SCORES.lock().unwrap_or_else(|e| e.into_inner()) = Some(scores.clone());
+    }
+    #[cfg(test)]
+    SCORES.with(|m| *m.borrow_mut() = Some(scores.clone()));
 }
 
 /// Running totals written to the log so a shared log shows what PvP actually did.

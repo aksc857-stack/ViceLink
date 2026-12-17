@@ -191,7 +191,7 @@ pub fn compat(s: &ListedServer, banned: Option<&str>) -> Compat {
 /// server said when it refused us this game run.
 pub fn format_browser_row(s: &ListedServer, banned: Option<&str>) -> BrowserRow {
     let (entry, l) = (&s.entry, &s.listing);
-    let mut name = sanitize_display_text(&entry.name, MAX_DISPLAY_CHARS);
+    let mut name = sanitize_display_text(&entry.name, crate::master::MAX_SERVER_NAME_CHARS);
     if name.is_empty() {
         name = "Unnamed".to_owned();
     }

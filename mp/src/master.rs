@@ -13,6 +13,8 @@ pub const HTTP_TIMEOUT_MS: i32 = 5_000;
 pub const MAX_RESPONSE_BODY_BYTES: usize = 256 * 1024;
 /// Maximum character length for display names (`name`, `host_name`, `mp_version`).
 pub const MAX_DISPLAY_CHARS: usize = 32;
+/// Server names from the list may be longer (drawn cut to fit).
+pub const MAX_SERVER_NAME_CHARS: usize = 64;
 /// HTTP header carrying the server's secret on `DELETE /v1/heartbeat/{id}`.
 pub const SERVER_SECRET_HEADER: &str = "X-Server-Secret";
 

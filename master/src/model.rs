@@ -13,6 +13,8 @@ pub const MIN_SECRET_LEN: usize = 8;
 pub const MAX_SECRET_LEN: usize = 128;
 /// Maximum character length of `name`, `host_name`, `mp_version`, and `region`.
 pub const MAX_TEXT_CHARS: usize = 32;
+/// Server names may be longer (the mod cuts them to fit when drawn).
+pub const MAX_NAME_CHARS: usize = 64;
 /// Maximum length of a tunnel URL.
 pub const MAX_URL_LEN: usize = 256;
 
@@ -372,7 +374,7 @@ pub fn validate_heartbeat(
 ) -> Result<ValidatedHeartbeat, String> {
     let server_id = validate_server_id(&req.server_id)?;
     let secret = validate_secret(&req.secret)?;
-    let name = validate_printable_text("name", &req.name, MAX_TEXT_CHARS)?;
+    let name = validate_printable_text("name", &req.name, MAX_NAME_CHARS)?;
     let host_name = validate_printable_text("host_name", &req.host_name, MAX_TEXT_CHARS)?;
     let mp_version = validate_mp_version(&req.mp_version)?;
 
@@ -576,6 +578,13 @@ fn has_disallowed_char(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_name_may_be_longer_than_other_texts() {
+        assert!(validate_printable_text("name", &"n".repeat(MAX_NAME_CHARS), MAX_NAME_CHARS).is_ok());
+        assert!(validate_printable_text("name", &"n".repeat(MAX_NAME_CHARS + 1), MAX_NAME_CHARS).is_err());
+        assert!(MAX_NAME_CHARS > MAX_TEXT_CHARS);
+    }
 
     #[test]
     fn tunnel_url_validation() {

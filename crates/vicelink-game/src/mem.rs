@@ -809,7 +809,7 @@ fn find_readable_flags_slots(flags_ptr: usize, max_count: usize) -> usize {
     if num_pages <= 1 {
         return 1;
     }
-    let slot0_last_page = ((flags_ptr + 3) & !(PAGE_SIZE - 1) - first_page) >> 12;
+    let slot0_last_page = (((flags_ptr + 3) & !(PAGE_SIZE - 1)) - first_page) >> 12;
     let mut lo = slot0_last_page.min(num_pages - 1);
     let mut hi = num_pages - 1;
     while lo + 1 < hi {

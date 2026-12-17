@@ -311,7 +311,7 @@ async fn validation_rejects_bad_inputs() {
     let invalid_cases: Vec<(&str, Value)> = vec![
         ("name > 32 chars", {
             let mut v = base.clone();
-            v["name"] = json!("A".repeat(33));
+            v["name"] = json!("A".repeat(65));
             v
         }),
         ("name control char", {

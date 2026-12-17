@@ -78,6 +78,8 @@ test("validation errors match the Rust messages", async () => {
   await bad({ players: 20 }, "players must be <= max_players");
   await bad({ max_players: 201 }, "max_players must be between 1 and 200");
   await bad({ name: "a‮b" }, "name contains non-printable or control characters");
+  await bad({ name: "n".repeat(65) }, "name must be at most 64 characters");
+  await bad({ host_name: "h".repeat(33) }, "host_name must be at most 32 characters");
   await bad({ uses_tunnel: true, address: "https://evil.com" }, "tunnel address host must be a subdomain of trycloudflare.com");
   await bad({ address: "0.0.0.0:27460", port: null }, "address IP must not be unspecified (0.0.0.0 or ::)");
   await bad({ address: "1.2.3.4:27460", port: 1 }, "port field does not match the port in address");

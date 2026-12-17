@@ -28,6 +28,7 @@ export const LIMITS = {
 import { getNews, getNewsImage } from "./news.js";
 
 const TEXT_MAX = 32;
+const NAME_MAX = 64; // server names; the mod cuts them to fit when drawn
 
 // ---------- small helpers ----------
 
@@ -230,7 +231,7 @@ export function validateHeartbeat(r, clientIp) {
   const secret = String(r.secret ?? "");
   if (secret.length < 8 || secret.length > 128) throw new Error("secret must be between 8 and 128 ASCII characters");
   if (!graphicAscii(secret)) throw new Error("secret must contain only printable non-whitespace ASCII characters");
-  const name = validText("name", r.name);
+  const name = validText("name", r.name, NAME_MAX);
   const host_name = validText("host_name", r.host_name);
   const v = String(r.mp_version ?? "");
   if (!v || v.length > TEXT_MAX) throw new Error(`mp_version must be between 1 and ${TEXT_MAX} characters`);

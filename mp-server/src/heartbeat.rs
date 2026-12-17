@@ -28,6 +28,8 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 pub const MIN_HEARTBEAT_GAP: Duration = Duration::from_secs(11);
 /// Longest `name` / `host_name` the list service accepts, in characters.
 pub const MAX_LIST_TEXT_CHARS: usize = 32;
+/// The server name may be longer than the other list texts (the browser cuts it to fit).
+pub const MAX_LIST_NAME_CHARS: usize = 64;
 /// Shown as `host_name` while nobody is connected.
 pub const EMPTY_HOST_NAME: &str = "Dedicated server";
 
@@ -240,7 +242,7 @@ pub fn heartbeat_body(
         ListingAddress::Direct(a) => (a.to_string(), false),
         ListingAddress::Tunnel => (info.tunnel_url.clone()?, true),
     };
-    let mut name = list_text(&info.name, MAX_LIST_TEXT_CHARS);
+    let mut name = list_text(&info.name, MAX_LIST_NAME_CHARS);
     if name.is_empty() {
         name = "Vice Link Server".into();
     }
@@ -649,7 +651,7 @@ mod tests {
 
     fn info(players: u8) -> ServerInfo {
         ServerInfo {
-            name: "Tide's \"24/7\" server with a very long name indeed".into(),
+            name: "Tide's \"24/7\" server with a very long name indeed, longer than sixty-four".into(),
             host_name: String::new(),
             players,
             max_players: 16,
@@ -693,7 +695,7 @@ mod tests {
     fn body_is_valid_for_the_list_service() {
         let addr = ListingAddress::Direct("203.0.113.7:27460".parse().unwrap());
         let body = heartbeat_body("ab", "secret-123", &info(3), &addr, &ListingDetails::default(), 0).unwrap();
-        assert!(body.contains("\"name\":\"Tide's \\\"24/7\\\" server with a very\""), "{body}");
+        assert!(body.contains("\"name\":\"Tide's \\\"24/7\\\" server with a very long name indeed, longer than s\""), "{body}");
         assert!(body.contains(&format!("\"host_name\":\"{EMPTY_HOST_NAME}\"")));
         assert!(body.contains("\"players\":3,\"max_players\":16"));
         assert!(body.contains("\"address\":\"203.0.113.7:27460\",\"uses_tunnel\":false"));
