@@ -182,7 +182,9 @@ fn draw_player_card(b: &mut QuadBuilder<'_>, e: &NameplateEntry, ax: f32, ay: f3
     if let (Some(d), Some(key)) = (pic, e.avatar_key) {
         let py = (top + (row1_h - d) * 0.5).round();
         b.push_round_rect(cx, py, d, d, d * 0.5, fade(t::alpha(t::SURFACE_TOKEN, 230), a));
-        let inset = scale.max(1.0).round();
+        // A player's picture is already cut round; any other icon is square, so it sits well inside the circle.
+        let is_picture = (crate::icons::AVATAR_KEY..crate::icons::AVATAR_KEY + crate::icons::AVATAR_CELLS).contains(&key);
+        let inset = if is_picture { scale.max(1.0).round() } else { (d * 0.22).round() };
         b.push_icon_tinted(cx + inset, py + inset, d - inset * 2.0, key, fade(t::TEXT, a));
         let ring = accent.map_or(Rgba::new(255, 255, 255, 150), |(c, _)| c);
         b.push_outline(cx, py, d, d, d * 0.5, (1.5 * scale).max(1.0), fade(ring, a));
