@@ -137,6 +137,9 @@ impl Server {
         if self.duels.of(to).is_some() {
             return self.refuse(sender, &format!("{them} is in a duel"), now);
         }
+        if self.tdm.of(sender).is_some() || self.tdm.of(to).is_some() {
+            return self.refuse(sender, "Not during a team deathmatch", now);
+        }
         if self.duels.has_invite(to, now) {
             return self.refuse(sender, &format!("{them} already has a challenge waiting"), now);
         }

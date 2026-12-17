@@ -856,6 +856,7 @@ impl Server {
             }
             "/duel" | "/1v1" => out.extend(self.duel_command(sender, &rest, now)),
             "/race" => out.extend(self.race_command(sender, &rest, perms, now)),
+            "/tdm" => out.extend(self.tdm_command(sender, &rest, perms, now)),
             "/duelrules" => out.extend(self.duel_rules(sender, &rest, perms & perm::RULES != 0, now)),
             "/forfeit" | "/giveup" => out.extend(self.end_duel_of(sender, "forfeited", now)),
             "/accept" | "/deny" if self.duel_answer_pending(sender, now) => {

@@ -103,6 +103,31 @@ pub enum SessionEvent {
     /// The server's tracks (0.24.0, an answer to `/race tracks`): track `part` of `parts`, one
     /// line each; `parts` 0 = no tracks. `best_ms` 0 = no best time yet.
     RaceTrackInfo { part: u8, parts: u8, track: Option<RaceTrackRow> },
+    /// Team Deathmatch (0.25.0, `caps::TDM`): match `id` on `map` is open to join
+    /// (`/tdm join <id>`) for `secs` more; first team to `kills`, `minutes` long.
+    TdmOpen { id: u32, from: u16, secs: u16, kills: u16, minutes: u16, players: u8, max: u8, map: String },
+    /// You are in match `id`, on `team` ([`tdm_team`]); its area (`center`, `radius` m), the
+    /// wait before you come back after a death, which enemies show on the map ([`tdm_blips`]).
+    TdmSetup { id: u32, team: u8, center: [f32; 3], radius: f32, respawn_ms: u32, blips: u8, kills: u16, minutes: u16, map: String },
+    /// A weapon set to pick from (`part` of `parts`): its name and weapon hashes.
+    TdmLoadout { id: u32, part: u8, parts: u8, name: String, weapons: Vec<u32> },
+    /// The map's spawn points of `team`, `part` of `parts`.
+    TdmPoints { id: u32, team: u8, part: u8, parts: u8, points: Vec<[f32; 3]> },
+    /// The lobby (`part` of `parts`): seconds until it starts by itself, `(player, team, ready)`.
+    TdmLobby { id: u32, secs: u16, part: u8, parts: u8, players: Vec<(u16, u8, bool)> },
+    /// Held still for `ms`, then the fight starts.
+    TdmCountdown { id: u32, ms: u32 },
+    /// Team kills and the seconds left.
+    TdmScore { id: u32, a: u16, b: u16, secs_left: u32 },
+    /// Every player (`part` of `parts`): `(player, team, kills, deaths)`.
+    TdmBoard { id: u32, part: u8, parts: u8, rows: Vec<(u16, u8, u16, u16)> },
+    /// `player` is on `team` now (a switch or a balance).
+    TdmTeam { id: u32, player: u16, team: u8 },
+    /// The match is over: `winner` ([`tdm_team`], or [`tdm_team::DRAW`] / [`tdm_team::NONE`]),
+    /// the score, the best player (`mvp`, 0 = none) and why.
+    TdmEnd { id: u32, winner: u8, a: u16, b: u16, mvp: u16, reason: String },
+    /// You are out of match `id` (left, kicked, it was called off): why.
+    TdmLeft { id: u32, reason: String },
     /// A duel between `a` and `b` starts (sent to every duel-capable player, so others know
     /// not to hit them). Arena: `center`, `radius` m; `loadout`: weapon hashes, same for both.
     /// `limit_secs`: time limit after the 3-2-1 (0 = none).
@@ -429,6 +454,110 @@ pub mod race_status {
     pub const READY: u8 = 2;
     /// Said no, could not come, or did not answer.
     pub const DECLINED: u8 = 3;
+}
+
+/// Team Deathmatch teams (0.25.0).
+pub mod tdm_team {
+    pub const A: u8 = 0;
+    pub const B: u8 = 1;
+    /// An even score at the end.
+    pub const DRAW: u8 = 2;
+    /// Called off: nobody won.
+    pub const NONE: u8 = 3;
+}
+
+/// Which enemies a Team Deathmatch shows on the map (teammates always show).
+pub mod tdm_blips {
+    pub const NEVER: u8 = 0;
+    /// While they shoot, and a little after.
+    pub const SHOOTING: u8 = 1;
+    pub const ALWAYS: u8 = 2;
+}
+
+/// Most points one `$VLMP:MP:` line carries; most lobby and board rows one line carries.
+pub const TDM_POINTS_PER_LINE: usize = 7;
+pub const TDM_ROWS_PER_LINE: usize = 10;
+
+#[allow(clippy::too_many_arguments)]
+pub fn encode_tdm_open(id: u32, from: u16, secs: u16, kills: u16, minutes: u16, players: u8, max: u8, map: &str) -> EventPayload {
+    text_event(format!("{PREFIX}MO:{id}:{from}:{secs}:{kills}:{minutes}:{players}:{max}:"), map)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encode_tdm_setup(id: u32, team: u8, center: [f32; 3], radius: f32, respawn_ms: u32, blips: u8, kills: u16, minutes: u16, map: &str) -> EventPayload {
+    text_event(format!("{PREFIX}MU:{id}:{team}:{}:{radius:.1}:{respawn_ms}:{blips}:{kills}:{minutes}:", point_text(center)), map)
+}
+
+/// One line per weapon set.
+pub fn encode_tdm_loadouts(id: u32, sets: &[(String, Vec<u32>)]) -> Vec<EventPayload> {
+    let parts = sets.len().min(u8::MAX as usize);
+    sets.iter()
+        .take(parts)
+        .enumerate()
+        .map(|(i, (name, weapons))| {
+            let list: Vec<String> = weapons.iter().take(8).map(|w| format!("{w:08x}")).collect();
+            text_event(format!("{PREFIX}MW:{id}:{i}/{parts}:{}:", list.join(",")), name)
+        })
+        .collect()
+}
+
+pub fn encode_tdm_points(id: u32, team: u8, points: &[[f32; 3]]) -> Vec<EventPayload> {
+    let chunks: Vec<&[[f32; 3]]> = points.chunks(TDM_POINTS_PER_LINE).collect();
+    let parts = chunks.len().max(1);
+    (0..parts)
+        .map(|i| {
+            let pts: Vec<String> = chunks.get(i).map_or_else(Vec::new, |c| c.iter().map(|p| point_text(*p)).collect());
+            EventPayload::Chat { text: format!("{PREFIX}MP:{id}:{team}:{i}/{parts}:{}", pts.join(";")) }
+        })
+        .collect()
+}
+
+pub fn encode_tdm_lobby(id: u32, secs: u16, players: &[(u16, u8, bool)]) -> Vec<EventPayload> {
+    let chunks: Vec<&[(u16, u8, bool)]> = players.chunks(TDM_ROWS_PER_LINE).collect();
+    let parts = chunks.len().max(1);
+    (0..parts)
+        .map(|i| {
+            let rows: Vec<String> = chunks.get(i).map_or_else(Vec::new, |c| c.iter().map(|(p, t, r)| format!("{p},{t},{}", u8::from(*r))).collect());
+            EventPayload::Chat { text: format!("{PREFIX}ML:{id}:{secs}:{i}/{parts}:{}", rows.join(";")) }
+        })
+        .collect()
+}
+
+pub fn encode_tdm_countdown(id: u32, ms: u32) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}MC:{id}:{ms}") }
+}
+
+pub fn encode_tdm_score(id: u32, a: u16, b: u16, secs_left: u32) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}MS:{id}:{a}:{b}:{secs_left}") }
+}
+
+pub fn encode_tdm_board(id: u32, rows: &[(u16, u8, u16, u16)]) -> Vec<EventPayload> {
+    let chunks: Vec<&[(u16, u8, u16, u16)]> = rows.chunks(TDM_ROWS_PER_LINE).collect();
+    let parts = chunks.len().max(1);
+    (0..parts)
+        .map(|i| {
+            let list: Vec<String> = chunks.get(i).map_or_else(Vec::new, |c| c.iter().map(|(p, t, k, d)| format!("{p},{t},{k},{d}")).collect());
+            EventPayload::Chat { text: format!("{PREFIX}MB:{id}:{i}/{parts}:{}", list.join(";")) }
+        })
+        .collect()
+}
+
+pub fn encode_tdm_team(id: u32, player: u16, team: u8) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}MT:{id}:{player}:{team}") }
+}
+
+pub fn encode_tdm_end(id: u32, winner: u8, a: u16, b: u16, mvp: u16, reason: &str) -> EventPayload {
+    text_event(format!("{PREFIX}ME:{id}:{winner}:{a}:{b}:{mvp}:"), reason)
+}
+
+pub fn encode_tdm_left(id: u32, reason: &str) -> EventPayload {
+    text_event(format!("{PREFIX}MX:{id}:"), reason)
+}
+
+fn part_of(spec: &str) -> Option<(u8, u8)> {
+    let (part, parts) = spec.split_once('/')?;
+    let (part, parts) = (part.parse::<u8>().ok()?, parts.parse::<u8>().ok()?);
+    (parts > 0 && part < parts).then_some((part, parts))
 }
 
 /// Most track points one `$VLMP:RT:` line carries.
@@ -967,6 +1096,104 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
             Some(SessionEvent::RaceEnd { race: race.parse().ok()?, reason: unescape_field(reason)? })
         }
         "ZS" => Some(SessionEvent::ZoneShown { player: body.parse().ok()? }),
+        "MO" => {
+            let f: Vec<&str> = body.splitn(8, ':').collect();
+            let [id, from, secs, kills, minutes, players, max, map] = f[..] else { return None };
+            Some(SessionEvent::TdmOpen {
+                id: id.parse().ok()?,
+                from: from.parse().ok()?,
+                secs: secs.parse().ok()?,
+                kills: kills.parse().ok()?,
+                minutes: minutes.parse().ok()?,
+                players: players.parse().ok()?,
+                max: max.parse().ok()?,
+                map: unescape_field(map)?,
+            })
+        }
+        "MU" => {
+            let f: Vec<&str> = body.splitn(9, ':').collect();
+            let [id, team, center, radius, respawn_ms, blips, kills, minutes, map] = f[..] else { return None };
+            let radius = radius.parse::<f32>().ok().filter(|r| r.is_finite() && *r > 0.0)?;
+            Some(SessionEvent::TdmSetup {
+                id: id.parse().ok()?,
+                team: team.parse().ok().filter(|t| *t <= tdm_team::B)?,
+                center: parse_xyz(center)?,
+                radius,
+                respawn_ms: respawn_ms.parse().ok()?,
+                blips: blips.parse().ok()?,
+                kills: kills.parse().ok()?,
+                minutes: minutes.parse().ok()?,
+                map: unescape_field(map)?,
+            })
+        }
+        "MW" => {
+            let f: Vec<&str> = body.splitn(4, ':').collect();
+            let [id, spec, list, name] = f[..] else { return None };
+            let (part, parts) = part_of(spec)?;
+            let weapons = list.split(',').filter(|s| !s.is_empty()).map(|h| u32::from_str_radix(h, 16).ok()).collect::<Option<Vec<_>>>()?;
+            Some(SessionEvent::TdmLoadout { id: id.parse().ok()?, part, parts, name: unescape_field(name)?, weapons })
+        }
+        "MP" => {
+            let f: Vec<&str> = body.splitn(4, ':').collect();
+            let [id, team, spec, list] = f[..] else { return None };
+            let (part, parts) = part_of(spec)?;
+            let points = list.split(';').filter(|s| !s.is_empty()).map(parse_xyz).collect::<Option<Vec<_>>>()?;
+            Some(SessionEvent::TdmPoints { id: id.parse().ok()?, team: team.parse().ok().filter(|t| *t <= tdm_team::B)?, part, parts, points })
+        }
+        "ML" => {
+            let f: Vec<&str> = body.splitn(4, ':').collect();
+            let [id, secs, spec, list] = f[..] else { return None };
+            let (part, parts) = part_of(spec)?;
+            let mut players = Vec::new();
+            for item in list.split(';').filter(|s| !s.is_empty()) {
+                let v: Vec<&str> = item.split(',').collect();
+                let [p, t, r] = v[..] else { return None };
+                players.push((p.parse().ok()?, t.parse().ok()?, r == "1"));
+            }
+            Some(SessionEvent::TdmLobby { id: id.parse().ok()?, secs: secs.parse().ok()?, part, parts, players })
+        }
+        "MC" => {
+            let (id, ms) = body.split_once(':')?;
+            Some(SessionEvent::TdmCountdown { id: id.parse().ok()?, ms: ms.parse().ok()? })
+        }
+        "MS" => {
+            let f: Vec<&str> = body.split(':').collect();
+            let [id, a, b, secs] = f[..] else { return None };
+            Some(SessionEvent::TdmScore { id: id.parse().ok()?, a: a.parse().ok()?, b: b.parse().ok()?, secs_left: secs.parse().ok()? })
+        }
+        "MB" => {
+            let f: Vec<&str> = body.splitn(3, ':').collect();
+            let [id, spec, list] = f[..] else { return None };
+            let (part, parts) = part_of(spec)?;
+            let mut rows = Vec::new();
+            for item in list.split(';').filter(|s| !s.is_empty()) {
+                let v: Vec<&str> = item.split(',').collect();
+                let [p, t, k, d] = v[..] else { return None };
+                rows.push((p.parse().ok()?, t.parse().ok()?, k.parse().ok()?, d.parse().ok()?));
+            }
+            Some(SessionEvent::TdmBoard { id: id.parse().ok()?, part, parts, rows })
+        }
+        "MT" => {
+            let f: Vec<&str> = body.split(':').collect();
+            let [id, player, team] = f[..] else { return None };
+            Some(SessionEvent::TdmTeam { id: id.parse().ok()?, player: player.parse().ok()?, team: team.parse().ok().filter(|t| *t <= tdm_team::B)? })
+        }
+        "ME" => {
+            let f: Vec<&str> = body.splitn(6, ':').collect();
+            let [id, winner, a, b, mvp, reason] = f[..] else { return None };
+            Some(SessionEvent::TdmEnd {
+                id: id.parse().ok()?,
+                winner: winner.parse().ok().filter(|w| *w <= tdm_team::NONE)?,
+                a: a.parse().ok()?,
+                b: b.parse().ok()?,
+                mvp: mvp.parse().ok()?,
+                reason: unescape_field(reason)?,
+            })
+        }
+        "MX" => {
+            let (id, reason) = body.split_once(':')?;
+            Some(SessionEvent::TdmLeft { id: id.parse().ok()?, reason: unescape_field(reason)? })
+        }
         "DI" => {
             let mut f = body.split(':');
             let (from, first_to, secs) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?);
@@ -1489,4 +1716,50 @@ mod tests {
         }
         assert_eq!(final_roster, Some(entries));
     }
+    #[test]
+    fn tdm_events_round_trip() {
+        let back = |p: EventPayload| decode_session_event(&server_ev(p));
+        assert_eq!(
+            back(encode_tdm_open(3, 7, 60, 50, 10, 4, 32, "Street Trash III: Dezombifier")),
+            Some(SessionEvent::TdmOpen { id: 3, from: 7, secs: 60, kills: 50, minutes: 10, players: 4, max: 32, map: "Street Trash III: Dezombifier".into() })
+        );
+        assert_eq!(
+            back(encode_tdm_setup(3, tdm_team::B, [1.0, -2.5, 3.0], 180.0, 5000, tdm_blips::SHOOTING, 50, 10, "A:B")),
+            Some(SessionEvent::TdmSetup { id: 3, team: 1, center: [1.0, -2.5, 3.0], radius: 180.0, respawn_ms: 5000, blips: 1, kills: 50, minutes: 10, map: "A:B".into() })
+        );
+        let sets = vec![("Assault".to_owned(), vec![0x298d_4e30, 0x362c_337e]), ("Close".to_owned(), vec![0x2e40_179c])];
+        let lines = encode_tdm_loadouts(3, &sets);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(back(lines[0].clone()), Some(SessionEvent::TdmLoadout { id: 3, part: 0, parts: 2, name: "Assault".into(), weapons: vec![0x298d_4e30, 0x362c_337e] }));
+        let pts: Vec<[f32; 3]> = (0..9).map(|i| [i as f32, 2.0, 3.0]).collect();
+        let lines = encode_tdm_points(3, tdm_team::A, &pts);
+        assert_eq!(lines.len(), 2);
+        let Some(SessionEvent::TdmPoints { team: 0, part: 1, parts: 2, points, .. }) = back(lines[1].clone()) else { panic!() };
+        assert_eq!(points.len(), 2);
+        let players: Vec<(u16, u8, bool)> = (1..=25).map(|i| (i, (i % 2) as u8, i % 3 == 0)).collect();
+        let lines = encode_tdm_lobby(3, 40, &players);
+        assert_eq!(lines.len(), 3);
+        for l in &lines {
+            let EventPayload::Chat { text } = l else { panic!() };
+            assert!(text.len() <= vicelink_mp_proto::MAX_CHAT_BYTES, "{}", text.len());
+        }
+        let Some(SessionEvent::TdmLobby { players: p0, parts: 3, .. }) = back(lines[0].clone()) else { panic!() };
+        assert_eq!(p0[2], (3, 1, true));
+        let rows: Vec<(u16, u8, u16, u16)> = (1..=32).map(|i| (i, 1, 999, 999)).collect();
+        for l in encode_tdm_board(3, &rows) {
+            let EventPayload::Chat { text } = &l else { panic!() };
+            assert!(text.len() <= vicelink_mp_proto::MAX_CHAT_BYTES);
+            assert!(matches!(back(l), Some(SessionEvent::TdmBoard { .. })));
+        }
+        assert_eq!(back(encode_tdm_countdown(3, 5000)), Some(SessionEvent::TdmCountdown { id: 3, ms: 5000 }));
+        assert_eq!(back(encode_tdm_score(3, 12, 9, 300)), Some(SessionEvent::TdmScore { id: 3, a: 12, b: 9, secs_left: 300 }));
+        assert_eq!(back(encode_tdm_team(3, 5, 1)), Some(SessionEvent::TdmTeam { id: 3, player: 5, team: 1 }));
+        assert_eq!(back(encode_tdm_team(3, 5, 9)), None, "no third team");
+        assert_eq!(
+            back(encode_tdm_end(3, tdm_team::DRAW, 20, 20, 4, "Time is up: a draw")),
+            Some(SessionEvent::TdmEnd { id: 3, winner: 2, a: 20, b: 20, mvp: 4, reason: "Time is up: a draw".into() })
+        );
+        assert_eq!(back(encode_tdm_left(3, "You left")), Some(SessionEvent::TdmLeft { id: 3, reason: "You left".into() }));
+    }
+
 }

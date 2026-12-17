@@ -54,6 +54,7 @@ mod resource_hooks; // SixM-style Luau resources (docs/MODDING.md): the `res_*` 
 mod weapon_names;
 mod dimension; // parts of the world for races (0.21.0)
 mod race; // races (0.21.0)
+mod tdm; // Team Deathmatch (0.25.0)
 #[cfg(test)]
 mod testkit;
 pub use bans::{BanEntry, Bans, parse_duration};
@@ -307,6 +308,7 @@ pub struct Server {
     duels: duel::Duels,
     /// Races, their invitations and saved tracks (0.21.0, `races.txt`).
     races: race::Races,
+    tdm: tdm::Tdm,
     /// Shared NPC zones (0.8.0, `npc_sync`).
     zones: npc::Zones,
     /// Money, saved weapons and dropped weapons (0.14.0, `economy.txt`).
@@ -424,6 +426,7 @@ impl Server {
             mutes: HashMap::new(),
             duels: duel::Duels::default(),
             races: race::Races::new(cfg.races_file.clone()),
+            tdm: tdm::Tdm::new(cfg.tdm_maps_file.clone()),
             zones: npc::Zones::default(),
             cfg,
             clients: Vec::new(),
@@ -1622,6 +1625,8 @@ impl Server {
                             Some("not another connected player")
                         } else if self.race_blocks_hit(sender_id, *victim_id) {
                             Some("racing")
+                        } else if let Some(ok) = self.tdm.hit_allowed(sender_id, *victim_id) {
+                            (!ok).then_some("team deathmatch rule")
                         } else if !self.duels.hit_allowed(sender_id, *victim_id, pvp) {
                             Some(if self.duels.of(sender_id).is_some() || self.duels.of(*victim_id).is_some() { "duel rule" } else { "PvP is off" })
                         } else {
@@ -1634,7 +1639,9 @@ impl Server {
                     }
                     EventPayload::Death { killer_id, .. } => {
                         // The sender is the victim.
-                        if *killer_id != 0 && (!other_player(*killer_id) || !self.duels.hit_allowed(*killer_id, sender_id, pvp) || self.race_blocks_hit(*killer_id, sender_id)) {
+                        let tdm = self.tdm.hit_allowed(*killer_id, sender_id);
+                        let allowed = tdm.unwrap_or_else(|| self.duels.hit_allowed(*killer_id, sender_id, pvp));
+                        if *killer_id != 0 && (!other_player(*killer_id) || !allowed || self.race_blocks_hit(*killer_id, sender_id)) {
                             *killer_id = 0;
                         }
                     }
@@ -1970,6 +1977,7 @@ impl Server {
         }
         if let Some(killer) = died {
             out.extend(self.duel_on_death(sender_id, killer, now));
+            out.extend(self.tdm_on_death(sender_id, killer, now));
         }
         // Last: a command may kick someone and shift client indices.
         for ev in commands {
@@ -2208,6 +2216,7 @@ impl Server {
         out.extend(self.duel_on_leave(leaving.id, &leaving.name, now));
         let race_key = leaving.number_key.clone().unwrap_or_else(|| format!("name:{}", leaving.name.to_lowercase()));
         out.extend(self.race_on_leave(leaving.id, race_key, now));
+        out.extend(self.tdm_on_leave(leaving.id, now));
         out.extend(self.scripts_on_leave(leaving.id, now));
         out.extend(self.res_on_leave(&leaving, now));
 
@@ -2294,6 +2303,7 @@ impl Server {
         out.extend({ let _s = D.step("srv.economy"); self.econ_tick(now) });
         out.extend({ let _s = D.step("srv.duel"); self.duel_tick(now) });
         out.extend({ let _s = D.step("srv.race"); self.race_tick(now) });
+        out.extend({ let _s = D.step("srv.tdm"); self.tdm_tick(now) });
         self.diag_lines(now);
         out.extend({ let _s = D.step("srv.npc"); self.npc_tick(now) });
         out.extend({ let _s = D.step("srv.restart"); self.restart_tick(now) });

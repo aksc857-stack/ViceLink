@@ -458,7 +458,7 @@ pub struct NetConfig {
 /// What this mod asks a server for. `pose_sync` off leaves out `PED_POSE`. Races (0.24.0): the mod
 /// side ships, so we take part in them and their zones (`RACE` is not in `ALL_V3`).
 pub fn client_caps(pose_sync: bool) -> u32 {
-    let all = caps::ALL_V3 | caps::RACE;
+    let all = caps::ALL_V3 | caps::RACE | caps::TDM;
     if pose_sync { all } else { all & !caps::PED_POSE }
 }
 
@@ -1625,6 +1625,7 @@ mod tests {
         // 0.24.0 shipped with the join and host paths asking for ALL_V3 only: races stayed off.
         for pose in [true, false] {
             assert_ne!(client_caps(pose) & caps::RACE, 0, "pose_sync={pose}");
+            assert_ne!(client_caps(pose) & caps::TDM, 0, "pose_sync={pose}");
             assert_eq!(client_caps(pose) & caps::ALL_V3 & !caps::PED_POSE, caps::ALL_V3 & !caps::PED_POSE);
         }
         assert_eq!(client_caps(false) & caps::PED_POSE, 0);

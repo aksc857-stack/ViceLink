@@ -399,6 +399,9 @@ impl Server {
         if self.duels.of(id).is_some() {
             return Some(format!("{name} is in a duel"));
         }
+        if self.tdm.of(id).is_some() {
+            return Some(format!("{name} is in a team deathmatch"));
+        }
         if self.clients.iter().any(|c| c.id == id && c.coop_story.0) {
             return Some(format!("{name} is on a story mission"));
         }

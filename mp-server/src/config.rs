@@ -351,6 +351,21 @@ pub struct Config {
     pub race_makers: String,
     /// Race tracks and best times (`races.txt`, 0.21.0).
     pub races_file: Option<PathBuf>,
+    /// Team Deathmatch (`/tdm`, 0.25.0).
+    pub tdm: bool,
+    /// Kills a team needs to win, and the time limit in minutes.
+    pub tdm_kills: u16,
+    pub tdm_minutes: u16,
+    /// Most players on one team.
+    pub tdm_team_max: u16,
+    /// Seconds before a player comes back after a death.
+    pub tdm_respawn_s: u8,
+    /// Which enemies show on the map: [`crate::session_events::tdm_blips`].
+    pub tdm_enemy_blips: u8,
+    /// Weapon sets players pick from: a name and weapon hashes (at most 8 each, 6 sets).
+    pub tdm_loadouts: Vec<(String, Vec<u32>)>,
+    /// Team Deathmatch maps (`tdm_maps.txt`).
+    pub tdm_maps_file: Option<PathBuf>,
     /// `players.txt`: player numbers (0.20.0).
     pub players_file: Option<PathBuf>,
     /// Staff roles (`staff.txt`), staff actions (`audit.txt`) and player reports (`reports.txt`), 0.20.0.
@@ -441,7 +456,7 @@ impl Default for Config {
             timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
             ping_interval: Duration::from_secs(1),
             roster_interval: Duration::from_secs(1),
-            server_caps: caps::ALL_V3 | caps::RACE,
+            server_caps: caps::ALL_V3 | caps::RACE | caps::TDM,
             required_caps: 0,
             require_character: false,
             spawn_points: Vec::new(),
@@ -464,6 +479,14 @@ impl Default for Config {
             races: true,
             race_makers: "all".into(),
             races_file: None,
+            tdm: true,
+            tdm_kills: 50,
+            tdm_minutes: 10,
+            tdm_team_max: 8,
+            tdm_respawn_s: 5,
+            tdm_enemy_blips: crate::session_events::tdm_blips::SHOOTING,
+            tdm_loadouts: default_tdm_loadouts(),
+            tdm_maps_file: None,
             players_file: None,
             staff_file: None,
             audit_file: None,
@@ -602,6 +625,18 @@ duel_loadout = 362c337e,241c85a2,298d4e30,2e40179c
 races = true
 race_makers = all
 
+; Team Deathmatch (/tdm or the Team Deathmatch menu): two teams in their own part of the world.
+; Maps are kept in tdm_maps.txt (make one in the game: /tdm map new <name>); the zombie city of the
+; arcade game is always there. tdm_enemy_blips: never, shooting (while they fire) or always.
+; tdm_loadouts: name:hash+hash, comma separated (at most 6 sets of 8 weapons).
+tdm = true
+tdm_kills = 50
+tdm_minutes = 10
+tdm_team_max = 8
+tdm_respawn_s = 5
+tdm_enemy_blips = shooting
+tdm_loadouts = Rifle:298d4e30+362c337e, SMG:241c85a2+362c337e, Shotgun:2e40179c+362c337e
+
 ; Teleport to a player (/tp or the Players menu): off, ask (they must /accept) or on.
 ; Admins never need to ask.
 teleport = ask
@@ -658,6 +693,39 @@ relay_10hz_m = 150
 relay_5hz_m = 400
 relay_zone_m = 1000
 ";
+
+/// The weapon sets a Team Deathmatch offers when `server.ini` names none.
+pub fn default_tdm_loadouts() -> Vec<(String, Vec<u32>)> {
+    vec![
+        ("Rifle".into(), vec![0x298d_4e30, 0x362c_337e]),
+        ("SMG".into(), vec![0x241c_85a2, 0x362c_337e]),
+        ("Shotgun".into(), vec![0x2e40_179c, 0x362c_337e]),
+    ]
+}
+
+/// `Rifle:298d4e30+362c337e, SMG:241c85a2` -> sets (at most 6 of 8 weapons, names up to 24 letters).
+pub fn parse_tdm_loadouts(v: &str) -> Result<Vec<(String, Vec<u32>)>, String> {
+    let mut sets = Vec::new();
+    for item in v.split(',').map(str::trim).filter(|s| !s.is_empty()).take(6) {
+        let (name, list) = item.split_once(':').ok_or_else(|| format!("tdm_loadouts: expected name:hash+hash, got {item}"))?;
+        let name: String = name.trim().chars().filter(|c| !matches!(c, ':' | ',' | '\t' | '\n')).take(24).collect();
+        let weapons = list
+            .split('+')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16))
+            .collect::<Result<Vec<u32>, _>>()
+            .map_err(|_| format!("tdm_loadouts: expected hex weapon hashes in {item}"))?;
+        if name.is_empty() || weapons.is_empty() {
+            return Err(format!("tdm_loadouts: a set needs a name and a weapon: {item}"));
+        }
+        sets.push((name, weapons.into_iter().take(8).collect()));
+    }
+    if sets.is_empty() {
+        return Err("tdm_loadouts: no sets".into());
+    }
+    Ok(sets)
+}
 
 pub fn parse_bool(s: &str) -> Option<bool> {
     match s.trim().to_ascii_lowercase().as_str() {
@@ -809,6 +877,37 @@ impl Config {
             }
             "races" => {
                 self.races = parse_bool(v).ok_or_else(|| format!("races: expected true/false, got {v}"))?;
+            }
+            "tdm" => {
+                self.tdm = parse_bool(v).ok_or_else(|| format!("tdm: expected true/false, got {v}"))?;
+            }
+            "tdm_kills" => {
+                let n: u16 = v.parse().map_err(|_| format!("tdm_kills: not a number 5-500: {v}"))?;
+                self.tdm_kills = n.clamp(5, 500);
+            }
+            "tdm_minutes" => {
+                let n: u16 = v.parse().map_err(|_| format!("tdm_minutes: not a number 2-60: {v}"))?;
+                self.tdm_minutes = n.clamp(2, 60);
+            }
+            "tdm_team_max" => {
+                let n: u16 = v.parse().map_err(|_| format!("tdm_team_max: not a number 1-16: {v}"))?;
+                self.tdm_team_max = n.clamp(1, 16);
+            }
+            "tdm_respawn_s" => {
+                let n: u8 = v.parse().map_err(|_| format!("tdm_respawn_s: not a number 2-20: {v}"))?;
+                self.tdm_respawn_s = n.clamp(2, 20);
+            }
+            "tdm_enemy_blips" => {
+                use crate::session_events::tdm_blips;
+                self.tdm_enemy_blips = match v.trim().to_ascii_lowercase().as_str() {
+                    "never" | "off" => tdm_blips::NEVER,
+                    "shooting" => tdm_blips::SHOOTING,
+                    "always" | "on" => tdm_blips::ALWAYS,
+                    _ => return Err(format!("tdm_enemy_blips: expected never, shooting or always, got {v}")),
+                };
+            }
+            "tdm_loadouts" => {
+                self.tdm_loadouts = parse_tdm_loadouts(v)?;
             }
             "race_makers" => {
                 let m = v.trim().to_ascii_lowercase();
@@ -979,6 +1078,9 @@ impl Config {
         if !self.coop {
             c &= !caps::COOP;
         }
+        if !self.tdm {
+            c &= !caps::TDM;
+        }
         c
     }
 
@@ -996,6 +1098,7 @@ impl Config {
             audit_file: Some(path.with_file_name("audit.txt")),
             reports_file: Some(path.with_file_name("reports.txt")),
             races_file: Some(path.with_file_name("races.txt")),
+            tdm_maps_file: Some(path.with_file_name("tdm_maps.txt")),
             accounts_file: Some(path.with_file_name("server_accounts.txt")),
             rules_file: Some(path.with_file_name("rules.txt")),
             ini_file: Some(path.to_path_buf()),
@@ -1236,6 +1339,7 @@ impl Config {
             &self.audit_file,
             &self.reports_file,
             &self.races_file,
+            &self.tdm_maps_file,
             &self.accounts_file,
             &self.rules_file,
         ]
@@ -1438,6 +1542,6 @@ mod tests {
         assert_eq!(plain & (caps::COOP | caps::NPC_SYNC), 0);
         let shared = Config { npc_sync: true, ..Config::default() }.advertised_caps();
         assert_eq!(shared & (caps::COOP | caps::NPC_SYNC), caps::NPC_SYNC);
-        assert_eq!(Config { coop: true, ..Config::default() }.advertised_caps(), caps::ALL_V3 | caps::RACE);
+        assert_eq!(Config { coop: true, ..Config::default() }.advertised_caps(), caps::ALL_V3 | caps::RACE | caps::TDM);
     }
 }
