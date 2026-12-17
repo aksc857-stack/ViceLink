@@ -3,10 +3,11 @@
 //! its screen. Changes nothing in the game; every read runs under a crash marker.
 //!
 //! Logs, with `[phone-probe]`:
-//! - the phone being taken out and put away (`IS_PED_RUNNING_MOBILE_PHONE_TASK`) and its model
-//!   (`_GET_MOBILE_PHONE_MODEL_FOR_PED`);
-//! - the objects near the player once it is out, and which one is the phone (its model);
-//! - each control pressed while it is out, from a list of the phone's and the menus' controls;
+//! - the phone being taken out and put away (`IS_PED_RUNNING_MOBILE_PHONE_TASK`);
+//! - the objects near the player once it is out, and which of them are gone once it is away
+//!   (the phone in the hand is one of those);
+//! - each control pressed while it is out (`IS_CONTROL_PRESSED` and `GET_CONTROL_NORMAL`), from
+//!   a list of the phone's and the menus' controls;
 //! - once, the first bytes of the render-target functions (allocate, free, bind to a model and
 //!   their inner calls), to hook them safely later.
 
@@ -20,8 +21,8 @@ use crate::sync::coop_scene::{call, local_handle};
 
 const GUARD: &str = "phone-probe";
 const IS_PED_RUNNING_MOBILE_PHONE_TASK: u64 = 0x04BD_18B0;
-const GET_MOBILE_PHONE_MODEL_FOR_PED: u64 = 0x04C1_8300;
 const IS_CONTROL_PRESSED: u64 = 0x04BC_F600;
+const GET_CONTROL_NORMAL: u64 = 0x04BC_A980;
 const GET_ENTITY_COORDS: u64 = natives::rva::GET_ENTITY_COORDS;
 const GET_ENTITY_MODEL: u64 = natives::rva::GET_ENTITY_MODEL;
 /// How often the phone's state is read while it is away.
@@ -75,10 +76,14 @@ pub(crate) struct Probe {
     next: Option<Instant>,
     out_since: Option<Instant>,
     looked: bool,
-    model: u32,
+    refused: bool,
     code_logged: bool,
     held: u32,
+    /// Controls neither native could read, logged once.
+    unread_logged: bool,
     objects: Option<PoolIndex>,
+    /// Objects near the player while the phone was out: (pointer, model).
+    near_out: Vec<(usize, u32)>,
 }
 
 impl Probe {
@@ -114,17 +119,12 @@ impl Probe {
         let Some(ped) = local_handle(ctx) else { return };
         let running = call(ctx, "native.is_ped_running_mobile_phone_task", IS_PED_RUNNING_MOBILE_PHONE_TASK, &[Arg::Handle(ped), Arg::Bool(false)]);
         let Some(running) = running.map(natives::ret_bool) else {
-            if !out_now && self.model == 0 {
-                self.model = u32::MAX;
+            if !self.refused {
+                self.refused = true;
                 out.push("[phone-probe] the game refused IS_PED_RUNNING_MOBILE_PHONE_TASK: no phone state".into());
             }
             return;
         };
-        let model = call(ctx, "native.get_mobile_phone_model_for_ped", GET_MOBILE_PHONE_MODEL_FOR_PED, &[Arg::Handle(ped)]).map_or(0, natives::ret_u32);
-        if model != self.model && model != 0 {
-            self.model = model;
-            out.push(format!("[phone-probe] the player's phone model is {model:#010x}"));
-        }
         match (running, self.out_since) {
             (true, None) => {
                 self.out_since = Some(ctx.now);
@@ -135,6 +135,7 @@ impl Probe {
                 self.out_since = None;
                 self.held = 0;
                 out.push(format!("[phone-probe] the game's phone is put away after {:.1} s", ctx.now.saturating_duration_since(t).as_secs_f32()));
+                self.gone_objects(ctx, out);
             }
             _ => {}
         }
@@ -150,12 +151,22 @@ impl Probe {
     /// Each control's press and release while the phone is out.
     fn controls(&mut self, ctx: &TickCtx<'_>, out: &mut Vec<String>) {
         let mut held = 0u32;
+        let mut unread = 0usize;
         for (i, name) in CONTROLS.iter().enumerate() {
             let h = vicelink_game::ped::pose::joaat_lower_const(name);
-            let r = call(ctx, "native.is_control_pressed", IS_CONTROL_PRESSED, &[Arg::I32(0), Arg::U32(h)]);
-            if r.is_some_and(natives::ret_bool) {
+            let args = [Arg::I32(0), Arg::U32(h)];
+            let pressed = call(ctx, "native.is_control_pressed", IS_CONTROL_PRESSED, &args);
+            let normal = call(ctx, "native.get_control_normal", GET_CONTROL_NORMAL, &args);
+            if pressed.is_none() && normal.is_none() {
+                unread += 1;
+            }
+            if pressed.is_some_and(natives::ret_bool) || normal.is_some_and(|r| f32::from_bits(r[0] as u32).abs() > 0.5) {
                 held |= 1 << i;
             }
+        }
+        if unread > 0 && !self.unread_logged {
+            self.unread_logged = true;
+            out.push(format!("[phone-probe] {unread} of {} controls could not be read (the game refused both natives)", CONTROLS.len()));
         }
         let changed = held ^ self.held;
         for (i, name) in CONTROLS.iter().enumerate() {
@@ -196,11 +207,30 @@ impl Probe {
             .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         out.push(format!("[phone-probe] {} objects live, {} within {NEAR} m of the player", pool.live_count(), near.len()));
+        self.near_out.clear();
         for (d, ptr, id) in near.into_iter().take(MOST_LISTED) {
             let handle = vicelink_game::entity::get_script_handle(game, ctx.title_base, ctx.rvas, ptr as u64);
             let model = handle.and_then(|h| call(ctx, "native.get_entity_model", GET_ENTITY_MODEL, &[Arg::Handle(h)])).map_or(0, natives::ret_u32);
-            let mine = if model != 0 && model == self.model { " <- the phone" } else { "" };
-            out.push(format!("[phone-probe]   object {ptr:#x} id {id} at {d:.2} m, model {model:#010x}{mine}"));
+            self.near_out.push((ptr, model));
+            out.push(format!("[phone-probe]   object {ptr:#x} id {id} at {d:.2} m, model {model:#010x}"));
+        }
+    }
+
+    /// Once the phone is away: which objects seen while it was out are gone (the phone).
+    fn gone_objects(&mut self, ctx: &TickCtx<'_>, out: &mut Vec<String>) {
+        let seen = std::mem::take(&mut self.near_out);
+        if seen.is_empty() {
+            return;
+        }
+        let Some(pool) = self.objects.as_mut() else { return };
+        if !pool.revalidate_or_reload(ctx.title_base, ctx.rvas, ctx.rvas.object_pool) {
+            return;
+        }
+        let max = pool.slab.max_count;
+        pool.scan_slice(max, &PoolOffsets::from_rvas(ctx.rvas), 0.0, None);
+        for (ptr, model) in seen {
+            let state = if pool.is_live(ptr) { "still there" } else { "gone with the phone" };
+            out.push(format!("[phone-probe]   object {ptr:#x} model {model:#010x}: {state}"));
         }
     }
 }

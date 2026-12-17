@@ -990,6 +990,7 @@ fn run_ui_input_loop(
         // The phone (0.25.0): there while connected; its key; what it shows, and its choices done
         // as the menu does them.
         crate::phone::apps::set_live(ctrl.connected());
+        crate::phone::apps::GAME_PHONE_TEST.store(ctrl.config.game_phone_test, std::sync::atomic::Ordering::Relaxed);
         let phone_down = ctrl.config.phone_key != 0 && input::key_down(ctrl.config.phone_key as i32) && input::foreground_is_our_process();
         if phone_down && !phone_key_was {
             ctrl.toggle_phone();

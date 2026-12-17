@@ -262,6 +262,23 @@ pub fn toggle(now: Instant) -> bool {
     })
 }
 
+/// The game's phone is held shut on a server (its Contacts app closes the game outside the story),
+/// unless `game_phone_test` lets it out.
+pub static GAME_PHONE_TEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const INPUT_PHONE: u32 = vicelink_game::ped::pose::joaat_lower_const(b"input_phone");
+static HOLD_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Game thread, every frame: keeps the game's phone shut while on a server. A line for the log
+/// the first time the game refuses the call.
+pub(crate) fn hold_game_phone(ctx: &crate::sync::TickCtx<'_>) -> Option<&'static str> {
+    use std::sync::atomic::Ordering;
+    if !live() || ctx.game.is_none() || GAME_PHONE_TEST.load(Ordering::Relaxed) {
+        return None;
+    }
+    let held = crate::sync::coop_scene::call(ctx, "native.disable_control_action", 0x04BC_94F0, &[vicelink_game::natives::Arg::I32(0), vicelink_game::natives::Arg::U32(INPUT_PHONE), vicelink_game::natives::Arg::Bool(true)]);
+    (held.is_none() && !HOLD_REFUSED.swap(true, Ordering::Relaxed)).then_some("[phone] the game refused to hold its phone shut: its Contacts app may close the game")
+}
+
 /// Up, or still sliding (redraw every frame).
 pub fn animating(now: Instant) -> bool {
     with(|s| s.live && (s.open || s.moved.is_some_and(|m| now.saturating_duration_since(m) < SLIDE)))

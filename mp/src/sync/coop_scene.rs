@@ -153,6 +153,9 @@ impl SyncModule for CoopSceneModule {
 
     fn on_tick(&mut self, ctx: &mut TickCtx<'_>) {
         let mut lines = Vec::new();
+        if let Some(line) = crate::phone::apps::hold_game_phone(ctx) {
+            lines.push(line.to_string());
+        }
         self.phone_probe.tick(ctx, &mut lines);
         for line in lines {
             self.log(ctx, line);
