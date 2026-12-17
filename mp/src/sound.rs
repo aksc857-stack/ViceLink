@@ -3,11 +3,11 @@
 //! - the game's own UI sounds ([`GAME_SOUNDS`]): pairs the game's scripts play with
 //!   `_AUDIO_SOUND_SET_SOUND_PLAY_FRONTEND`. Their names aren't in the game files (hashes only),
 //!   so the player picks one by ear in Settings; they play on the game thread ([`service`]);
-//! - the Vice Link chime, synthesized here and played with `PlaySoundW` (async, from memory),
-//!   also the fallback when a game sound can't be made.
+//! - the mod's own sounds ([`Cue`], 0.25.0): Kenney's CC0 library sounds played with
+//!   `PlaySoundW` (async, from memory); the invite one is also the fallback when a game sound
+//!   can't be made. Never sounds made in code.
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
 use vicelink_game::entity::GameThread;
 use vicelink_game::natives::{self, Arg, rva};
@@ -224,64 +224,146 @@ fn play_now(ctx: &TickCtx<'_>, call: &dyn Fn(&str, u64, &[Arg]) -> Option<[u64; 
     Some(format!("[sound] game sound {n} ({set_hash:#010x}/{sound_hash:#010x} from {from}): set {set}, sound {sound}, play {}; slot: {state}", if played { "sent" } else { "REFUSED" }))
 }
 
-const RATE: u32 = 22_050;
-
-/// A soft two-note chime (A5 then E6, bell-like decay), 16-bit mono WAV bytes.
-fn chime_wav() -> &'static [u8] {
-    static WAV: OnceLock<Vec<u8>> = OnceLock::new();
-    WAV.get_or_init(|| {
-        let notes = [(880.0f32, 0.0f32), (1318.5, 0.12)];
-        let len = (RATE as f32 * 0.55) as usize;
-        let mut pcm = Vec::with_capacity(len);
-        for i in 0..len {
-            let t = i as f32 / RATE as f32;
-            let mut v = 0.0f32;
-            for (f, start) in notes {
-                if t >= start {
-                    let u = t - start;
-                    // Quick attack, bell decay, a little second harmonic for warmth.
-                    let env = (u / 0.006).min(1.0) * (-u * 7.5).exp();
-                    v += env * ((std::f32::consts::TAU * f * u).sin() + 0.25 * (std::f32::consts::TAU * 2.0 * f * u).sin());
-                }
-            }
-            pcm.push((v * 0.22 * 32767.0).clamp(-32768.0, 32767.0) as i16);
-        }
-        wav_bytes(&pcm)
-    })
-}
-
-fn wav_bytes(pcm: &[i16]) -> Vec<u8> {
-    let data_len = (pcm.len() * 2) as u32;
-    let mut w = Vec::with_capacity(44 + data_len as usize);
-    w.extend_from_slice(b"RIFF");
-    w.extend_from_slice(&(36 + data_len).to_le_bytes());
-    w.extend_from_slice(b"WAVEfmt ");
-    w.extend_from_slice(&16u32.to_le_bytes());
-    w.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    w.extend_from_slice(&1u16.to_le_bytes()); // mono
-    w.extend_from_slice(&RATE.to_le_bytes());
-    w.extend_from_slice(&(RATE * 2).to_le_bytes());
-    w.extend_from_slice(&2u16.to_le_bytes());
-    w.extend_from_slice(&16u16.to_le_bytes());
-    w.extend_from_slice(b"data");
-    w.extend_from_slice(&data_len.to_le_bytes());
-    for s in pcm {
-        w.extend_from_slice(&s.to_le_bytes());
-    }
-    w
-}
-
-/// Plays the invite chime (returns at once). `false` when Windows could not start it.
+/// Plays the Vice Link invite sound (returns at once). `false` when Windows could not start it.
 pub fn chime() -> bool {
+    play(Cue::Invite)
+}
+
+/// The mod's own sounds: Kenney's CC0 packs "Music Jingles", "Interface Sounds" and "Digital
+/// Audio" (`mp/data/sounds/LICENSE-Kenney.txt`), made mono 22 kHz at a medium level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cue {
+    Win,
+    Lose,
+    Draw,
+    Invite,
+    /// 3, 2, 1.
+    Count,
+    /// GO / FIGHT.
+    Go,
+    /// We took someone down.
+    Kill,
+    LastMinute,
+    /// A race finished (not first).
+    Finish,
+    Checkpoint,
+    /// Each second outside a match's border.
+    Outside,
+    Message,
+    Friend,
+    Error,
+}
+
+impl Cue {
+    pub const ALL: [Cue; 14] = [
+        Cue::Win, Cue::Lose, Cue::Draw, Cue::Invite, Cue::Count, Cue::Go, Cue::Kill, Cue::LastMinute,
+        Cue::Finish, Cue::Checkpoint, Cue::Outside, Cue::Message, Cue::Friend, Cue::Error,
+    ];
+
+    fn wav(self) -> &'static [u8] {
+        match self {
+            Cue::Win => include_bytes!("../data/sounds/win.wav"),
+            Cue::Lose => include_bytes!("../data/sounds/lose.wav"),
+            Cue::Draw => include_bytes!("../data/sounds/draw.wav"),
+            Cue::Invite => include_bytes!("../data/sounds/invite.wav"),
+            Cue::Count => include_bytes!("../data/sounds/count.wav"),
+            Cue::Go => include_bytes!("../data/sounds/go.wav"),
+            Cue::Kill => include_bytes!("../data/sounds/kill.wav"),
+            Cue::LastMinute => include_bytes!("../data/sounds/last_minute.wav"),
+            Cue::Finish => include_bytes!("../data/sounds/finish.wav"),
+            Cue::Checkpoint => include_bytes!("../data/sounds/checkpoint.wav"),
+            Cue::Outside => include_bytes!("../data/sounds/outside.wav"),
+            Cue::Message => include_bytes!("../data/sounds/message.wav"),
+            Cue::Friend => include_bytes!("../data/sounds/friend.wav"),
+            Cue::Error => include_bytes!("../data/sounds/error.wav"),
+        }
+    }
+}
+
+/// Settings "Vice Link Sounds" (`mp.ini` `mod_sounds`).
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
+
+/// Plays `cue` (returns at once). `false` when sounds are off or Windows could not start it.
+/// shortcut: `PlaySoundW` plays one sound at a time (a new one cuts the last) and follows the
+/// Windows volume of the game, not its sliders; use a mixer if players ask for overlap.
+pub fn play(cue: Cue) -> bool {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return false;
+    }
     #[cfg(not(windows))]
-    return true;
+    return { let _ = cue.wav(); true };
     #[cfg(windows)]
     {
         use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
-        let wav = chime_wav();
-        // SAFETY: with SND_MEMORY the "name" is a pointer to a complete WAV image; the bytes live
-        // in a static for the life of the process, so async playback never reads freed memory.
+        let wav = cue.wav();
+        // SAFETY: with SND_MEMORY the "name" is a pointer to a complete WAV image; the bytes are
+        // in the binary for the life of the process, so async playback never reads freed memory.
         unsafe { PlaySoundW(wav.as_ptr().cast(), std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) != 0 }
+    }
+}
+
+/// What the HUD shows that has a sound: the big word, the callout (with its phase, so a second
+/// "ENEMY DOWN" is heard), the race progress and the seconds outside a border.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HudSounds {
+    pub big: String,
+    pub callout: String,
+    pub callout_phase: u16,
+    pub progress: String,
+    pub outside_s: Option<u32>,
+}
+
+/// The one sound for what changed from `last` to `now` (the most important first).
+pub fn cue_for(last: &HudSounds, now: &HudSounds) -> Option<Cue> {
+    if now.big != last.big {
+        let b = now.big.as_str();
+        let cue = match b {
+            "3" | "2" | "1" => Some(Cue::Count),
+            "GO" | "FIGHT" => Some(Cue::Go),
+            "VICTORY" | "1ST" => Some(Cue::Win),
+            "DEFEAT" => Some(Cue::Lose),
+            "DRAW" => Some(Cue::Draw),
+            // A race place: 2ND, 3RD, 11TH…
+            _ if b.len() > 2 && b.as_bytes()[0].is_ascii_digit() && ["ND", "RD", "TH", "ST"].iter().any(|s| b.ends_with(s)) => Some(Cue::Finish),
+            _ => None,
+        };
+        if cue.is_some() {
+            return cue;
+        }
+    }
+    if !now.callout.is_empty() && (now.callout != last.callout || now.callout_phase < last.callout_phase) {
+        return Some(match now.callout.as_str() {
+            "ENEMY DOWN" => Cue::Kill,
+            "ONE MINUTE LEFT" => Cue::LastMinute,
+            "YOUR TEAM TAKES THE LEAD" => Cue::Go,
+            _ => Cue::Count,
+        });
+    }
+    if !now.progress.is_empty() && !last.progress.is_empty() && now.progress != last.progress {
+        return Some(Cue::Checkpoint);
+    }
+    match (last.outside_s, now.outside_s) {
+        (a, Some(s)) if a != Some(s) => Some(Cue::Outside),
+        _ => None,
+    }
+}
+
+static LAST_HUD: std::sync::Mutex<Option<HudSounds>> = std::sync::Mutex::new(None);
+
+/// Called with every HUD refresh: plays what changed.
+pub fn hud_changed(now: HudSounds) {
+    let cue = {
+        let mut last = LAST_HUD.lock().unwrap_or_else(|e| e.into_inner());
+        let cue = last.as_ref().and_then(|l| cue_for(l, &now));
+        *last = Some(now);
+        cue
+    };
+    if let Some(c) = cue {
+        let _ = play(c);
     }
 }
 
@@ -299,12 +381,44 @@ mod tests {
     }
 
     #[test]
-    fn chime_is_a_valid_quiet_wav() {
-        let w = chime_wav();
-        assert_eq!(&w[..4], b"RIFF");
-        assert_eq!(&w[8..16], b"WAVEfmt ");
-        assert_eq!(u32::from_le_bytes([w[4], w[5], w[6], w[7]]) as usize, w.len() - 8);
-        let peak = w[44..].chunks(2).map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs()).max().unwrap();
-        assert!(peak > 3000 && peak < 16000, "audible but soft: {peak}");
+    fn every_sound_is_a_short_medium_wav() {
+        for c in Cue::ALL {
+            let w = c.wav();
+            assert_eq!((&w[..4], &w[8..16]), (&b"RIFF"[..], &b"WAVEfmt "[..]), "{c:?}");
+            assert_eq!(u32::from_le_bytes([w[4], w[5], w[6], w[7]]) as usize, w.len() - 8, "{c:?}");
+            let rate = u32::from_le_bytes([w[24], w[25], w[26], w[27]]);
+            let secs = (w.len() - 44) as f32 / 2.0 / rate as f32;
+            assert!(secs > 0.05 && secs < 1.6, "{c:?}: {secs} s");
+            let peak = w[44..].chunks(2).map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs()).max().unwrap();
+            assert!(peak > 8000 && peak < 16000, "{c:?} medium: {peak}");
+        }
+    }
+
+    #[test]
+    fn the_hud_says_which_sound() {
+        let h = |big: &str, callout: &str, phase: u16, progress: &str, outside: Option<u32>| HudSounds {
+            big: big.into(), callout: callout.into(), callout_phase: phase, progress: progress.into(), outside_s: outside,
+        };
+        let none = HudSounds::default();
+        assert_eq!(cue_for(&none, &h("GET READY", "", 0, "", None)), None);
+        assert_eq!(cue_for(&h("GET READY", "", 0, "", None), &h("3", "", 0, "", None)), Some(Cue::Count));
+        assert_eq!(cue_for(&h("3", "", 0, "", None), &h("3", "", 0, "", None)), None, "once per number");
+        assert_eq!(cue_for(&h("1", "", 0, "", None), &h("FIGHT", "", 0, "", None)), Some(Cue::Go));
+        assert_eq!(cue_for(&none, &h("VICTORY", "", 0, "", None)), Some(Cue::Win));
+        assert_eq!(cue_for(&none, &h("DEFEAT", "", 0, "", None)), Some(Cue::Lose));
+        assert_eq!(cue_for(&none, &h("DRAW", "", 0, "", None)), Some(Cue::Draw));
+        assert_eq!(cue_for(&none, &h("1ST", "", 0, "", None)), Some(Cue::Win));
+        assert_eq!(cue_for(&none, &h("12TH", "", 0, "", None)), Some(Cue::Finish));
+        // A second kill with the same callout is heard (its phase starts again).
+        let k1 = h("", "ENEMY DOWN", 600, "", None);
+        assert_eq!(cue_for(&none, &h("", "ENEMY DOWN", 0, "", None)), Some(Cue::Kill));
+        assert_eq!(cue_for(&h("", "ENEMY DOWN", 100, "", None), &k1), None);
+        assert_eq!(cue_for(&k1, &h("", "ENEMY DOWN", 20, "", None)), Some(Cue::Kill));
+        assert_eq!(cue_for(&none, &h("", "ONE MINUTE LEFT", 0, "", None)), Some(Cue::LastMinute));
+        assert_eq!(cue_for(&h("", "", 0, "CHECKPOINT 1/9", None), &h("", "", 0, "CHECKPOINT 2/9", None)), Some(Cue::Checkpoint));
+        assert_eq!(cue_for(&none, &h("", "", 0, "CHECKPOINT 1/9", None)), None, "the race panel appearing is not a checkpoint");
+        assert_eq!(cue_for(&none, &h("", "", 0, "", Some(0))), Some(Cue::Outside));
+        assert_eq!(cue_for(&h("", "", 0, "", Some(0)), &h("", "", 0, "", Some(0))), None);
+        assert_eq!(cue_for(&h("", "", 0, "", Some(0)), &h("", "", 0, "", Some(1))), Some(Cue::Outside));
     }
 }

@@ -207,6 +207,8 @@ pub struct MpConfig {
     /// Accept / decline a 1v1 invite while its card shows (0 = chat only: /accept, /deny).
     pub duel_accept_key: u32,
     pub duel_decline_key: u32,
+    /// The mod's own sounds: countdowns, kills, results, messages (default `true`, 0.25.0).
+    pub mod_sounds: bool,
     /// Show other players' names above their heads (default `true`).
     pub nameplates: bool,
     /// Show other players on the map and radar at any distance (default `true`).
@@ -313,6 +315,7 @@ impl Default for MpConfig {
             invite_sound: 1,
             duel_accept_key: DEFAULT_DUEL_ACCEPT_KEY_VK,
             duel_decline_key: DEFAULT_DUEL_DECLINE_KEY_VK,
+            mod_sounds: true,
             nameplates: true,
             player_blips: true,
             arabic: false,
@@ -480,6 +483,11 @@ impl MpConfig {
                 "nameplates" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.nameplates = b;
+                    }
+                }
+                "mod_sounds" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.mod_sounds = b;
                     }
                 }
                 "player_blips" => {
@@ -715,6 +723,7 @@ impl MpConfig {
             "voice_mode = {} ; hold: talk while the key is held, toggle: press on / press off\r\n",
             if self.voice_toggle { "toggle" } else { "hold" }
         ));
+        out.push_str(&format!("mod_sounds = {} ; Vice Link's own sounds (countdowns, kills, results, messages)\r\n", self.mod_sounds));
         out.push_str(&format!("nameplates = {}\r\n", self.nameplates));
         out.push_str(&format!("player_blips = {}\r\n", self.player_blips));
         out.push_str(&format!("language = {} ; en or ar: the menus and HUD\r\n", if self.arabic { "ar" } else { "en" }));
@@ -801,6 +810,7 @@ impl MpConfig {
         crate::sync::players::seat::set_enter_anim_enabled(self.enter_vehicle_anim);
         crate::sync::markers::set_nameplates_enabled(self.nameplates);
         crate::sync::markers::set_player_blips_enabled(self.player_blips);
+        crate::sound::set_enabled(self.mod_sounds);
         vicelink_mp_ui::i18n::set_arabic(self.arabic);
         crate::friends::set_my_id(self.friend_key);
         crate::friends::set_friends(self.friends.clone());
@@ -1149,6 +1159,7 @@ mod tests {
             interact_key: 0x45,
             duel_accept_key: 0x4A,
             duel_decline_key: 0x4B,
+            mod_sounds: false,
             nameplates: false,
             player_blips: false,
             // Stays English: loading applies it to the whole overlay (and every test in this run).
@@ -1199,7 +1210,7 @@ mod tests {
         assert!(!created_again);
         assert_eq!(reloaded, edited);
         assert!(!reloaded.empty_world);
-        assert!(!reloaded.nameplates && !reloaded.player_blips);
+        assert!(!reloaded.nameplates && !reloaded.player_blips && !reloaded.mod_sounds);
         assert_eq!(reloaded.chat_key, 0x59, "chat_key = Y round-trips");
         assert_eq!(reloaded.scoreboard_key, 0x09, "scoreboard_key round-trips");
         assert_eq!(super::parse_vk("t"), Some(0x54));

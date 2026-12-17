@@ -1109,6 +1109,25 @@ impl MpMenuController {
                 crate::config::vk_display_name(self.config.duel_decline_key),
             );
             let duel = crate::duel::hud(now, &self.session.local_player_name, (&accept, &decline));
+            let race = crate::race::hud(now, (&accept, &decline), &|id| {
+                self.session.roster.iter().find(|p| p.id == id).map_or_else(|| format!("Player {id}"), |p| p.name.clone())
+            });
+            let tdm = crate::tdm::hud(now, (&accept, &decline), self.scoreboard_held, &|id| {
+                if id == self.session.local_player_id {
+                    return self.session.local_player_name.clone();
+                }
+                self.session.roster.iter().find(|p| p.id == id).map_or_else(|| format!("Player {id}"), |p| p.name.clone())
+            });
+            // Countdowns, kills, the last minute, checkpoints, borders and results are heard (0.25.0).
+            let big = tdm.as_ref().and_then(|h| h.common.big.as_ref()).or_else(|| race.as_ref().and_then(|h| h.big.as_ref())).or_else(|| duel.as_ref().and_then(|h| h.big.as_ref()));
+            let callout = tdm.as_ref().and_then(|h| h.callout.as_ref());
+            crate::sound::hud_changed(crate::sound::HudSounds {
+                big: big.map(|b| b.text.clone()).unwrap_or_default(),
+                callout: callout.map(|c| c.0.clone()).unwrap_or_default(),
+                callout_phase: callout.map_or(0, |c| c.2),
+                progress: race.as_ref().and_then(|h| h.panel.as_ref()).map(|p| p.progress.clone()).unwrap_or_default(),
+                outside_s: tdm.as_ref().and_then(|h| h.outside_ms).map(|ms| ms / 1000),
+            });
             // "[G]  Name" while the crosshair is on someone (not mid-duel, not in the menu).
             let prompt = (self.config.interact_key != 0 && !self.ui.menu.is_open() && crate::duel::opponent().is_none())
                 .then(crate::sync::markers::aimed_player)
@@ -1121,15 +1140,8 @@ impl MpMenuController {
                 .with_overlays(crate::toasts::visible(now), crate::toasts::card(now), board)
                 .with_people(self.voice_rows(now), crate::toasts::player_banner(now))
                 .with_duel(duel, prompt)
-                .with_race(crate::race::hud(now, (&accept, &decline), &|id| {
-                    self.session.roster.iter().find(|p| p.id == id).map_or_else(|| format!("Player {id}"), |p| p.name.clone())
-                }))
-                .with_tdm(crate::tdm::hud(now, (&accept, &decline), self.scoreboard_held, &|id| {
-                    if id == self.session.local_player_id {
-                        return self.session.local_player_name.clone();
-                    }
-                    self.session.roster.iter().find(|p| p.id == id).map_or_else(|| format!("Player {id}"), |p| p.name.clone())
-                }))
+                .with_race(race)
+                .with_tdm(tdm)
                 .with_money(crate::economy::money_view(now))
                 .with_announcement(crate::toasts::announcement(now));
             let hud = hud.with_server_notice(notice, notice_ms);
@@ -1611,6 +1623,14 @@ impl MpMenuController {
                 }
                 "settings_free_tools" => {
                     self.config.free_tools = value;
+                    fx.save_config = true;
+                }
+                "settings_mod_sounds" => {
+                    self.config.mod_sounds = value;
+                    crate::sound::set_enabled(value);
+                    if value {
+                        let _ = crate::sound::play(crate::sound::Cue::Go);
+                    }
                     fx.save_config = true;
                 }
                 "settings_nameplates" => {
@@ -2588,6 +2608,7 @@ fn build_mp_menu(
                 0,
             ),
             MenuItem::choice("settings_invite_sound", "1v1 Invite Sound (plays when picked)", crate::sound::choice_labels(), usize::from(config.invite_sound)),
+            MenuItem::toggle("settings_mod_sounds", "Vice Link Sounds", config.mod_sounds),
             MenuItem::choice(
                 "settings_pad_combo",
                 "Controller Menu Combo",

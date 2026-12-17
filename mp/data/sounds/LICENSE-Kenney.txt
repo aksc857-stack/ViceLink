@@ -1,0 +1,23 @@
+Vice Link's sounds (mp/data/sounds/*.wav) come from three packs by Kenney Vleugels (www.kenney.nl):
+"Music Jingles", "Interface Sounds" and "Digital Audio". They were made mono, 22 kHz, at a medium level.
+
+License: Creative Commons Zero, CC0
+http://creativecommons.org/publicdomain/zero/1.0/
+
+"You may use these assets in personal and commercial projects.
+Credit (Kenney or www.kenney.nl) would be nice but is not mandatory."
+
+win.wav          Music Jingles, Steel jingles 02
+lose.wav         Music Jingles, Steel jingles 01
+draw.wav         Music Jingles, Steel jingles 03
+invite.wav       Music Jingles, Steel jingles 09
+kill.wav         Music Jingles, Hit jingles 12
+last_minute.wav  Music Jingles, Hit jingles 03
+finish.wav       Music Jingles, Hit jingles 11
+count.wav        Interface Sounds, bong_001
+go.wav           Interface Sounds, confirmation_001
+checkpoint.wav   Interface Sounds, pluck_001
+outside.wav      Interface Sounds, error_004
+message.wav      Interface Sounds, glass_002
+friend.wav       Interface Sounds, question_002
+error.wav        Interface Sounds, error_008

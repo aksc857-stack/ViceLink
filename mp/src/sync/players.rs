@@ -1205,6 +1205,7 @@ impl SyncModule for PlayerSyncModule {
                             let line = format!("{} (friend) is here", crate::friends::code_of(&name, id));
                             crate::chat::push_line("Friends", &line, now);
                             crate::toasts::push(crate::toasts::ToastKind::Friend, line.clone(), now);
+                            let _ = crate::sound::play(crate::sound::Cue::Friend);
                         }
                         return;
                     }

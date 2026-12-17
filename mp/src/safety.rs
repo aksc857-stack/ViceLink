@@ -91,6 +91,7 @@ pub fn fault(what: &'static str, now: Instant) {
     }
     if toast {
         crate::toasts::push(crate::toasts::ToastKind::Warn, NOTICE, now);
+        let _ = crate::sound::play(crate::sound::Cue::Error);
     }
 }
 

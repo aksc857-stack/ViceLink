@@ -564,6 +564,7 @@ impl SessionDriver {
                             crate::chat::note_whisper_from(peer);
                             crate::chat::push_line(&format!("From {}", name(peer)), &text, now);
                             crate::toasts::push(crate::toasts::ToastKind::Whisper, format!("Whisper from {} (reply: /r)", name(peer)), now);
+                            let _ = crate::sound::play(crate::sound::Cue::Message);
                         }
                         Sev::Whisper { peer, outgoing: true, text } => {
                             crate::chat::push_line(&format!("To {}", name(peer)), &text, now);
@@ -697,8 +698,7 @@ impl SessionDriver {
                                     if let Sev::TdmEnd { a, b, ref reason, .. } = ev {
                                         log(format!("[tdm] over: {} ({a} - {b}; {reason})", if draw { "a draw" } else if won { "we won" } else { "we lost" }));
                                     }
-                                    // shortcut: the player's game sound until a licensed win / loss sound is approved.
-                                    let _ = crate::sound::invite();
+                                    // The result's sound plays with its card (`sound::hud_changed`).
                                 }
                                 crate::tdm::Feedback::Left(why) => {
                                     log(format!("[tdm] out of the match: {why}"));

@@ -207,6 +207,7 @@ const EXACT: &[(&str, &str)] = &[
     ("Player Name", "اسم اللاعب"),
     ("Enter player name", "اكتب اسم اللاعب"),
     ("Nameplates", "أسماء اللاعبين فوقهم"),
+    ("Vice Link Sounds", "أصوات Vice Link"),
     ("Player Blips", "علامات اللاعبين على الخريطة"),
     ("Menu Key", "مفتاح القائمة"),
     ("Chat Key", "مفتاح الدردشة"),
