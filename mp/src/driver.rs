@@ -325,6 +325,10 @@ impl SessionDriver {
         if let Some(gt) = game {
             // The server's money in the game's wallet, or the story's back (0.25.0).
             crate::wallet::tick(gt, title_base, now);
+            // Vice Link's apps in the game's phone (0.25.0), while connected and turned on.
+            crate::phone::pool::set_title(title_base);
+            let on = crate::phone::apps::enabled() && self.queues.is_some();
+            crate::safety::guard("phone", || crate::phone::apps::tick(on));
         }
 
         let Some(queues) = self.queues.as_ref() else {
@@ -388,6 +392,7 @@ impl SessionDriver {
                             welcome.negotiated_caps & vicelink_mp_proto::caps::AMMO != 0,
                         );
                         crate::wallet::on_connected(welcome.negotiated_caps & vicelink_mp_proto::caps::WALLET != 0);
+                        crate::calls::on_connected(welcome.negotiated_caps & vicelink_mp_proto::caps::WALLET != 0);
                         crate::duel::on_connected(
                             welcome.player_id,
                             welcome.negotiated_caps & vicelink_mp_proto::caps::DUEL != 0,
@@ -424,6 +429,7 @@ impl SessionDriver {
                         crate::race::reset();
                         crate::tdm::reset();
                         crate::economy::reset();
+                        crate::calls::reset();
                         crate::staff::reset();
                         crate::gate::reset();
                         let was_coop = crate::coop::active();
@@ -557,6 +563,9 @@ impl SessionDriver {
                         }
                         continue;
                     }
+                    if crate::calls::on_notice(&notice, &name, now) {
+                        continue;
+                    }
                     if crate::economy::on_notice(&notice) {
                         if let (Sev::DropGone { taker, .. }, Some(l)) = (&notice, self.logger.as_ref())
                             && *taker != 0
@@ -569,11 +578,13 @@ impl SessionDriver {
                         Sev::Whisper { peer, outgoing: false, text } => {
                             crate::chat::note_whisper_from(peer);
                             crate::chat::push_line(&format!("From {}", name(peer)), &text, now);
+                            crate::phone::apps::note_message(peer, &name(peer), &text, false);
                             crate::toasts::push(crate::toasts::ToastKind::Whisper, format!("Whisper from {} (reply: /r)", name(peer)), now);
                             let _ = crate::sound::play(crate::sound::Cue::Message);
                         }
                         Sev::Whisper { peer, outgoing: true, text } => {
                             crate::chat::push_line(&format!("To {}", name(peer)), &text, now);
+                            crate::phone::apps::note_message(peer, &name(peer), &text, true);
                         }
                         Sev::Emote { from, text } => {
                             crate::chat::push_line("*", &format!("{} {text}", name(from)), now);

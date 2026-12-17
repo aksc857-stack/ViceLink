@@ -677,6 +677,8 @@ fn run_ui_input_loop(
     // PgUp, PgDn, Tab on the console's terminal (edges; the menu input has no such keys).
     let mut term_keys_were_down = [false; 3];
     let mut overlays_were_animating = false;
+    let mut phone_published: Option<Instant> = None;
+    let mut phone_live = false;
     let mut anim_timer = AnimTimer::default();
     let mut key_capture = input::KeyCapture::default();
 
@@ -978,6 +980,26 @@ fn run_ui_input_loop(
             fx.account_action = mfx.account_action;
         }
 
+        // The phone apps (0.25.0): what they show, and their choices done as the menu does them.
+        if crate::phone::apps::live() != phone_live {
+            phone_live = !phone_live;
+            ctrl.sync_phone_pages();
+        }
+        if phone_live {
+            if phone_published.is_none_or(|t: Instant| now.saturating_duration_since(t) >= std::time::Duration::from_millis(250)) {
+                phone_published = Some(now);
+                crate::phone::apps::publish(ctrl.phone_snapshot());
+            }
+            for req in crate::phone::apps::take_requests() {
+                let pfx = ctrl.phone_request(req);
+                fx.save_config |= pfx.save_config;
+                fx.menu_closed |= pfx.menu_closed;
+                if pfx.session_action.is_some() {
+                    fx.session_action = pfx.session_action;
+                }
+            }
+        }
+
         // Our in-process server's restart / shutdown countdown ran out: host again with the same
         // settings (StartHosting stops the old one first), or stop hosting. Once: either action
         // drops the old server, and a failed start shows its reason on the Host page.
@@ -1112,6 +1134,12 @@ fn run_ui_input_loop(
             if !bridge.send_reliable_event(vicelink_mp_proto::EventPayload::Chat { text: line }) {
                 logger.warn("[res] an event to the server not sent (not connected)");
                 break;
+            }
+        }
+        // Phone calls (0.25.0): "/phone" once per session. Straight to the server, never shown.
+        for line in crate::calls::take_outbox() {
+            if !crate::chat::server_commands() || !bridge.send_reliable_event(vicelink_mp_proto::EventPayload::Chat { text: line }) {
+                logger.warn("[calls] /phone not sent (not connected)");
             }
         }
         // Join gate answers (0.20.0): "I agree", sign in. Straight to the server, never shown.

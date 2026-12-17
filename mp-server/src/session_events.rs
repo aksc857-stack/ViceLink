@@ -154,6 +154,9 @@ pub enum SessionEvent {
     MoreKeys { keys: Vec<u32> },
     /// Rounds saved for our weapons (0.25.0, `caps::AMMO`), sent before their `GiveWeapon`.
     SavedAmmo { ammo: Vec<(u32, i32)> },
+    /// A phone call (0.25.0, to mods that sent `/phone`): its state ([`call_state`]) with `with`;
+    /// `reason` says why it ended.
+    Call { state: u8, with: u16, reason: String },
     /// Free tools (weapons, cars, waypoint teleport) are allowed on this server (0.19.0).
     FreeTools { on: bool },
     /// The server restarts for an update in `secs` seconds, for `reason` (`0`: cancelled).
@@ -605,6 +608,20 @@ pub fn encode_tdm_team(id: u32, player: u16, team: u8) -> EventPayload {
 
 pub fn encode_tdm_end(id: u32, winner: u8, a: u16, b: u16, mvp: u16, reason: &str) -> EventPayload {
     text_event(format!("{PREFIX}ME:{id}:{winner}:{a}:{b}:{mvp}:"), reason)
+}
+
+/// [`SessionEvent::Call`] states.
+pub mod call_state {
+    pub const ENDED: u8 = 0;
+    /// `with` calls us.
+    pub const RINGING_IN: u8 = 1;
+    /// We call `with`.
+    pub const RINGING_OUT: u8 = 2;
+    pub const TALKING: u8 = 3;
+}
+
+pub fn encode_call(state: u8, with: u16, reason: &str) -> EventPayload {
+    text_event(format!("{PREFIX}PC:{state}:{with}:"), reason)
 }
 
 pub fn encode_tdm_left(id: u32, reason: &str) -> EventPayload {
@@ -1246,6 +1263,12 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
                 mvp: mvp.parse().ok()?,
                 reason: unescape_field(reason)?,
             })
+        }
+        "PC" => {
+            let mut f = body.splitn(3, ':');
+            let state = f.next()?.parse().ok().filter(|s| *s <= call_state::TALKING)?;
+            let with = f.next()?.parse().ok()?;
+            Some(SessionEvent::Call { state, with, reason: unescape_field(f.next()?)? })
         }
         "MX" => {
             let (id, reason) = body.split_once(':')?;

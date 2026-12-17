@@ -420,6 +420,7 @@ const EXACT: &[(&str, &str)] = &[
     ("Nothing saved yet", "لا شيء محفوظ بعد"),
     ("This server does not allow the tools", "هذا السيرفر لا يسمح بالأدوات"),
     ("Not during a match", "ليس أثناء المباراة"),
+    ("Apps in the Game's Phone", "تطبيقات في هاتف اللعبة"),
     // Events.
     ("Races", "السباقات"),
     ("1v1 Duels", "مبارزات 1v1"),

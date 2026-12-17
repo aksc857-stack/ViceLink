@@ -753,6 +753,9 @@ impl Server {
         if let Some(out) = self.econ_command(sender, &cmd, &rest, perms, now) {
             return out;
         }
+        if let Some(out) = self.calls_command(sender, &cmd, &rest, now) {
+            return out;
+        }
         if cmd == "/coopstory" {
             return self.coop_story_state(sender, &rest, now);
         }

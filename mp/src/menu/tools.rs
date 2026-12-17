@@ -19,7 +19,8 @@ pub(super) fn tools_pages() -> Vec<MenuPage> {
                 MenuItem::action("tools_loadout_load", "Load Saved Loadout"),
                 MenuItem::action("tools_weap_remove", "Remove All Weapons"),
                 MenuItem::submenu("cars", "Spawn a Car", "cars").with_detail(format!("{} cars, boats and aircraft", crate::cars_table::CARS.len())),
-                MenuItem::submenu("saved_cars", "My Saved Cars", "saved_cars").with_detail("With every part, kept with your account"),
+                MenuItem::submenu("saved_cars", "My Saved Cars", "saved_cars")
+                    .with_detail(if crate::phone::apps::live() { "Also in your phone: My Cars" } else { "With every part, kept with your account" }),
                 MenuItem::action("tools_car_save", "Save This Car").with_detail("Model, paint and every part"),
                 MenuItem::action("tools_car_repair", "Repair This Car"),
                 MenuItem::action("tools_car_delete", "Delete This Car").with_detail("The spawned car you sit in, or your last one within 50 m"),

@@ -39,6 +39,7 @@ fn same_key(a: &[u8; 32], b: &[u8; 32]) -> bool {
 mod accounts; // server accounts (0.20.0, `server_accounts`)
 mod audit;
 mod bans;
+mod calls; // phone calls (0.25.0)
 mod duel;
 mod economy;
 mod gate; // server rules and the join gate (0.20.0)
@@ -309,6 +310,7 @@ pub struct Server {
     /// Races, their invitations and saved tracks (0.21.0, `races.txt`).
     races: race::Races,
     tdm: tdm::Tdm,
+    calls: calls::Calls,
     /// Shared NPC zones (0.8.0, `npc_sync`).
     zones: npc::Zones,
     /// Money, saved weapons and dropped weapons (0.14.0, `economy.txt`).
@@ -427,6 +429,7 @@ impl Server {
             duels: duel::Duels::default(),
             races: race::Races::new(cfg.races_file.clone()),
             tdm: tdm::Tdm::new(cfg.tdm_maps_file.clone()),
+            calls: calls::Calls::default(),
             zones: npc::Zones::default(),
             cfg,
             clients: Vec::new(),
@@ -1328,14 +1331,24 @@ impl Server {
         };
         let range = self.cfg.voice_range_m;
         let sender_zone = self.dimension_of(sender_id);
-        let Some(spos) = sender_pos.filter(|_| range > 0.0) else { return Vec::new() };
+        // On a phone call (0.25.0) the other one hears it at full volume from anywhere.
+        let partner = self.call_partner(sender_id);
+        let spos = sender_pos.filter(|_| range > 0.0);
+        if spos.is_none() && partner.is_none() {
+            return Vec::new();
+        }
         msg.player_id = sender_id;
         let mut out = Vec::new();
         for other in &self.clients {
-            if other.id == sender_id || (other.caps & caps::VOICE) == 0 || other.dimension != sender_zone {
+            if other.id == sender_id || (other.caps & caps::VOICE) == 0 {
                 continue;
             }
-            let Some(gain) = other.pos().and_then(|p| voice_gain(vec3_dist(spos, p), range)) else { continue };
+            let near = || {
+                let s = spos?;
+                (other.dimension == sender_zone).then_some(())?;
+                other.pos().and_then(|p| voice_gain(vec3_dist(s, p), range))
+            };
+            let Some(gain) = (if partner == Some(other.id) { Some(255) } else { near() }) else { continue };
             msg.gain = gain;
             let (ack, ack_bits) = other.reliable.ack_state();
             let pkt = Packet { header: Header::new(PacketType::Voice, header.seq, ack, ack_bits, header.timestamp_ms), payload: Payload::Voice(msg.clone()) };
@@ -2226,6 +2239,7 @@ impl Server {
         let race_key = leaving.number_key.clone().unwrap_or_else(|| format!("name:{}", leaving.name.to_lowercase()));
         out.extend(self.race_on_leave(leaving.id, race_key, now));
         out.extend(self.tdm_on_leave(leaving.id, now));
+        out.extend(self.calls_on_leave(leaving.id, now));
         out.extend(self.scripts_on_leave(leaving.id, now));
         out.extend(self.res_on_leave(&leaving, now));
 
@@ -2313,6 +2327,7 @@ impl Server {
         out.extend({ let _s = D.step("srv.duel"); self.duel_tick(now) });
         out.extend({ let _s = D.step("srv.race"); self.race_tick(now) });
         out.extend({ let _s = D.step("srv.tdm"); self.tdm_tick(now) });
+        out.extend(self.calls_tick(now));
         self.diag_lines(now);
         out.extend({ let _s = D.step("srv.npc"); self.npc_tick(now) });
         out.extend({ let _s = D.step("srv.restart"); self.restart_tick(now) });

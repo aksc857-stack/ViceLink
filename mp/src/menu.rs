@@ -17,6 +17,7 @@ mod home; // root, Online, Co-op Story, Me and "Who do you play?" (0.20.0)
 mod previews; // the menus as built, drawn to PNG
 mod saves; // Story Saves and Sessions (0.20.0)
 mod tools;
+mod phone; // the phone apps' side of the menu (0.25.0)
 
 /// Release tag shown after the version in the HUD corner and About (change it with every release;
 /// `tools/make_release.py` checks it against the release name).
@@ -1624,6 +1625,11 @@ impl MpMenuController {
                     self.config.free_tools = value;
                     fx.save_config = true;
                 }
+                "settings_phone_apps" => {
+                    self.config.phone_apps = value;
+                    crate::phone::apps::set_enabled(value);
+                    fx.save_config = true;
+                }
                 "settings_mod_sounds" => {
                     self.config.mod_sounds = value;
                     crate::sound::set_enabled(value);
@@ -1805,6 +1811,13 @@ impl MpMenuController {
             && self.session.roster.iter().any(|p| p.id == player_id)
     }
 
+    /// The phone apps came or went (0.25.0): the pages that leave things to them change.
+    pub fn sync_phone_pages(&mut self) {
+        self.sync_players_page();
+        self.sync_home_pages();
+        self.sync_tools_pages();
+    }
+
     fn sync_players_page(&mut self) {
         let mut items: Vec<MenuItem> = if !self.session.is_connected() || self.session.roster.is_empty()
         {
@@ -1838,6 +1851,12 @@ impl MpMenuController {
                 })
                 .collect()
         };
+        // While Vice Link's apps are in the game's phone (0.25.0) the others are there; the host
+        // keeps them here for Kick.
+        if crate::phone::apps::live() && !self.session.is_hosting {
+            items.retain(|i| !(i.id.starts_with("player_") && i.is_selectable()));
+            items.push(MenuItem::label("players_in_phone", "Everyone else", "In your phone: Players"));
+        }
         // The console and the scoreboard live here since the 0.20.0 home cards: on top, so a
         // long player list never hides them (the cursor still starts on the first player).
         if self.session.is_connected() {
@@ -2608,6 +2627,7 @@ fn build_mp_menu(
             ),
             MenuItem::choice("settings_invite_sound", "1v1 Invite Sound (plays when picked)", crate::sound::choice_labels(), usize::from(config.invite_sound)),
             MenuItem::toggle("settings_mod_sounds", "Vice Link Sounds", config.mod_sounds),
+            MenuItem::toggle("settings_phone_apps", "Apps in the Game's Phone", config.phone_apps),
             MenuItem::choice(
                 "settings_pad_combo",
                 "Controller Menu Combo",

@@ -131,6 +131,11 @@ impl HomeView {
             tile("saves", ui::FLAG, "Story Saves", "saves", "Your saves by mission, with backups"),
             tile("sessions", ui::MAP, "Sessions", "sessions", "Where you played, how long, who you met"),
         ]
+        .into_iter()
+        // While Vice Link's apps are in the game's phone (0.25.0), Friends is there (its codes
+        // page still opens from the phone's Friends app).
+        .filter(|i| !(i.id == "friends" && crate::phone::apps::live()))
+        .collect()
     }
 
     /// "Who do you play?": one card each; with nothing known every card is free.
