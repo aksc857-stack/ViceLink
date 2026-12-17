@@ -150,9 +150,6 @@ impl SyncModule for CoopSceneModule {
     }
 
     fn on_tick(&mut self, ctx: &mut TickCtx<'_>) {
-        if let Some(line) = crate::phone::apps::game_button(ctx) {
-            self.log(ctx, line.to_string());
-        }
         if !coop::active() || ctx.game.is_none() {
             return;
         }

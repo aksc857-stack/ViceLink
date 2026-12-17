@@ -469,9 +469,19 @@ impl MpMenuController {
     pub fn step_held(&mut self, input: InputState, now_ms: u64) -> MenuSideEffects {
         let was_open = self.ui.menu.is_open();
         let was_typing = self.ui.is_typing_text();
-        let events = self.timer.step(input, self.ui.menu.is_open(), now_ms);
+        // While the phone is out (menu shut) its keys are its own: arrows, select, back.
+        let phone = crate::phone::apps::is_open() && !self.ui.menu.is_open();
+        let events = self.timer.step(input, self.ui.menu.is_open() || phone, now_ms);
         let mut fx = MenuSideEffects::default();
         for ev in events {
+            if crate::phone::apps::is_open() && !self.ui.menu.is_open() {
+                let opened = matches!(ev, InputEvent::ToggleOpen);
+                let pfx = self.handle_event(ev);
+                if opened {
+                    fx = pfx;
+                }
+                continue;
+            }
             if self.console_key(&ev) {
                 continue;
             }
@@ -3219,6 +3229,32 @@ mod tests {
 
     fn test_controller() -> MpMenuController {
         test_controller_with_tunnel(MpConfig::default().use_tunnel)
+    }
+
+    #[test]
+    fn held_keys_drive_the_open_phone() {
+        use crate::phone::apps;
+        let _g = apps::tests::LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let mut c = test_controller();
+        let t = apps::tests::fresh(3);
+        let key = |s: InputState| s;
+        let still = view_home(t);
+        c.step_held(key(InputState { right: true, ..Default::default() }), 1_000);
+        c.step_held(InputState::default(), 1_050);
+        assert_eq!(view_home(t), still + 1, "the right arrow moves in the phone");
+        c.step_held(key(InputState { select: true, ..Default::default() }), 1_100);
+        c.step_held(InputState::default(), 1_150);
+        assert!(matches!(apps::view(t + std::time::Duration::from_secs(1), &Default::default()).unwrap().screen, vicelink_mp_ui::PhoneScreen::Page(_)), "select opens the app");
+        assert!(!c.ui.menu.is_open(), "the menu stays shut");
+        apps::close(t);
+        apps::set_live(false);
+    }
+
+    fn view_home(t: std::time::Instant) -> usize {
+        match crate::phone::apps::view(t + std::time::Duration::from_secs(1), &Default::default()).unwrap().screen {
+            vicelink_mp_ui::PhoneScreen::Home { selected, .. } => selected,
+            _ => panic!("not on the home screen"),
+        }
     }
 
     #[test]

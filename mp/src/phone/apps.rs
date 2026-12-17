@@ -262,45 +262,6 @@ pub fn toggle(now: Instant) -> bool {
     })
 }
 
-/// The game's own phone button: on a server it opens this phone and the game's stays shut.
-const INPUT_PHONE: u32 = vicelink_game::ped::pose::joaat_lower_const(b"input_phone");
-/// (button held last frame, presses not taken yet, ever seen pressed, a failure already logged).
-static BUTTON: Mutex<(bool, u32, bool, bool)> = Mutex::new((false, 0, false, false));
-
-/// On the game thread, every frame: holds the game's phone off while the phone is there and
-/// notes a press of its button (read even while held off). A line for the log the first time it
-/// is seen, or the first time the game refuses the calls.
-pub(crate) fn game_button(ctx: &crate::sync::TickCtx<'_>) -> Option<&'static str> {
-    use vicelink_game::natives::Arg;
-    use crate::sync::coop_scene::call;
-    if !live() || ctx.game.is_none() {
-        return None;
-    }
-    let held_off = call(ctx, "native.disable_control_action", 0x04BC_94F0, &[Arg::I32(0), Arg::U32(INPUT_PHONE), Arg::Bool(true)]).is_some();
-    let read = call(ctx, "native.get_control_unbound_normal", 0x04BC_A9E0, &[Arg::I32(0), Arg::U32(INPUT_PHONE)]);
-    let v = read.map_or(0.0, |r| f32::from_bits(r[0] as u32));
-    let down = v > 0.5;
-    let mut b = BUTTON.lock().unwrap_or_else(|p| p.into_inner());
-    if (!held_off || read.is_none()) && !b.3 {
-        b.3 = true;
-        return Some("[phone] the game refused the phone button calls: the game's phone may still open; F2 opens ours");
-    }
-    let first = down && !b.2;
-    // While ours is out the same key moves in it (Up arrow, D-pad up): only a closed phone opens.
-    if down && !b.0 && !is_open() {
-        b.1 = (b.1 + 1).min(4);
-    }
-    b.0 = down;
-    b.2 |= down;
-    first.then_some("[phone] the game's phone button opens the Vice Link phone (the game's own stays shut)")
-}
-
-/// A press of the game's phone button since the last call.
-pub fn take_game_button() -> bool {
-    let mut b = BUTTON.lock().unwrap_or_else(|p| p.into_inner());
-    std::mem::take(&mut b.1) > 0
-}
-
 /// Up, or still sliding (redraw every frame).
 pub fn animating(now: Instant) -> bool {
     with(|s| s.live && (s.open || s.moved.is_some_and(|m| now.saturating_duration_since(m) < SLIDE)))
@@ -635,10 +596,10 @@ pub struct PhoneKeys {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    static LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static LOCK: Mutex<()> = Mutex::new(());
 
     fn snap(n: u16) -> Snapshot {
         Snapshot {
@@ -651,7 +612,7 @@ mod tests {
         }
     }
 
-    fn fresh(n: u16) -> Instant {
+    pub(crate) fn fresh(n: u16) -> Instant {
         set_live(false);
         set_live(true);
         publish(snap(n));

@@ -991,14 +991,13 @@ fn run_ui_input_loop(
         // as the menu does them.
         crate::phone::apps::set_live(ctrl.connected());
         let phone_down = ctrl.config.phone_key != 0 && input::key_down(ctrl.config.phone_key as i32) && input::foreground_is_our_process();
-        let by_button = crate::phone::apps::take_game_button();
-        if (phone_down && !phone_key_was) || by_button {
+        if phone_down && !phone_key_was {
             ctrl.toggle_phone();
             let out = crate::phone::apps::is_open();
             logger.info(format!(
                 "[phone] {} ({}; Player IDs known: {}, pictures shown: {})",
                 if out { "taken out" } else { "put away or refused (menu open, typing or driving)" },
-                if by_button { "the game's phone button" } else { "the phone key" },
+                "the phone key",
                 crate::player_ids::known(),
                 crate::avatars::shown_count(),
             ));
