@@ -25,6 +25,8 @@ COPY mp-server mp-server
 # The weapon names table is shared with the mod (weapon_names.rs includes it by path).
 COPY mp/src/weapons_table.rs mp/src/weapons_table.rs
 RUN printf '[workspace]\nmembers = ["mp-server", "crates/vicelink-mp-proto", "crates/vicelink-report", "crates/vicelink-diag", "crates/vicelink-luau"]\nresolver = "3"\n' > Cargo.toml
+# Luau's C++ is a release build too: NDEBUG drops its debug asserts (they abort on a failed check).
+ENV LUAU_CXXFLAGS=-DNDEBUG
 RUN cargo build --release -p vicelink-mp-server --bin vicelink-server \
     && strip target/release/vicelink-server
 
