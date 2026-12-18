@@ -3240,7 +3240,7 @@ mod tests {
     #[test]
     fn far_observers_get_states_thinned_by_distance_but_never_cut() {
         let t0 = Instant::now();
-        let mut srv = Server::new(Config::default(), t0);
+        let mut srv = Server::new(Config { state_tiers: crate::config::StateRelayTiers { full_m: 60.0, mid_m: 150.0, far_m: 400.0, zone_m: 1000.0 }, ..Config::default() }, t0);
         for (n, x) in [(1u8, 0.0f32), (2, 10.0), (3, 100.0), (4, 250.0), (5, 1_000.0)] {
             // P5 is an older mod (no far batch): it still gets far states one by one, thinned.
             let hello = if n == 5 { hello_caps(u32::from(n), "P5", caps::ALL_V3 & !caps::FAR_STATES) } else { hello_bytes(u32::from(n), &format!("P{n}")) };
@@ -4718,7 +4718,7 @@ mod tests {
         use vicelink_mp_proto::{BoneRotation, ClothingPartPose, pose_flag};
 
         let t0 = Instant::now();
-        let mut srv = Server::new(Config::default(), t0);
+        let mut srv = Server::new(Config { pose_tiers: crate::config::PoseRelayTiers { close_m: 25.0, mid_m: 60.0, ..Default::default() }, ..Config::default() }, t0);
 
         // Sender at origin; 4 modern recipients at 15 m (Close), 40 m (Mid), 90 m (Far), 150 m (Culled).
         let _ = srv.on_datagram(addr(1), &hello_bytes(1, "Sender"), t0);
@@ -4870,7 +4870,7 @@ mod tests {
         use vicelink_mp_proto::{BoneRotation, POSE_KEYFRAME_INTERVAL, pose_flag};
 
         let t0 = Instant::now();
-        let mut srv = Server::new(Config { max_players: 8, ..Config::default() }, t0);
+        let mut srv = Server::new(Config { max_players: 8, pose_tiers: crate::config::PoseRelayTiers { close_m: 25.0, mid_m: 60.0, ..Default::default() }, ..Config::default() }, t0);
 
         // 8 modern players spread along a realistic street:
         // cluster A at x = 0, 8, 16, 22 m; mid group at x = 45, 55, 65 m; far player at x = 105 m.
