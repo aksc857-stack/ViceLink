@@ -1601,7 +1601,13 @@ impl SyncModule for PlayerSyncModule {
                 }
                 let entering = if out_state.state_id == PlayerDiscreteState::EnteringVehicle { out_state.vehicle_net_id } else { 0 };
                 with_world(|w| w.local_entering_net_id = entering);
-                let clip = vicelink_game::ped::read_ped_clip_ammo(gt, &ped_ctx, local.entity_id);
+                // A thrown weapon has no clip: its count is the ped's ammo of that type.
+                let clip = if crate::weapons::class_of(out_state.weapon_hash) == Some(crate::weapons::WeaponClass::Thrown) {
+                    vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, local.entity)
+                        .and_then(|h| vicelink_game::weapon_mods::ammo_of(gt, ctx.title_base, h, out_state.weapon_hash))
+                } else {
+                    vicelink_game::ped::read_ped_clip_ammo(gt, &ped_ctx, local.entity_id)
+                };
                 out_state.shots = self.local_shots.step(&out_state, clip, local_now_ms);
                 let desc = describe_player_state(&out_state);
                 if crate::coop::active()
@@ -3362,11 +3368,34 @@ impl SyncModule for PlayerSyncModule {
                     remote.shot_hold_since = None;
                 }
                 // While the copy plays its get-out animation, on-foot tasks would cancel it.
+                // A throw from the copy is new (0.25.0): under the crash guard, so a game that
+                // falls over on it turns throws off at the next start and keeps the rest.
+                let throwing = target.shot_count != prev.shot_count
+                    && crate::weapons::class_of(target.weapon_hash) == Some(crate::weapons::WeaponClass::Thrown);
                 let disc_out = if remote.exit_task.is_some() {
                     Default::default()
+                } else if throwing {
+                    crate::crash_guard::run("remote-throw", || apply_discrete_state(gt, &ped_ctx, copy, &prev, &target, disc_opts))
+                        .unwrap_or_else(|| {
+                            let mut held = target;
+                            held.shot_count = prev.shot_count;
+                            apply_discrete_state(gt, &ped_ctx, copy, &prev, &held, disc_opts)
+                        })
                 } else {
                     apply_discrete_state(gt, &ped_ctx, copy, &prev, &target, disc_opts)
                 };
+                let thrown_now = crate::weapons::class_of(target.weapon_hash) == Some(crate::weapons::WeaponClass::Thrown);
+                if disc_out.bullets_fired > 0 && thrown_now {
+                    // Their grenade, thrown here from their copy (0.25.0): its blast is theirs to report.
+                    crate::sync::combat::note_mirrored_blast_for(ctx.now, crate::sync::combat::MIRRORED_THROW_WINDOW);
+                    rocket_log = Some(format!(
+                        "[projectile] '{}' (#{player_id}) threw {} x {:#x} from their copy; explosions here are not reported for {} s",
+                        remote.name,
+                        disc_out.bullets_fired,
+                        target.weapon_hash,
+                        crate::sync::combat::MIRRORED_THROW_WINDOW.as_secs()
+                    ));
+                }
                 if disc_out.bullets_fired > 0
                     && crate::weapons::class_of(target.weapon_hash) == Some(crate::weapons::WeaponClass::Launcher)
                 {
@@ -3853,7 +3882,7 @@ fn tick_local_combat(
                 crate::sync::combat::session_pvp(),
                 match crate::weapons::class_of(local.weapon_hash) {
                     Some(crate::weapons::WeaponClass::Launcher) => "; [projectile] each rocket is fired again from our copy in the others' games",
-                    Some(crate::weapons::WeaponClass::Thrown) => "; [projectile] thrown weapons are not shown to others yet",
+                    Some(crate::weapons::WeaponClass::Thrown) => "; [projectile] each throw is thrown again from our copy in the others' games",
                     _ => "",
                 }
             ),
@@ -4021,7 +4050,7 @@ fn remote_diagnostics(player_id: u16, name: &str, target: &vicelink_game::ped::R
     let thrown = crate::weapons::class_of(target.weapon_hash) == Some(crate::weapons::WeaponClass::Thrown);
     if thrown && e.1 != target.weapon_hash {
         e.1 = target.weapon_hash;
-        out.push(format!("[projectile] '{name}' (#{player_id}) holds thrown weapon {:#x}: what they throw is not shown here (not synced yet); a hit on us from it is still reported", target.weapon_hash));
+        out.push(format!("[projectile] '{name}' (#{player_id}) holds thrown weapon {:#x}: each throw is thrown again from their copy (a sticky bomb is not set off here)", target.weapon_hash));
     } else if !thrown {
         e.1 = 0;
     }

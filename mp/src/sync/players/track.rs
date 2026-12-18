@@ -510,7 +510,9 @@ impl LocalShotCounter {
             (Some((w, prev)), Some(c)) if w == weapon && c < prev => (prev - c).min(MAX_PENDING_SHOTS as i32) as u8,
             _ => 0,
         };
-        if dropped > 0 && state.has_flag(pflag::SHOOTING) {
+        // A throw sets no "shooting" flag: the grenade count going down is the throw (0.25.0).
+        let thrown = crate::weapons::class_of(weapon) == Some(crate::weapons::WeaponClass::Thrown);
+        if dropped > 0 && (state.has_flag(pflag::SHOOTING) || thrown) {
             self.trusted = Some(weapon);
         }
         self.clip = clip.map(|c| (weapon, c));
@@ -1249,6 +1251,17 @@ mod shot_count_tests {
         assert!(q.is_empty(), "first packet only sets the baseline");
         queue_real_shots(&mut q, &mut last, &PlayerState { shots: 1, ..st(true, 7) }, 30.0, 33.0);
         assert_eq!(q.iter().copied().collect::<Vec<_>>(), vec![10.0, 20.0, 30.0]);
+    }
+
+    /// 0.25.0: a throw sets no "shooting" flag; the grenade count going down is the throw.
+    #[test]
+    fn a_grenade_throw_counts_as_one_shot() {
+        let grenade = 0x82AC_E2D4;
+        assert_eq!(crate::weapons::class_of(grenade), Some(crate::weapons::WeaponClass::Thrown));
+        let mut c = LocalShotCounter::default();
+        let base = c.step(&st(false, grenade), Some(5), 0.0);
+        assert_eq!(c.step(&st(false, grenade), Some(4), 33.0), base.wrapping_add(1), "one thrown");
+        assert_eq!(c.step(&st(false, grenade), Some(4), 66.0), base.wrapping_add(1), "nothing more");
     }
 
     #[test]

@@ -50,7 +50,19 @@ pub const MIRRORED_BLAST_WINDOW: Duration = Duration::from_secs(4);
 /// sound match). Its shooter's game reports whom it hit; until [`MIRRORED_BLAST_WINDOW`] ends,
 /// damage it does here is not sent again and our own player ignores explosions.
 pub fn note_mirrored_blast(now: Instant) {
-    *BLAST_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) = Some(now + MIRRORED_BLAST_WINDOW);
+    note_mirrored_blast_for(now, MIRRORED_BLAST_WINDOW);
+}
+
+/// A thrown grenade burns its fuse first (0.25.0): a longer window.
+pub const MIRRORED_THROW_WINDOW: Duration = Duration::from_secs(7);
+
+/// [`note_mirrored_blast`] for `window`; never shortens a window already running.
+pub fn note_mirrored_blast_for(now: Instant, window: Duration) {
+    let mut g = BLAST_UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+    let until = now + window;
+    if g.is_none_or(|t| t < until) {
+        *g = Some(until);
+    }
 }
 
 /// The body we made ignore explosions (0 = none). Kept outside [`CombatState`] so a reset can
