@@ -315,6 +315,9 @@ struct RemotePlayer {
     track: PlayerTrack,
     last_sampled: Option<SampledPlayerState>,
     prev_target: Option<RemotePedTarget>,
+    /// 0.26.0: actions seen in this player's states, and their last report (theirs, ours then).
+    actions_seen: layer::ActionCounter,
+    actions_report: Option<([u8; vicelink_mp_proto::layer::action::COUNT], [u8; vicelink_mp_proto::layer::action::COUNT])>,
     copy: CopySlot,
     hidden_for_vehicle: bool,
     last_seat_try: Option<Instant>,
@@ -430,6 +433,8 @@ impl RemotePlayer {
             track: PlayerTrack::new(),
             last_sampled: None,
             prev_target: None,
+            actions_seen: layer::ActionCounter::default(),
+            actions_report: None,
             copy: CopySlot::PendingSpawn {
                 first_requested_at: now,
                 attempts: Attempts::new(),
@@ -545,6 +550,9 @@ pub struct PlayerSyncModule {
     seat_flag: layer::LocalSeatFlag,
     /// 0.26.0: the car we told its driver we pull them out of (sent once per entry).
     jack_sent: Option<u32>,
+    /// 0.26.0: our own action counts and when they were last sent.
+    local_actions: layer::ActionCounter,
+    actions_sent: Option<([u8; vicelink_mp_proto::layer::action::COUNT], Instant)>,
     /// 0.26.0: a player pulls us out of our seat: (them, car, when it came).
     jacked_by: Option<(u16, u32, Instant)>,
     /// Our camera as last told to the server ([`caps::CAMERA_POS`]): where, and when.
@@ -619,6 +627,8 @@ impl PlayerSyncModule {
             friend_id_sent: false,
             seat_flag: layer::LocalSeatFlag::default(),
             jack_sent: None,
+            local_actions: layer::ActionCounter::default(),
+            actions_sent: None,
             jacked_by: None,
             cam_sent: None,
             last_logged_local_state: None,
@@ -1217,6 +1227,22 @@ impl SyncModule for PlayerSyncModule {
         match msg {
             InboundMsg::ReliableEvent(ev) => {
                 let now = self.current_rx_time();
+                if let Some(vicelink_mp_proto::layer::LayerEvent::Actions { counts }) = vicelink_mp_proto::layer::LayerEvent::from_payload(&ev.payload) {
+                    if let Some(r) = self.remotes.get_mut(&ev.sender_id) {
+                        let seen = r.actions_seen.counts;
+                        if let Some((before, seen_before)) = r.actions_report {
+                            let missed = layer::missed_actions(counts, before, seen, seen_before);
+                            if missed.iter().any(|&m| m > 0)
+                                && let Some(log) = self.logger.as_ref()
+                            {
+                                let what: Vec<String> = missed.iter().enumerate().filter(|(_, m)| **m > 0).map(|(i, m)| format!("{m} {}", vicelink_mp_proto::layer::action::NAMES[i])).collect();
+                                log.info(format!("[actions] '{}' (#{}): {} not seen in their states (lost packets; the body still showed them)", r.name, ev.sender_id, what.join(", ")));
+                            }
+                        }
+                        r.actions_report = Some((counts, seen));
+                    }
+                    return;
+                }
                 if let Some(vicelink_mp_proto::layer::LayerEvent::Jack { net_id, seat }) = vicelink_mp_proto::layer::LayerEvent::from_payload(&ev.payload) {
                     // Only a player we see getting into that very car, and only if we sit in that seat.
                     let entering = self.remotes.get(&ev.sender_id).and_then(|r| r.last_sampled.as_ref()).is_some_and(|s| {
@@ -1404,6 +1430,7 @@ impl SyncModule for PlayerSyncModule {
             }
             r
         });
+        remote.actions_seen.step(&msg.state);
 
         // What explains a long gap before this state (checked before it changes the paused flag).
         let our_stand = self.last_tick_now.map_or(Duration::ZERO, |t| rx_at.saturating_duration_since(t)).max(self.last_frame_gap);
@@ -1643,6 +1670,15 @@ impl SyncModule for PlayerSyncModule {
                 let entering = if out_state.state_id == PlayerDiscreteState::EnteringVehicle { out_state.vehicle_net_id } else { 0 };
                 with_world(|w| w.local_entering_net_id = entering);
                 tick_jack(&mut self.jack_sent, &mut self.jacked_by, log, gt, &ped_ctx, &local, &out_state, &self.remotes, ctx);
+                // Action counts (0.26.0): at most 4 a second, only when one changed.
+                self.local_actions.step(&out_state);
+                let counts = self.local_actions.counts;
+                if with_world(|w| w.layer_ok)
+                    && self.actions_sent.is_none_or(|(c, at)| c != counts && ctx.now.saturating_duration_since(at) >= Duration::from_millis(250))
+                    && ctx.outbound.send_reliable_event(vicelink_mp_proto::layer::LayerEvent::Actions { counts }.to_payload())
+                {
+                    self.actions_sent = Some((counts, ctx.now));
+                }
                 // A thrown weapon has no clip: its count is the ped's ammo of that type.
                 let clip = if crate::weapons::class_of(out_state.weapon_hash) == Some(crate::weapons::WeaponClass::Thrown) {
                     vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, local.entity)
