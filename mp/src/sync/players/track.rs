@@ -16,8 +16,11 @@ use vicelink_mp_proto::{
     DEFAULT_PLAYER_TICK_HZ, PlayerDiscreteState, PlayerState, pflag, seq_newer,
 };
 
-/// Base interpolation playback delay behind estimated sender time (ms); jitter adds to it.
-pub const MIN_INTERP_DELAY_MS: f64 = 100.0;
+/// Least interpolation playback delay behind estimated sender time (ms); jitter adds to it.
+/// 0.26.0: 100 -> 60. The delay is two update gaps (66 ms at 30 Hz, so one lost update is still
+/// played between two real ones) plus the measured lateness; 0.25.1 logs showed ~110 ms with
+/// 10 ms of lateness, now ~76 ms on the same connection.
+pub const MIN_INTERP_DELAY_MS: f64 = 60.0;
 /// Maximum interpolation playback delay under heavy jitter (ms).
 pub const MAX_INTERP_DELAY_MS: f64 = 400.0;
 /// Maximum extrapolation window past the newest received state (ms); velocity fades out over it.
@@ -639,9 +642,9 @@ impl PlayerTrack {
         self.hist.back().map(|(_, s)| s)
     }
 
-    /// Current adaptive playback delay behind estimated sender time (ms): 100 ms (or two update
-    /// gaps when updates come slower, e.g. a far player thinned by the server) plus the late
-    /// allowance, clamped to `[MIN_INTERP_DELAY_MS, MAX_INTERP_DELAY_MS]` (`100..=400 ms`).
+    /// Current adaptive playback delay behind estimated sender time (ms): two update gaps (at
+    /// least 60 ms; more when updates come slower, e.g. a far player thinned by the server) plus
+    /// the late allowance, clamped to `[MIN_INTERP_DELAY_MS, MAX_INTERP_DELAY_MS]` (`60..=400 ms`).
     #[inline]
     pub fn delay_ms(&self) -> f64 {
         ((2.0 * self.interval_ms).max(MIN_INTERP_DELAY_MS) + self.late_ms)
@@ -1063,7 +1066,7 @@ mod timing_tests {
     const JITTER: [f64; 8] = [0.0, 12.0, 4.0, 20.0, 8.0, 0.0, 16.0, 6.0];
 
     #[test]
-    fn idle_heartbeats_then_motion_keep_the_delay_near_100_ms() {
+    fn idle_heartbeats_then_motion_keep_the_delay_low() {
         let (mut track, t0) = (PlayerTrack::new(), Instant::now());
         let (mut seq, mut ts) = (0u16, 10_000.0f64);
         let mut push = |track: &mut PlayerTrack, ts: f64, state: PlayerState| {
@@ -1077,14 +1080,14 @@ mod timing_tests {
             push(&mut track, ts, st(0.0, 0.0));
             assert_eq!(track.sender_mode(), SenderMode::Idle);
             let d = track.delay_ms();
-            assert!((100.0..=150.0).contains(&d), "idle delay {d}");
+            assert!((60.0..=110.0).contains(&d), "idle delay {d}");
             ts += 200.0;
         }
         // 2 s running at 30 Hz.
         for i in 0..60 {
             push(&mut track, ts, st(i as f32 * 0.2, 6.0));
             let d = track.delay_ms();
-            assert!((100.0..=150.0).contains(&d), "moving delay {d} at {i}");
+            assert!((60.0..=110.0).contains(&d), "moving delay {d} at {i}");
             ts += 33.3;
         }
         assert_eq!(track.sender_mode(), SenderMode::Moving);
@@ -1111,7 +1114,7 @@ mod timing_tests {
         }
         let off = track.stats().offset_ms;
         assert!((off - base).abs() < 2.0, "outliers moved the offset: {off} vs {base}");
-        assert!(track.delay_ms() <= 101.0, "rare outliers do not grow the delay: {}", track.delay_ms());
+        assert!(track.delay_ms() <= 2.0 * 33.3 + 1.0, "rare outliers do not grow the delay: {}", track.delay_ms());
         let x_before = track.sample(ts - 33.3 + base).unwrap().state.pos[0];
 
         // A 1.6 s TCP stall: 48 updates arrive in one burst, then normal flow resumes.
@@ -1136,12 +1139,13 @@ mod timing_tests {
         let (mut track, t0) = (PlayerTrack::new(), Instant::now());
         track.push(1, 1_000, st(0.0, 5.0), 0.0, t0);
         track.push(2, 1_033, st(0.165, 5.0), 33.0, t0);
-        // Playback is ~100 ms behind; sampling 233 ms after the last update = 100 ms extrapolated.
-        let s = track.sample(33.0 + 100.0 + 100.0).unwrap();
+        // Playback is `d` behind; sampling 100 ms past that = 100 ms extrapolated.
+        let d = track.delay_ms();
+        let s = track.sample(33.0 + d + 100.0).unwrap();
         assert!(s.extrapolating && (s.state.vel[0] - 5.0).abs() < 1e-3, "full speed early: {:?}", s.state.vel);
-        let s = track.sample(33.0 + 100.0 + 275.0).unwrap();
+        let s = track.sample(33.0 + d + 275.0).unwrap();
         assert!((s.state.vel[0] - 2.5).abs() < 0.05 && (s.state.move_blend_ratio - 0.5).abs() < 0.01, "half way: {s:?}");
-        let s = track.sample(33.0 + 100.0 + 2_000.0).unwrap();
+        let s = track.sample(33.0 + d + 2_000.0).unwrap();
         assert_eq!((s.state.vel, s.state.move_blend_ratio), ([0.0; 3], 0.0));
         assert!((s.state.pos[0] - (0.165 + 5.0 * 0.275)).abs() < 1e-3);
     }
@@ -1182,8 +1186,9 @@ mod timing_tests {
         assert!(was_extrapolating, "the copy ran past the newest update");
         // Without the ease the copy jumped back by the whole overshoot in one frame.
         assert!(worst_raw > 0.5, "the test makes a real overshoot: {worst_raw} m");
-        // 6 m/s is 0.1 m a frame; easing the overshoot out adds at most half as much again.
-        assert!(worst < 0.16, "largest step between frames {worst} m");
+        // 6 m/s is 0.1 m a frame; easing the overshoot out adds at most ~70 % more (0.26.0: the
+        // lower delay runs ~35 ms further past the newest update before the late ones come).
+        assert!(worst < 0.17, "largest step between frames {worst} m");
 
         // Once eased in, the copy is exactly on the received curve again.
         let mut twin = PlayerTrack::new();

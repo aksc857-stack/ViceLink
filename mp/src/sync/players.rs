@@ -5812,7 +5812,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn track_orders_by_seq_and_timestamp_drops_old_and_interpolates_100ms_behind() {
+    fn track_orders_by_seq_and_timestamp_drops_old_and_interpolates_two_updates_behind() {
         let mut track = PlayerTrack::new();
         let t0 = Instant::now();
 
@@ -5851,12 +5851,13 @@ mod tests {
         );
         assert_eq!(track.last_seq(), Some(14));
 
-        // Sample at local_now = 150 ms -> ~100 ms behind = sender time ~1050 ms -> x ≈ 0.50 m.
-        assert!((track.delay_ms() - MIN_INTERP_DELAY_MS).abs() < 1e-3);
+        // Two 33 ms updates behind (0.26.0; 100 ms before): sampled at 150 ms -> x ≈ 1.5 - 10 * d.
+        let d = track.delay_ms();
+        assert!((MIN_INTERP_DELAY_MS..=70.0).contains(&d), "delay {d}");
         let s = track.sample(150.0).expect("sampled");
         assert!(s.snapped, "first sample should mark snapped");
         assert!(!s.extrapolating);
-        assert!((s.state.pos[0] - 0.50).abs() < 0.05, "pos={:?}", s.state.pos);
+        assert!((s.state.pos[0] - (1.5 - d as f32 / 100.0)).abs() < 0.05, "pos={:?}", s.state.pos);
         assert!((s.state.vel[0] - 10.0).abs() < 0.2, "vel={:?}", s.state.vel);
 
         // Second sample advances smoothly without snapping.
