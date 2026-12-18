@@ -868,9 +868,17 @@ impl PlayerSyncModule {
     }
 
     fn flush_diag_if_due(&mut self, now: Instant, ctx_logger: Option<&LogHandle>) {
-        for line in crate::pose::frame::take_learned() {
+        let learned = crate::pose::frame::take_learned();
+        if !learned.is_empty() {
+            let saved = crate::pose::frame::save_rigs();
             if let Some(log) = ctx_logger.or(self.logger.as_ref()) {
-                log.info(line);
+                for line in learned {
+                    log.info(line);
+                }
+                match saved {
+                    Ok(()) => log.info("[pose] learned rigs saved for the next game".to_string()),
+                    Err(e) => log.warn(format!("[pose] learned rigs not saved: {e}")),
+                }
             }
         }
         if let Some(line) = self.local_smooth.line_due(now)
@@ -1083,6 +1091,12 @@ impl SyncModule for PlayerSyncModule {
     }
 
     fn on_session_end(&mut self, reason: &str) {
+        // Bones seen since a rig became known (new animations) are kept too.
+        if let Err(e) = crate::pose::frame::save_rigs()
+            && let Some(log) = self.logger.as_ref()
+        {
+            log.warn(format!("[pose] learned rigs not saved: {e}"));
+        }
         clear_remote_diagnostics();
         leave_race_hold();
         self.combat.reset(0);

@@ -122,6 +122,95 @@ pub fn take_learned() -> Vec<String> {
     )
 }
 
+/// 0.26.0: learned rigs are kept in `rigs.cache` in the data folder, so a known body is posed
+/// from the first frame of the next game (learning took up to ~40 s).
+const RIGS_FILE: &str = "rigs.cache";
+/// First line of the cache: its format and the game build the bones were read from.
+const RIGS_HEADER: &str = "vicelink-rigs 1 game 1.0.2.1";
+static RIGS_DIR: RwLock<Option<std::path::PathBuf>> = RwLock::new(None);
+
+fn bits_hex(v: &[AtomicBool]) -> String {
+    v.chunks(4).map(|c| {
+        let n = c.iter().enumerate().fold(0u8, |n, (i, b)| n | (u8::from(b.load(Ordering::Relaxed)) << i));
+        char::from_digit(u32::from(n), 16).unwrap_or('0')
+    }).collect()
+}
+
+fn hex_bits(s: &str, len: usize) -> Option<Vec<AtomicBool>> {
+    if s.len() != len.div_ceil(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(len);
+    for c in s.chars() {
+        let n = c.to_digit(16)?;
+        for i in 0..4 {
+            if out.len() < len {
+                out.push(AtomicBool::new(n & (1 << i) != 0));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The cache text of every known rig.
+fn rigs_text() -> String {
+    let mut lines = vec![RIGS_HEADER.to_string()];
+    if let Some(all) = RIGS.read().ok().and_then(|r| r.clone()) {
+        let mut rigs: Vec<_> = all.values().filter(|b| b.known()).cloned().collect();
+        rigs.sort_by_key(|b| b.print);
+        for b in rigs {
+            lines.push(format!("{:08x} {} {} {}", b.print, b.shared(), bits_hex(&b.driven), bits_hex(&b.animated)));
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Reads rigs from cache text; a bad line is skipped, a cache of another format or game is not used.
+fn rigs_from_text(text: &str) -> Vec<Bones> {
+    let mut lines = text.lines();
+    if lines.next() != Some(RIGS_HEADER) {
+        return Vec::new();
+    }
+    lines
+        .filter_map(|l| {
+            let mut f = l.split(' ');
+            let print = u32::from_str_radix(f.next()?, 16).ok()?;
+            let shared: usize = f.next()?.parse().ok()?;
+            if shared == 0 || shared > MAX_SHARED {
+                return None;
+            }
+            let driven = hex_bits(f.next()?, shared)?;
+            let animated = hex_bits(f.next()?, shared)?;
+            f.next().is_none().then(|| Bones { driven, animated, seen: AtomicUsize::new(STEPS_TO_KNOW), print })
+        })
+        .collect()
+}
+
+/// Loads the rig cache from `dir` (once at start); returns how many rigs it had.
+pub fn load_rigs(dir: &std::path::Path) -> usize {
+    if let Ok(mut d) = RIGS_DIR.write() {
+        *d = Some(dir.to_path_buf());
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join(RIGS_FILE)) else { return 0 };
+    let rigs = rigs_from_text(&text);
+    let n = rigs.len();
+    if let Ok(mut all) = RIGS.write() {
+        let map = all.get_or_insert_default();
+        for b in rigs {
+            map.entry(b.print).or_insert_with(|| Arc::new(b));
+        }
+    }
+    n
+}
+
+/// Writes the known rigs to the cache (when one became known). Errors are left to the caller's log.
+pub fn save_rigs() -> std::io::Result<()> {
+    let Some(dir) = RIGS_DIR.read().ok().and_then(|d| d.clone()) else { return Ok(()) };
+    let tmp = dir.join(format!("{RIGS_FILE}.tmp"));
+    std::fs::write(&tmp, rigs_text())?;
+    std::fs::rename(&tmp, dir.join(RIGS_FILE))
+}
+
 /// The bones known so far of the rig with `print` (shared bone count `shared`).
 pub fn rig_bones(print: u32, shared: usize) -> Arc<Bones> {
     if let Some(b) = RIGS.read().ok().and_then(|r| r.as_ref()?.get(&print).cloned())
@@ -751,6 +840,22 @@ mod tests {
         assert_eq!(classify(at, &b), Some(Jump::MovRax { target: 0x7FF6_0000_1000 }));
         assert_eq!(classify(at, &DRIVERS_ENTRY), None, "the game's own code is not a jump");
         assert_eq!(hex(&[0x41, 0x0F]), "41 0F");
+    }
+
+    #[test]
+    fn rig_cache_round_trips_and_refuses_bad_text() {
+        let b = Bones::new(10, 0xABCD_0001);
+        b.driven[3].store(true, Ordering::Relaxed);
+        b.animated[0].store(true, Ordering::Relaxed);
+        b.animated[9].store(true, Ordering::Relaxed);
+        let text = format!("{RIGS_HEADER}\n{:08x} {} {} {}\nnonsense line\n", b.print, b.shared(), bits_hex(&b.driven), bits_hex(&b.animated));
+        let back = rigs_from_text(&text);
+        assert_eq!(back.len(), 1);
+        let r = &back[0];
+        assert!(r.known() && r.print == b.print && r.shared() == 10);
+        assert!(r.driven(3) && r.animated(0) && r.animated(9) && !r.animated(3) && !r.animated(1));
+        assert!(rigs_from_text(&text.replace("1.0.2.1", "1.0.3.0")).is_empty(), "another game build");
+        assert!(rigs_from_text(&format!("{RIGS_HEADER}\n00000001 10 zz 000\n")).is_empty());
     }
 
     #[test]

@@ -248,6 +248,7 @@ fn init_main() {
     ));
     logger.info(format!("DLL path: {}", paths.display_load_path()));
     logger.info(format!("Data dir: {}", paths.data_dir.display()));
+    logger.info(format!("[pose] {} learned rigs loaded from the last games", crate::pose::frame::load_rigs(&paths.data_dir)));
     for line in &migrated {
         logger.info(line.clone());
     }
