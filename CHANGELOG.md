@@ -4,6 +4,16 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.25.1 (Vice Link) — Fixes and smoother players
+
+Protocol stays 7: 0.25.0 players and servers still play with 0.25.1.
+
+- **Many fixes.**
+- **An attempt at smoother movement between players.**
+- **Please send your logs:** after you play with others, type `/sendlogs` in the game, or share the `ViceLink.*.log` files from the `mods\ViceLink` folder on the project page. They show us what still goes wrong.
+
+---
+
 ## 0.25.0 (Vice Link) — The Vice Link phone, Team Deathmatch, money in the game's wallet, Player IDs
 
 **Official release.** The **Vice Link phone** on the game's own phone button, **Team Deathmatch** (Experimental), the server's **money in the game's own wallet**, **Player IDs**, **Fluxer pictures** on players, a new **player card** over heads, **ammo that is kept**, **sounds** for every event, and a **safety valve** that turns a failing part into a message instead of a crash. Protocol stays 7: 0.24.0 players and servers still play with 0.25.0; the phone, Team Deathmatch, Player IDs and pictures need 0.25.0 on both sides. Everything new is covered by automated tests; none of it has been played with two players yet.

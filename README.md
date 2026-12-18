@@ -3,7 +3,7 @@
 <h1 align="center">Vice Link</h1>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.25.0-ff78aa">
+  <img alt="version" src="https://img.shields.io/badge/version-0.25.1-ff78aa">
   <img alt="loaders" src="https://img.shields.io/badge/runs%20on-LarpCity%20%7C%20VODKA-8a5cff">
   <img alt="status" src="https://img.shields.io/badge/status-official%20release-5bd68a">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0--or--later-lightgrey">
@@ -13,7 +13,7 @@
 Play together with friends: shared world, cars, chat, voice, PvP, **1v1 duels and races** (experimental), the story in **Co-op** (experimental), and mods made for your server, on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** **0.25.0 is the current official release** ([what changed](CHANGELOG.md)): the **Vice Link phone** on the game's own phone button, **Team Deathmatch**, the server's **money in the game's own wallet**, **Player IDs** and **Fluxer pictures** on players. **Team Deathmatch, 1v1 duels, races and Co-op are experimental**; some features are still being tested (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
+> **Status:** **0.25.1 is the current official release**: many fixes and an attempt at smoother movement between players. **Please send your logs** after you play with others (`/sendlogs` in the game). Since 0.25.0 ([what changed](CHANGELOG.md)): the **Vice Link phone** on the game's own phone button, **Team Deathmatch**, the server's **money in the game's own wallet**, **Player IDs** and **Fluxer pictures** on players. **Team Deathmatch, 1v1 duels, races and Co-op are experimental**; some features are still being tested (see [Status](#status)). **Want to help?** See [TESTING.md](TESTING.md).
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
