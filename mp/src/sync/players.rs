@@ -3288,7 +3288,14 @@ impl SyncModule for PlayerSyncModule {
                 {
                     // Our own hit shows the game's reaction (SixM): the pose lets go for 160 ms,
                     // then comes back over 80 ms.
-                    let hit_weight = remote.flinch.map_or(1.0, |f| {
+                    // 0.25.1: not while they fight with fists or a melee weapon. The 2-player log
+                    // showed the pose let go 119 times in one 30 s fist fight, so the copy stood in
+                    // its idle task instead of throwing their punches.
+                    let close_fight = matches!(
+                        crate::weapons::class_of(sampled.state.weapon_hash),
+                        Some(crate::weapons::WeaponClass::Unarmed | crate::weapons::WeaponClass::Melee)
+                    );
+                    let hit_weight = remote.flinch.filter(|_| !close_fight).map_or(1.0, |f| {
                         let e = (local_now_ms - f.at_ms) as f32;
                         ((e - 160.0) / 80.0).clamp(0.0, 1.0)
                     });
@@ -5185,6 +5192,13 @@ fn tick_copy_weapon(
         match give_ped_weapon(gt, ped_ctx, ped, ent_id, want, true) {
             ArmResult::Failed => (false, "failed"),
             r => {
+                // 0.25.1: a copy given a gun holds no rounds for it, so the game swapped heavy guns
+                // (the LMG) out of its hand every 0.5-3.5 s and their shots used the stand-in gun's
+                // muffled sound. The copy never fires on its own (its bullets are ours), so endless
+                // rounds change nothing else.
+                if let Some(h) = handle {
+                    let _ = n("native.set_ped_infinite_ammo_all", rva::SET_PED_INFINITE_AMMO_ALL, &[Arg::Handle(h), Arg::Bool(true)]);
+                }
                 let native = set_in_hand(want);
                 let how = match r {
                     ArmResult::Equipped => "already owned",

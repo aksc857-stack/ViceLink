@@ -43,7 +43,11 @@ pub const CMD_ID_ACHIEVE_HEADING: u32 = 0x02;
 pub const DIR_EMA_ALPHA: f32 = 0.4;
 /// Soft convergence bounds (m).
 pub const CONVERGE_MIN_M: f32 = 0.05;
-pub const CONVERGE_MAX_STEP_M: f32 = 0.05;
+/// 0.25.1: 0.05 -> 0.12 (up to ~5 m/s at 40 fps). The two-player log showed copies 1-2 m behind
+/// (up to 7 m), so punches landed in the air beside their target.
+pub const CONVERGE_MAX_STEP_M: f32 = 0.12;
+/// Past this the copy is pulled in even while its own legs stand (a punch, a lunge).
+pub const CONVERGE_ALWAYS_M: f32 = 0.6;
 pub const CONVERGE_Z_DEADBAND_M: f32 = 0.25;
 pub const CONVERGE_MIN_ORDER_AGE_FRAMES: u64 = 2;
 pub const CONVERGE_MIN_ACTUAL_SPEED_MPS: f32 = 0.25;
@@ -120,8 +124,8 @@ impl LocoSettings {
         run_mps: 4.0,
         sprint_mps: 7.0,
         catchup: 0.6,
-        converge_gain: 0.05,
-        converge_base_m: 0.04,
+        converge_gain: 0.12,
+        converge_base_m: 0.10,
         sprint_rate_max: SPRINT_RATE_ENGINE_MAX,
         game_blend: true,
     };
@@ -960,7 +964,7 @@ impl Walker {
             let settled_order = self
                 .order
                 .is_some_and(|o| i.frame.saturating_sub(o.frame) >= CONVERGE_MIN_ORDER_AGE_FRAMES);
-            if copy_animating
+            if (copy_animating || dist_xy(i.pos, i.here) > CONVERGE_ALWAYS_M)
                 && settled_order
                 && plan.go.is_none()
                 && !plan.task_restarted
@@ -1026,7 +1030,7 @@ impl Walker {
             let settled_order = self
                 .order
                 .is_some_and(|o| i.frame.saturating_sub(o.frame) >= CONVERGE_MIN_ORDER_AGE_FRAMES);
-            if copy_animating && settled_order && !plan.task_restarted && !i.task_ended {
+            if (copy_animating || off_xy > CONVERGE_ALWAYS_M) && settled_order && !plan.task_restarted && !i.task_ended {
                 plan.converge = soft_converge(s, i.here, i.pos, dt_s);
             }
         }
