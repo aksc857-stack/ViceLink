@@ -79,6 +79,8 @@ pub struct SyncWorld {
     /// `EnteringVehicle` state. Written by the player module; the vehicle module holds that copy's
     /// doors meanwhile (the owner's game plays our entry on its real car and sends the door back).
     pub local_entering_net_id: u32,
+    /// 0.26.0: the car we walk into that the vehicle module shared at the first step (id, entity).
+    pub local_entering_shared: Option<(u32, u64)>,
 }
 
 impl SyncWorld {

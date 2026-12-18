@@ -17,6 +17,7 @@
 //!   despawns, and teleports with reasons.
 
 pub mod flinch;
+pub mod layer;
 pub mod looks;
 pub mod pose;
 pub mod seat;
@@ -319,6 +320,8 @@ struct RemotePlayer {
     last_seat_try: Option<Instant>,
     /// Car-entry animation in progress: `(vehicle copy, started)`.
     enter_task: Option<(u64, Instant)>,
+    /// 0.26.0: the copy slides to the next seat with the game's own animation (car, seat, since).
+    shuffle_task: Option<(u64, u8, Instant)>,
     /// When the copy started getting out of its car with the game's animation (0.10.0).
     exit_task: Option<Instant>,
     /// Shots held back since then: the copy did not hold the new gun yet (see [`SHOT_HOLD`]).
@@ -437,6 +440,7 @@ impl RemotePlayer {
             hidden_for_vehicle: false,
             last_seat_try: None,
             enter_task: None,
+            shuffle_task: None,
             exit_task: None,
             shot_hold_since: None,
             parachute_check: None,
@@ -537,6 +541,8 @@ pub struct PlayerSyncModule {
     combat: crate::sync::combat::CombatState,
     /// Our `FriendId` went out this session.
     friend_id_sent: bool,
+    /// 0.26.0: our player keeps its seat (no automatic slide into the driver's seat).
+    seat_flag: layer::LocalSeatFlag,
     /// Our camera as last told to the server ([`caps::CAMERA_POS`]): where, and when.
     cam_sent: Option<(Option<[f32; 3]>, Instant)>,
     /// Last logged description of our own outgoing state (`[local]` lines on change).
@@ -607,6 +613,7 @@ impl PlayerSyncModule {
             roster_names: HashMap::new(),
             combat: crate::sync::combat::CombatState::default(),
             friend_id_sent: false,
+            seat_flag: layer::LocalSeatFlag::default(),
             cam_sent: None,
             last_logged_local_state: None,
             coop_local_at: None,
@@ -1576,6 +1583,9 @@ impl SyncModule for PlayerSyncModule {
                     self.friend_id_sent = id == 0 || ctx.outbound.send_reliable_event(EventPayload::FriendId { id });
                 }
                 tick_local_combat(&mut self.combat, &self.roster_names, log, gt, &ped_ctx, &local, ctx);
+                if let Some(line) = self.seat_flag.tick(gt, &ped_ctx, local.entity, local.vehicle_ptr != 0, ctx.now) {
+                    log_line(log, line);
+                }
                 tick_local_race(log, gt, &local, ctx);
                 tick_camera_pos(&mut self.cam_sent, self.negotiated_caps, log, local.pos, ctx);
                 crate::resources::note_me(local.pos, local.heading_deg);
@@ -2842,6 +2852,41 @@ impl SyncModule for PlayerSyncModule {
                         let moving_seats = task_age.is_none()
                             && seat::copy_in_any_seat(gt, &ped_ctx, copy.entity, veh_entity)
                             && !seat::copy_in_seat(gt, &ped_ctx, copy.entity, veh_entity, seat);
+                        // 0.26.0: front passenger <-> driver slides over with the game's animation
+                        // (0.25.x warped it out and back in). Bounded: warped after SHUFFLE_MAX.
+                        let slide = remote.shuffle_task.filter(|&(v, s, _)| v == veh_entity && s == seat);
+                        if slide.is_none() {
+                            remote.shuffle_task = None;
+                        }
+                        let slid = slide.is_some() && seat::copy_in_seat(gt, &ped_ctx, copy.entity, veh_entity, seat);
+                        if slid
+                            && let Some((_, _, t)) = slide
+                            && let Some(log) = ctx.logger.or(self.logger.as_ref())
+                        {
+                            log.info(format!("[seat] '{}' (#{player_id}): slid to seat {seat} after {:.1} s", remote.name, ctx.now.saturating_duration_since(t).as_secs_f32()));
+                        }
+                        if moving_seats && !slid {
+                            match slide {
+                                Some((_, _, t)) if ctx.now.saturating_duration_since(t) < layer::SHUFFLE_MAX => break 'warp,
+                                Some(_) => {
+                                    remote.shuffle_task = None;
+                                    if let Some(log) = ctx.logger.or(self.logger.as_ref()) {
+                                        log.info(format!("[seat] '{}' (#{player_id}): slide to seat {seat} not done after {} ms, seating the copy", remote.name, layer::SHUFFLE_MAX.as_millis()));
+                                    }
+                                }
+                                None if copy.active_seat.is_some_and(|from| layer::can_slide(from, seat))
+                                    && layer::task_shuffle_seat(gt, &ped_ctx, copy.entity, veh_entity) =>
+                                {
+                                    remote.shuffle_task = Some((veh_entity, seat, ctx.now));
+                                    if let Some(log) = ctx.logger.or(self.logger.as_ref()) {
+                                        log.info(format!("[seat] '{}' (#{player_id}): slides from seat {:?} to seat {seat} (game animation)", remote.name, copy.active_seat));
+                                    }
+                                    break 'warp;
+                                }
+                                None => {}
+                            }
+                        }
+                        let moving_seats = moving_seats && !slid;
                         if moving_seats {
                             seat::stop_copy_tasks(gt, &ped_ctx, copy.entity);
                             detach_ped_from_vehicle(gt, &ped_ctx, copy.entity);
@@ -2872,7 +2917,10 @@ impl SyncModule for PlayerSyncModule {
                             false
                         };
                         // The game seated the copy itself: the animation finished, nothing to warp.
-                        let in_by_anim = task_age.is_some() && seat::copy_in_seat(gt, &ped_ctx, copy.entity, veh_entity, seat);
+                        let in_by_anim = slid || (task_age.is_some() && seat::copy_in_seat(gt, &ped_ctx, copy.entity, veh_entity, seat));
+                        if slid {
+                            remote.shuffle_task = None;
+                        }
                         let mut entry_note: Option<String> = None;
                         if started {
                             remote.enter_task = Some((veh_entity, ctx.now));
@@ -2944,6 +2992,10 @@ impl SyncModule for PlayerSyncModule {
                             }
                             copy.active_vehicle_ptr = veh_entity;
                             copy.active_seat = Some(seat);
+                            // 0.26.0: the game must not move a passenger copy into the driver's seat.
+                            if seat != 0 {
+                                let _ = layer::keep_no_auto_shuffle(gt, &ped_ctx, copy.entity, true);
+                            }
                             remote.last_car = veh_entity;
                             remote.seated_net_id =
                                 (target.vehicle_net_id != 0).then_some(target.vehicle_net_id);
@@ -4347,6 +4399,9 @@ fn entering_vehicle_target(
         let mut v: Vec<(u32, u64)> = w.vehicle_copies.iter().map(|(id, c)| (*id, c.entity)).collect();
         if let Some((id, _)) = w.local_vehicle {
             v.push((id, w.local_vehicle_entity));
+        }
+        if let Some((id, ent)) = w.local_entering_shared {
+            v.push((id, ent));
         }
         v
     });
