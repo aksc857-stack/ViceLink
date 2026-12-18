@@ -1484,6 +1484,16 @@ impl SyncModule for PlayerSyncModule {
             let veh_slab = self.pools.vehicles.as_ref().map(|v| &v.slab);
             let ped_ctx = PedContext::new(ctx.title_base, ctx.rvas, ped_slab, veh_slab);
             if let Some(mut local) = self.local_reader.read(gt, &ped_ctx) {
+                // 0.25.0: an open parachute was never read, so the others saw a plain fall.
+                type Df = DiscreteFlags;
+                if local.on_foot
+                    && (local.discrete_flags.contains(Df::IN_AIR) || local.discrete_flags.contains(Df::FALLING))
+                    && !matches!(local.state_id, PedDiscreteState::Dead | PedDiscreteState::Ragdoll)
+                    && parachute_open(gt, &ped_ctx, local.entity)
+                {
+                    local.discrete_flags.set(Df::PARACHUTING, true);
+                    local.state_id = PedDiscreteState::Parachuting;
+                }
                 self.local_pos = local.pos;
                 self.local_entity = local.entity;
                 // The body's own "no weapon" item (0xeba4bbde on MP bodies) is not a weapon to copy.
@@ -3370,6 +3380,14 @@ impl SyncModule for PlayerSyncModule {
                 // While the copy plays its get-out animation, on-foot tasks would cancel it.
                 // A throw from the copy is new (0.25.0): under the crash guard, so a game that
                 // falls over on it turns throws off at the next start and keeps the rest.
+                if target.state_id == PedDiscreteState::Parachuting && prev.state_id != PedDiscreteState::Parachuting {
+                    let r = open_copy_parachute(gt, &ped_ctx, copy.entity);
+                    log_line(ctx.logger.or(self.logger.as_ref()), format!(
+                        "[players] '{}' (#{player_id}) opened a parachute: their copy opens one ({})",
+                        remote.name,
+                        match r { Some(true) => "done", Some(false) => "the call failed", None => "off after a crash" }
+                    ));
+                }
                 let throwing = target.shot_count != prev.shot_count
                     && crate::weapons::class_of(target.weapon_hash) == Some(crate::weapons::WeaponClass::Thrown);
                 let disc_out = if remote.exit_task.is_some() {
@@ -5154,6 +5172,43 @@ fn tick_copy_weapon(
         combat.weapon_check_soon(player_id, now);
         log_line(log, format!("[weapons] copy of '{name}' (#{player_id}) now holds {want:#x} ({how})"));
     }
+}
+
+/// `PED::GET_PED_PARACHUTE_STATE` (`h -> i32`): 1 opening, 2 open (gliding).
+const GET_PED_PARACHUTE_STATE: u64 = 0x04BC_D4C0;
+/// `TASK::TASK_PARACHUTE(ped, give, instant)`: the copy opens a parachute of its own.
+const TASK_PARACHUTE: u64 = 0x044C_7670;
+
+/// Our player's parachute is open. New in 0.25.0: its first reads run under the crash guard
+/// (read only in the air, so rarely), then it counts as proven for this run.
+fn parachute_open(gt: &GameThread, ped_ctx: &PedContext<'_>, ped: u64) -> bool {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use vicelink_game::natives::{self, Arg};
+    static READS: AtomicU32 = AtomicU32::new(0);
+    let Some(h) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped) else { return false };
+    let read = || {
+        natives::call(gt, ped_ctx.base, ped_ctx.rvas.get("native.get_ped_parachute_state").unwrap_or(GET_PED_PARACHUTE_STATE), &[Arg::Handle(h)])
+            .map(natives::ret_i32)
+            .is_some_and(|s| s == 1 || s == 2)
+    };
+    let n = READS.load(Ordering::Relaxed);
+    if n >= 30 {
+        return read();
+    }
+    let open = crate::crash_guard::run("parachute-read", read);
+    if open.is_some() {
+        READS.store(n + 1, Ordering::Relaxed);
+    }
+    open.unwrap_or(false)
+}
+
+/// The remote player opened a parachute: their copy opens one too (under the crash guard).
+fn open_copy_parachute(gt: &GameThread, ped_ctx: &PedContext<'_>, ped: u64) -> Option<bool> {
+    use vicelink_game::natives::{self, Arg};
+    let h = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped)?;
+    crate::crash_guard::run("remote-parachute", || {
+        natives::call(gt, ped_ctx.base, ped_ctx.rvas.get("native.task_parachute").unwrap_or(TASK_PARACHUTE), &[Arg::Handle(h), Arg::Bool(true), Arg::Bool(false)]).is_some()
+    })
 }
 
 /// Longest a remote shot waits for its gun to be in the copy's hand (a few equip frames).
