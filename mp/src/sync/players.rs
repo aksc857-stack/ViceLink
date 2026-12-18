@@ -5352,7 +5352,7 @@ mod tests {
     use crate::net::{NetClient, NetConfig, NetQueues};
     use crate::session::{SessionSnapshot, SessionState, parse_join_target};
     use crate::sync::players::track::{
-        IDLE_SEND_INTERVAL, MIN_INTERP_DELAY_MS, PlayerTrack, PushOutcome, SendCadence,
+        MIN_INTERP_DELAY_MS, PlayerTrack, PushOutcome, SendCadence,
         build_outbound_player_state,
     };
     use crate::sync::world::{self, VehicleCopy};
@@ -5420,7 +5420,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn send_cadence_enforces_30hz_on_change_and_5hz_when_idle() {
+    fn send_cadence_holds_30hz_on_any_frame_rate_moving_or_not() {
         let mut cadence = SendCadence::new(30);
         let t0 = Instant::now();
         let s0 = make_on_foot_state([10.0, 20.0, 5.0], [0.0; 3], 90.0);
@@ -5428,27 +5428,25 @@ mod tests {
         // First sample always sends immediately.
         assert!(cadence.should_send(t0, &s0));
         cadence.mark_sent(t0, s0);
-
-        // Unchanged state at 34 ms (30 Hz period) does NOT send when idle.
-        assert!(!cadence.should_send(t0 + Duration::from_millis(34), &s0));
-        assert!(!cadence.should_send(t0 + Duration::from_millis(199), &s0));
-
-        // Unchanged state at 200 ms (5 Hz heartbeat) DOES send.
-        assert!(cadence.should_send(t0 + IDLE_SEND_INTERVAL, &s0));
-
-        // Changed state before 33.3 ms is rate-limited (no 120 Hz flooding).
-        let s_moved = make_on_foot_state([10.5, 20.0, 5.0], [3.0, 0.0, 0.0], 90.0);
-        assert!(!cadence.should_send(t0 + Duration::from_millis(16), &s_moved));
-
-        // Changed state at >= 34 ms sends immediately at 30 Hz.
-        assert!(cadence.should_send(t0 + Duration::from_millis(34), &s_moved));
-        cadence.mark_sent(t0 + Duration::from_millis(34), s_moved);
-
-        // Flag / discrete state change also triggers at 30 Hz.
-        let mut s_jump = s_moved;
+        // Not before the period (no 120 Hz flooding), standing still or moving.
+        assert!(!cadence.should_send(t0 + Duration::from_millis(16), &s0));
+        // 0.25.0: at 40 frames a second (25 ms) it still sends 30 a second, standing still too
+        // (before: every second frame, 20 a second, and 5 a second when idle).
+        let mut sent = 1;
+        for f in 1..=40u64 {
+            let now = t0 + Duration::from_millis(25 * f);
+            if cadence.should_send(now, &s0) {
+                cadence.mark_sent(now, s0);
+                sent += 1;
+            }
+        }
+        assert!((30..=31).contains(&sent), "{sent} sends in one second");
+        // A jump take-off goes at once, between two scheduled sends.
+        let t1 = t0 + Duration::from_millis(1_000);
+        let mut s_jump = s0;
         s_jump.state_id = PlayerDiscreteState::Jumping;
         s_jump.flags |= pflag::IN_AIR;
-        assert!(cadence.should_send(t0 + Duration::from_millis(68), &s_jump));
+        assert!(cadence.should_send(t1 + Duration::from_millis(10), &s_jump));
     }
 
     #[test]

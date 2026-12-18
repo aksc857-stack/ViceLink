@@ -174,7 +174,13 @@ pub struct SendCadence {
     idle_interval: Duration,
     last_sent_at: Option<Instant>,
     last_sent_state: Option<PlayerState>,
+    /// When the next send is due: a fixed 30 Hz schedule. 0.25.0: "33 ms since the last send"
+    /// at ~40 fps fell on every second frame (20 a second, the test's "interval 49 ms").
+    next_due: Option<Instant>,
 }
+
+/// A frame this close to the due time sends (a frame is never exactly on time).
+const SEND_SLACK: Duration = Duration::from_millis(4);
 
 impl Default for SendCadence {
     fn default() -> Self {
@@ -196,6 +202,7 @@ impl SendCadence {
             idle_interval: IDLE_SEND_INTERVAL.max(active_interval),
             last_sent_at: None,
             last_sent_state: None,
+            next_due: None,
         }
     }
 
@@ -221,22 +228,24 @@ impl SendCadence {
     /// take-off pose and discrete state are transmitted immediately without dropping
     /// short pulses between 30 Hz ticks.
     pub fn should_send(&self, now: Instant, candidate: &PlayerState) -> bool {
-        let (Some(last_at), Some(last_state)) = (self.last_sent_at, self.last_sent_state.as_ref())
-        else {
+        let (Some(due), Some(last_state)) = (self.next_due, self.last_sent_state.as_ref()) else {
             return true;
         };
-        let elapsed = now.saturating_duration_since(last_at);
-        if elapsed >= self.idle_interval {
-            return true;
-        }
-        if is_takeoff_rising_edge(last_state, candidate) {
-            return true;
-        }
-        elapsed >= self.active_interval && player_state_changed(last_state, candidate)
+        // Always the full rate, standing still too: the others' copy never waits for a change.
+        now + SEND_SLACK >= due || is_takeoff_rising_edge(last_state, candidate)
     }
 
     /// Records that `state` was transmitted at `now`.
     pub fn mark_sent(&mut self, now: Instant, state: PlayerState) {
+        let due = self.next_due.unwrap_or(now);
+        // An early take-off send keeps the schedule; a long stall starts it again from now.
+        if now + SEND_SLACK >= due {
+            self.next_due = Some(if now.saturating_duration_since(due) < self.active_interval {
+                due + self.active_interval
+            } else {
+                now + self.active_interval
+            });
+        }
         self.last_sent_at = Some(now);
         self.last_sent_state = Some(state);
     }

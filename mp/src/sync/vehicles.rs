@@ -2222,10 +2222,21 @@ impl VehiclesModule {
         Duration::from_secs_f64(1.0 / f64::from(hz))
     }
 
+    /// `last_send_at` is the scheduled time of the last send, so the rate holds at 30 a second
+    /// on any frame rate (0.25.0: "33 ms since the last" fell on every second frame at ~40 fps).
     #[inline]
     fn is_send_due(&self, now: Instant) -> bool {
         self.last_send_at
-            .is_none_or(|t| now.saturating_duration_since(t) >= self.send_interval())
+            .is_none_or(|t| now + Duration::from_millis(4) >= t + self.send_interval())
+    }
+
+    /// The slot the send at `now` filled: the next on the schedule, or `now` after a stall.
+    fn send_slot(&self, now: Instant) -> Instant {
+        let period = self.send_interval();
+        match self.last_send_at {
+            Some(t) if now.saturating_duration_since(t) < period * 2 => t + period,
+            _ => now,
+        }
     }
 
     /// Deterministic entry point for ingesting a remote `VehicleState` at explicit timestamp `now`
@@ -2976,7 +2987,7 @@ impl VehiclesModule {
             }
             if state.is_valid() {
                 let _ = outbound.send_vehicle_state(state);
-                self.last_send_at = Some(now);
+                self.last_send_at = Some(self.send_slot(now));
                 self.counters.states_out += 1;
             }
         }

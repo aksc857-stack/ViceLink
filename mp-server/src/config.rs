@@ -64,8 +64,9 @@ pub struct PoseRelayTiers {
 impl Default for PoseRelayTiers {
     fn default() -> Self {
         Self {
-            close_m: 25.0,
-            mid_m: 60.0,
+            // 0.25.0: full rate to every posing player (120 m); the crowd limit still thins a crowd.
+            close_m: 120.0,
+            mid_m: 120.0,
             far_m: 120.0,
             close_interval: Duration::ZERO,
             mid_interval: Duration::from_millis(60),
@@ -144,7 +145,9 @@ pub struct StateRelayTiers {
 
 impl Default for StateRelayTiers {
     fn default() -> Self {
-        Self { full_m: 60.0, mid_m: 150.0, far_m: 400.0, zone_m: 1000.0 }
+        // 0.25.0: every player in your zone at the full 30 a second (60 m before: 10 a second
+        // beyond it made everyone a few streets away move in steps).
+        Self { full_m: 1000.0, mid_m: 1000.0, far_m: 1000.0, zone_m: 1000.0 }
     }
 }
 
@@ -693,12 +696,12 @@ tunnel = false
 ; cloudflared =
 ; Optional: automatically ask the router to forward the UDP port via UPnP (ignored when tunnel = true).
 upnp = false
-; Movement of other players and cars is sent at full rate within relay_full_m metres, about 10 times
-; a second within relay_10hz_m, 5 times within relay_5hz_m, once a second within relay_zone_m, and
-; beyond that (outside each other's zone) only every 2.5 seconds for the map (never cut).
-relay_full_m = 60
-relay_10hz_m = 150
-relay_5hz_m = 400
+; Movement of other players and cars is sent at full rate (30 a second) within relay_full_m metres,
+; about 10 times a second within relay_10hz_m, 5 times within relay_5hz_m, once a second within
+; relay_zone_m, and beyond that (outside each other's zone) only every 2.5 seconds for the map.
+relay_full_m = 1000
+relay_10hz_m = 1000
+relay_5hz_m = 1000
 relay_zone_m = 1000
 ";
 
@@ -1496,7 +1499,8 @@ mod tests {
 
     #[test]
     fn state_relay_tiers_thin_by_distance_and_are_configurable() {
-        let t = StateRelayTiers::default();
+        assert_eq!(StateRelayTiers::default().min_interval(999.0), Duration::ZERO, "the whole zone at full rate");
+        let t = StateRelayTiers { full_m: 60.0, mid_m: 150.0, far_m: 400.0, zone_m: 1000.0 };
         assert_eq!(t.min_interval(59.0), Duration::ZERO);
         assert_eq!(t.min_interval(100.0), Duration::from_millis(90));
         assert_eq!(t.min_interval(399.0), Duration::from_millis(190));
