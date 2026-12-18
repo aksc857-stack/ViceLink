@@ -26,6 +26,7 @@
 pub mod radio;
 mod car_hits;
 mod car_layer;
+pub mod seat_cycle;
 mod garage;
 mod mission_cars;
 mod park;
@@ -1991,6 +1992,7 @@ pub struct VehiclesModule {
     garage: garage::Garage,
     car_hits: car_hits::CarHits,
     car_layer: car_layer::CarLayer,
+    seat_cycle: seat_cycle::SeatCycle,
     /// 0.21.0: the server knows `caps::VEHICLE_PARK` (else the 0.20.0 parked keepalive).
     park_enabled: bool,
     /// Cars we own and nobody drives (see [`park`]).
@@ -2057,6 +2059,7 @@ impl VehiclesModule {
             garage: garage::Garage::default(),
             car_hits: car_hits::CarHits::default(),
             car_layer: car_layer::CarLayer::default(),
+            seat_cycle: seat_cycle::SeatCycle::default(),
             park_enabled: false,
             loose: Vec::new(),
         }
@@ -5381,6 +5384,10 @@ impl SyncModule for VehiclesModule {
                 Some((gt, ctx.title_base, ctx.rvas, veh_slab.as_ref())),
                 ctx.logger,
             );
+
+            // Seat key (0.26.0): the next free seat of our car.
+            let speed = local_input.snapshot.as_ref().map_or(0.0, |s| vicelink_mp_proto::vec3_len(s.lin_vel));
+            self.step_seat_cycle_game(gt, ctx.title_base, ctx.rvas, local_input.local_ped, local_input.vehicle_entity, speed, ctx.now, ctx.logger);
 
             // Pause care (0.21.0): a paused owner's car we keep going.
             self.step_caretake_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, ctx.now, ctx.logger);

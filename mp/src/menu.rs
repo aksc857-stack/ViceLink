@@ -154,10 +154,12 @@ pub enum BindTarget {
     DuelAcceptKey,
     DuelDeclineKey,
     PhoneKey,
+    /// Next seat in the car (0.26.0).
+    SeatKey,
 }
 
 impl BindTarget {
-    const ALL: [BindTarget; 6] = [Self::MenuKey, Self::ChatKey, Self::InteractKey, Self::DuelAcceptKey, Self::DuelDeclineKey, Self::PhoneKey];
+    const ALL: [BindTarget; 7] = [Self::MenuKey, Self::ChatKey, Self::InteractKey, Self::DuelAcceptKey, Self::DuelDeclineKey, Self::PhoneKey, Self::SeatKey];
 
     /// Its row on the Settings page.
     fn row(self) -> &'static str {
@@ -168,6 +170,7 @@ impl BindTarget {
             Self::DuelAcceptKey => "settings_duel_accept_key",
             Self::DuelDeclineKey => "settings_duel_decline_key",
             Self::PhoneKey => "settings_phone_key",
+            Self::SeatKey => "settings_seat_key",
         }
     }
 
@@ -179,6 +182,7 @@ impl BindTarget {
             Self::DuelAcceptKey => &mut c.duel_accept_key,
             Self::DuelDeclineKey => &mut c.duel_decline_key,
             Self::PhoneKey => &mut c.phone_key,
+            Self::SeatKey => &mut c.seat_key,
         }
     }
 }
@@ -2667,6 +2671,7 @@ fn build_mp_menu(
             MenuItem::choice("settings_invite_sound", "1v1 Invite Sound (plays when picked)", crate::sound::choice_labels(), usize::from(config.invite_sound)),
             MenuItem::toggle("settings_mod_sounds", "Vice Link Sounds", config.mod_sounds),
             MenuItem::choice("settings_phone_key", "Phone Key", vec![vk_display_name(config.phone_key)], 0),
+            MenuItem::choice("settings_seat_key", "Next Seat Key", vec![vk_display_name(config.seat_key)], 0),
             MenuItem::choice(
                 "settings_pad_combo",
                 "Controller Menu Combo",
@@ -2697,6 +2702,7 @@ fn build_mp_menu(
                         ("settings_duel_accept_key", ui::CHECK),
                         ("settings_duel_decline_key", ui::CROSS),
                         ("settings_phone_key", ui::BRIEF),
+                        ("settings_seat_key", ui::GAMEPAD),
                         ("settings_pad_combo", ui::GAMEPAD),
                     ],
                 ),

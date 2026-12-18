@@ -687,6 +687,7 @@ fn run_ui_input_loop(
     let mut phone_published: Option<Instant> = None;
     let mut phone_live = false;
     let mut phone_key_was = false;
+    let mut seat_key_was = false;
     let mut anim_timer = AnimTimer::default();
     let mut key_capture = input::KeyCapture::default();
 
@@ -869,6 +870,9 @@ fn run_ui_input_loop(
                     None => logger.info("[race] passed on the open race (not now)"),
                 }
             }
+        }
+        if pressed(ctrl.config.seat_key, &mut seat_key_was) {
+            crate::sync::vehicles::seat_cycle::ask();
         }
         if pressed(ctrl.config.interact_key, &mut interact_was)
             && let Some(id) = crate::sync::markers::aimed_player()
