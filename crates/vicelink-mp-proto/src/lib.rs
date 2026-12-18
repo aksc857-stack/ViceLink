@@ -40,6 +40,7 @@
 
 pub mod conn;
 pub mod events;
+pub mod layer;
 pub mod listing;
 pub mod math;
 pub mod outbox;
@@ -100,7 +101,7 @@ pub const LEGACY_V2_MAGIC: [u8; 4] = *b"MYCP";
 /// shooter's copy, which only 0.22.0 guards against, so 0.21.0 is refused).
 pub const PROTO_VERSION: u8 = 7;
 /// Human-readable MP release version string.
-pub const MP_VERSION: &str = "0.25.1";
+pub const MP_VERSION: &str = "0.26.0";
 /// Fixed header length in bytes (`magic[4] + ver[1] + type[1] + seq[2] + ack[2] + ack_bits[4] + ts[4]`).
 pub const HEADER_SIZE: usize = 18;
 /// Largest datagram on the wire (MTU-safe), sealed or not.

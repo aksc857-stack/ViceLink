@@ -2442,3 +2442,23 @@ fn content_events_roundtrip_and_refuse_bad_ranges() {
         assert!(Packet::new(1, 0, 0, 0, Payload::ReliableEvents(msg)).encode().is_err());
     }
 }
+
+#[test]
+fn an_unknown_event_is_always_the_last_of_its_packet_so_every_batch_decodes() {
+    let mut tx = ReliableChannel::new();
+    tx.enqueue(1, EventPayload::Chat { text: "a".into() });
+    tx.enqueue(1, EventPayload::Unknown { tag: 0xC0, data: vec![1, 0, 0, 0, 3] });
+    tx.enqueue(1, EventPayload::Chat { text: "b".into() });
+    tx.enqueue(1, EventPayload::Unknown { tag: 0xC1, data: vec![1, 0, 0, 0, 2] });
+    tx.enqueue(1, EventPayload::Unknown { tag: 0xC2, data: vec![1, 0, 0, 0, 0] });
+    let pkts = tx.poll_send(0);
+    let mut seen = 0;
+    for p in pkts {
+        let raw = p.encode().expect("encodes");
+        let Payload::ReliableEvents(msg) = Packet::decode(&raw).expect("every batch decodes").payload else { panic!() };
+        let unknown_at: Vec<usize> = msg.events.iter().enumerate().filter(|(_, e)| matches!(e.payload, EventPayload::Unknown { .. })).map(|(i, _)| i).collect();
+        assert!(unknown_at.iter().all(|&i| i + 1 == msg.events.len()), "unknown only last");
+        seen += msg.events.len();
+    }
+    assert_eq!(seen, 5);
+}

@@ -25,6 +25,7 @@
 
 pub mod radio;
 mod car_hits;
+mod car_layer;
 mod garage;
 mod mission_cars;
 mod park;
@@ -1989,6 +1990,7 @@ pub struct VehiclesModule {
     mission_cars: mission_cars::MissionCars,
     garage: garage::Garage,
     car_hits: car_hits::CarHits,
+    car_layer: car_layer::CarLayer,
     /// 0.21.0: the server knows `caps::VEHICLE_PARK` (else the 0.20.0 parked keepalive).
     park_enabled: bool,
     /// Cars we own and nobody drives (see [`park`]).
@@ -2054,6 +2056,7 @@ impl VehiclesModule {
             mission_cars: mission_cars::MissionCars::default(),
             garage: garage::Garage::default(),
             car_hits: car_hits::CarHits::default(),
+            car_layer: car_layer::CarLayer::default(),
             park_enabled: false,
             loose: Vec::new(),
         }
@@ -5097,6 +5100,7 @@ impl SyncModule for VehiclesModule {
         self.local_entity_ids.clear();
         self.local_doors_open.clear();
         self.door_echo = None;
+        self.car_layer.reset();
         self.caretake = None;
         self.remote_passenger_of.clear();
         self.resume_adopt = None;
@@ -5186,6 +5190,7 @@ impl SyncModule for VehiclesModule {
         self.local_entity_ids.clear();
         self.local_doors_open.clear();
         self.door_echo = None;
+        self.car_layer.reset();
         self.caretake = None;
         self.remote_passenger_of.clear();
         self.resume_adopt = None;
@@ -5253,6 +5258,16 @@ impl SyncModule for VehiclesModule {
                 }
             }
             InboundMsg::ReliableEvent(ev) => {
+                if let EventPayload::Unknown { tag, .. } = ev.payload
+                    && tag == vicelink_mp_proto::layer::tag::SERVER_OK
+                    && ev.sender_id == 0
+                {
+                    world::with_world(|w| w.layer_ok = true);
+                    self.log_info(None, "[layer] this server passes on tyres, locks, jacks and action counts".to_string());
+                }
+                if let Some(lev) = vicelink_mp_proto::layer::LayerEvent::from_payload(&ev.payload) {
+                    self.on_car_layer_event(ev.sender_id, lev, None);
+                }
                 if let EventPayload::VehicleLooks(ref vlooks) = ev.payload {
                     let _ = self.on_vehicle_looks_at(ev.sender_id, vlooks.clone());
                 }
@@ -5289,6 +5304,7 @@ impl SyncModule for VehiclesModule {
     fn on_roster_change(&mut self, change: &RosterChange, _roster: &[RosterPlayer]) {
         match *change {
             RosterChange::Joined { player_id, .. } => {
+                self.car_layer.resend_all();
                 if self.looks_enabled && player_id != 0 && player_id != self.local_player_id {
                     self.local_looks_tracker.on_newcomer_joined(Instant::now());
                 }
@@ -5375,6 +5391,8 @@ impl SyncModule for VehiclesModule {
             self.step_garage_game(gt, ctx.title_base, ctx.rvas, &local_input, ctx.outbound, ctx.now, ctx.logger);
             // Bullets on car copies hurt the owner's real car (0.19.0).
             self.step_car_hits_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, local_input.local_ped, local_input.vehicle_entity, ctx.now, ctx.logger);
+            // Tyres and locks of shared cars (0.26.0).
+            self.step_car_layer_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, ctx.now, ctx.logger);
 
             // Zone owner: share the street cars around us (0.18.0).
             self.step_world_cars_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, local_input.vehicle_entity, ctx.now, ctx.logger);

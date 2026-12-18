@@ -201,6 +201,8 @@ pub struct Client {
     pub cam: Option<[f32; 3]>,
     /// Files this player's mod asked for (0.24.0, [`caps::CONTENT`]).
     pub downloads: content::Downloads,
+    /// 0.26.0: reads the newer events (tyres, locks, jacks, action counts); older players never get them.
+    pub layer: bool,
 }
 
 /// Street car states go only to players this near the car (0.24.0).
@@ -962,6 +964,7 @@ impl Server {
             far_sent: (None, HashMap::new()),
             cam: None,
             downloads: Default::default(),
+            layer: vicelink_mp_proto::layer::version_reads_layer(&hello.mp_version),
         });
         let new_idx = self.clients.len() - 1;
 
@@ -978,6 +981,9 @@ impl Server {
 
         if let Some(d) = self.encode_welcome_for(new_idx, now) {
             out.push(d);
+        }
+        if self.clients[new_idx].layer {
+            self.clients[new_idx].reliable.enqueue(0, vicelink_mp_proto::layer::server_ok());
         }
 
         // Send an immediate RTT probe to the new client.
@@ -1956,6 +1962,13 @@ impl Server {
                         continue;
                     }
                     if !self.world_event_to(sender_id, &ev.payload, i) {
+                        continue;
+                    }
+                    // 0.26.0 events go to players that read them; the server's own note never from a player.
+                    if let EventPayload::Unknown { tag, .. } = ev.payload
+                        && vicelink_mp_proto::layer::tag::is_layer(tag)
+                        && (!self.clients[i].layer || tag == vicelink_mp_proto::layer::tag::SERVER_OK)
+                    {
                         continue;
                     }
                     if matches!(ev.payload, EventPayload::WeaponMods { .. })

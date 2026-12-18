@@ -81,6 +81,8 @@ pub struct SyncWorld {
     pub local_entering_net_id: u32,
     /// 0.26.0: the car we walk into that the vehicle module shared at the first step (id, entity).
     pub local_entering_shared: Option<(u32, u64)>,
+    /// 0.26.0: the server passes on the newer events (it said so after our hello).
+    pub layer_ok: bool,
 }
 
 impl SyncWorld {

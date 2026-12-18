@@ -543,6 +543,10 @@ pub struct PlayerSyncModule {
     friend_id_sent: bool,
     /// 0.26.0: our player keeps its seat (no automatic slide into the driver's seat).
     seat_flag: layer::LocalSeatFlag,
+    /// 0.26.0: the car we told its driver we pull them out of (sent once per entry).
+    jack_sent: Option<u32>,
+    /// 0.26.0: a player pulls us out of our seat: (them, car, when it came).
+    jacked_by: Option<(u16, u32, Instant)>,
     /// Our camera as last told to the server ([`caps::CAMERA_POS`]): where, and when.
     cam_sent: Option<(Option<[f32; 3]>, Instant)>,
     /// Last logged description of our own outgoing state (`[local]` lines on change).
@@ -614,6 +618,8 @@ impl PlayerSyncModule {
             combat: crate::sync::combat::CombatState::default(),
             friend_id_sent: false,
             seat_flag: layer::LocalSeatFlag::default(),
+            jack_sent: None,
+            jacked_by: None,
             cam_sent: None,
             last_logged_local_state: None,
             coop_local_at: None,
@@ -1211,6 +1217,18 @@ impl SyncModule for PlayerSyncModule {
         match msg {
             InboundMsg::ReliableEvent(ev) => {
                 let now = self.current_rx_time();
+                if let Some(vicelink_mp_proto::layer::LayerEvent::Jack { net_id, seat }) = vicelink_mp_proto::layer::LayerEvent::from_payload(&ev.payload) {
+                    // Only a player we see getting into that very car, and only if we sit in that seat.
+                    let entering = self.remotes.get(&ev.sender_id).and_then(|r| r.last_sampled.as_ref()).is_some_and(|s| {
+                        s.state.state_id == PlayerDiscreteState::EnteringVehicle && s.state.vehicle_net_id == net_id
+                    });
+                    if entering && with_world(|w| w.local_vehicle) == Some((net_id, seat)) {
+                        self.jacked_by = Some((ev.sender_id, net_id, now));
+                    } else if let Some(log) = self.logger.as_ref() {
+                        log.info(format!("[jack] #{} says they pull us out of seat {seat} of {net_id:#x}: not so here (they are not getting in, or we are not there)", ev.sender_id));
+                    }
+                    return;
+                }
                 match ev.payload {
                     EventPayload::FriendId { id } => {
                         let name = self.roster_names.get(&ev.sender_id).cloned().unwrap_or_default();
@@ -1624,6 +1642,7 @@ impl SyncModule for PlayerSyncModule {
                 }
                 let entering = if out_state.state_id == PlayerDiscreteState::EnteringVehicle { out_state.vehicle_net_id } else { 0 };
                 with_world(|w| w.local_entering_net_id = entering);
+                tick_jack(&mut self.jack_sent, &mut self.jacked_by, log, gt, &ped_ctx, &local, &out_state, &self.remotes, ctx);
                 // A thrown weapon has no clip: its count is the ped's ammo of that type.
                 let clip = if crate::weapons::class_of(out_state.weapon_hash) == Some(crate::weapons::WeaponClass::Thrown) {
                     vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, local.entity)
@@ -4372,6 +4391,64 @@ fn apply_real_damage(
 
 /// Shooter side of PvP for one live copy: sends `PlayerHit` for health our bullets took and
 /// heals the copy back to full so it never dies locally from our hits.
+/// 0.26.0 jacks. Ours: when our game starts pulling someone out of the shared car we get into,
+/// its driver's game is told once (`IS_PED_JACKING`). Theirs: we get out of the seat they pull
+/// us from, if they are within reach of us, at most 3 s after they said so.
+#[allow(clippy::too_many_arguments)]
+fn tick_jack(
+    sent: &mut Option<u32>,
+    jacked_by: &mut Option<(u16, u32, Instant)>,
+    log: Option<&LogHandle>,
+    gt: &GameThread,
+    ped_ctx: &PedContext<'_>,
+    local: &vicelink_game::ped::LocalPedState,
+    out: &vicelink_mp_proto::PlayerState,
+    remotes: &HashMap<u16, RemotePlayer>,
+    ctx: &TickCtx<'_>,
+) {
+    use vicelink_game::natives::{self, Arg};
+    const IS_PED_JACKING: u64 = 0x04BD_0E20;
+    const JACK_REACH_M: f32 = 8.0;
+    const JACK_MAX_AGE: Duration = Duration::from_secs(3);
+    let layer_ok = with_world(|w| w.layer_ok);
+    if out.state_id != PlayerDiscreteState::EnteringVehicle || out.vehicle_net_id == 0 {
+        *sent = None;
+    } else if layer_ok && *sent != Some(out.vehicle_net_id) {
+        let someone_there = remotes.values().any(|r| {
+            r.last_sampled.as_ref().is_some_and(|s| s.state.vehicle_net_id == out.vehicle_net_id && s.state.seat == out.seat && s.state.in_vehicle())
+        });
+        let jacking = someone_there
+            && crate::crash_guard::run("jack-check", || {
+                let h = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, local.entity)?;
+                let f = ped_ctx.rvas.get("native.is_ped_jacking").unwrap_or(IS_PED_JACKING);
+                natives::call(gt, ped_ctx.base, f, &[Arg::Handle(h)]).map(natives::ret_bool)
+            })
+            .flatten()
+            .unwrap_or(false);
+        if jacking {
+            *sent = Some(out.vehicle_net_id);
+            let ev = vicelink_mp_proto::layer::LayerEvent::Jack { net_id: out.vehicle_net_id, seat: out.seat };
+            if ctx.outbound.send_reliable_event(ev.to_payload()) {
+                log_line(log, format!("[jack] we pull the player in seat {} of {:#x} out (they are told)", out.seat, out.vehicle_net_id));
+            }
+        }
+    }
+    let Some((who, net_id, at)) = *jacked_by else { return };
+    *jacked_by = None;
+    let age = ctx.now.saturating_duration_since(at);
+    let near = remotes.get(&who).and_then(|r| r.last_sampled.as_ref()).is_some_and(|s| {
+        let d = [s.state.pos[0] - local.pos[0], s.state.pos[1] - local.pos[1], s.state.pos[2] - local.pos[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= JACK_REACH_M
+    });
+    let still_in = with_world(|w| w.local_vehicle.is_some_and(|(id, _)| id == net_id));
+    if age > JACK_MAX_AGE || !near || !still_in {
+        log_line(log, format!("[jack] #{who} pulling us out of {net_id:#x} not done (age {} ms, near {near}, still in {still_in})", age.as_millis()));
+        return;
+    }
+    let ok = crate::crash_guard::run("jack-leave", || seat::task_leave_vehicle(gt, ped_ctx, local.entity)).unwrap_or(false);
+    log_line(log, format!("[jack] #{who} pulls us out of {net_id:#x}: {}", if ok { "we get out" } else { "getting out failed" }));
+}
+
 #[allow(clippy::too_many_arguments)]
 /// The shared car (and logical seat, `0` = driver) the local player is walking into, read from
 /// the game (`GET_VEHICLE_PED_IS_ENTERING` / `GET_SEAT_PED_IS_TRYING_TO_ENTER`, both read for

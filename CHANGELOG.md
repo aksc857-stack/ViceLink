@@ -4,6 +4,19 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.26.0 (Vice Link) — Cars and seats
+
+Protocol stays 7: 0.25.x players and servers still play with 0.26.0. The newer car events need 0.26.0 on the server and on both players.
+
+- **Passengers stay passengers:** when the driver gets out, the game no longer moves a passenger into the driver's seat by itself.
+- **Seat changes are animated:** a player sliding from the front passenger seat to the driver's seat is seen sliding over.
+- **Getting into a car is seen from the first step,** also for a car nobody shared yet.
+- **Burst tyres and locked doors** of a car are the same for everyone.
+- **Pulling a driver out of their car** works for both players.
+- **Smoother players** with less delay on a steady connection.
+
+---
+
 ## 0.25.1 (Vice Link) — Fixes and smoother players
 
 Protocol stays 7: 0.25.0 players and servers still play with 0.25.1.

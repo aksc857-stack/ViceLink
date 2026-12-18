@@ -378,7 +378,7 @@ impl VehicleLooksState {
 }
 
 /// Discriminant tags for [`EventPayload`].
-mod ev_tag {
+pub(crate) mod ev_tag {
     pub const JUMP: u8 = 1;
     pub const CLIMB: u8 = 2;
     pub const VAULT: u8 = 3;
@@ -1238,6 +1238,12 @@ impl ReliableChannel {
             cur_bytes += ev_size;
             cur_keys.push((pending.event.sender_id, pending.event.event_seq));
             cur_events.push(pending.event.clone());
+            // An unknown tag has no length on the wire: it can only be read as the last event.
+            if matches!(pending.event.payload, EventPayload::Unknown { .. }) {
+                let pkt = self.emit_event_packet(now_ms, std::mem::take(&mut cur_events), std::mem::take(&mut cur_keys));
+                packets.push(pkt);
+                cur_bytes = 0;
+            }
         }
 
         if !cur_events.is_empty() {
