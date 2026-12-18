@@ -1010,14 +1010,22 @@ impl Server {
         if let Some(world) = self.script_world_now(now) {
             self.clients[new_idx].reliable.enqueue(0, EventPayload::World(world));
             flush_new = true;
-        } else if let Some((host_id, world)) = self.last_world
-            && host_id != id
-            && self.host_player_id() == Some(host_id)
-        {
-            self.clients[new_idx]
-                .reliable
-                .enqueue(host_id, EventPayload::World(world));
-            flush_new = true;
+        } else {
+            if let Some((host_id, world)) = self.last_world
+                && host_id != id
+                && self.host_player_id() == Some(host_id)
+            {
+                let world = self.with_server_pvp(world);
+                self.clients[new_idx].reliable.enqueue(host_id, EventPayload::World(world));
+                flush_new = true;
+            }
+            if self.server_owns_pvp() {
+                // PvP only (no clock or weather in it): from the server, so every game, the
+                // player host's included, takes it and nobody's own setting.
+                let flags = if self.cfg.players_hurt_each_other { wflag::PVP } else { 0 };
+                self.clients[new_idx].reliable.enqueue(0, EventPayload::World(WorldState { hour: 0, minute: 0, weather: -1, flags }));
+                flush_new = true;
+            }
         }
         if (negotiated_caps & caps::PED_LOOKS) != 0 {
             for (pid, looks) in existing_looks {
@@ -1616,9 +1624,29 @@ impl Server {
         out
     }
 
-    /// `true` while the session host's latest `World` event has [`wflag::PVP`] set.
+    /// Whether players can hurt each other: the server's own setting, or with a player host
+    /// (`host_key`) that host's latest `World` event.
     pub fn pvp_enabled(&self) -> bool {
+        if self.server_owns_pvp() {
+            return self.cfg.players_hurt_each_other;
+        }
         self.last_world.is_some_and(|(_, w)| w.flags & wflag::PVP != 0)
+    }
+
+    /// No player host: PvP is the server's, whoever joins or leaves.
+    fn server_owns_pvp(&self) -> bool {
+        self.cfg.host_key.is_none()
+    }
+
+    /// `world` with the PvP bit the server decides (unchanged under a player host).
+    fn with_server_pvp(&self, mut world: WorldState) -> WorldState {
+        if self.server_owns_pvp() {
+            world.flags &= !wflag::PVP;
+            if self.cfg.players_hurt_each_other {
+                world.flags |= wflag::PVP;
+            }
+        }
+        world
     }
 
     /// Drops `PlayerHit` events unless the hit is allowed (PvP on, or both in the same duel; never
@@ -1801,6 +1829,11 @@ impl Server {
         }
         let mut refused = Vec::new();
         let mut delivered = self.police_pvp_events(sender_id, delivered, &mut refused);
+        for ev in &mut delivered {
+            if let EventPayload::World(w) = ev.payload {
+                ev.payload = EventPayload::World(self.with_server_pvp(w));
+            }
+        }
         if !delivered.is_empty() {
             let c = &mut self.event_counts;
             c.0.get_or_insert(now);
@@ -2665,7 +2698,7 @@ mod tests {
     fn pvp_hits_reach_only_the_victim_and_only_when_host_enables_pvp() {
         use vicelink_mp_proto::ReliableEvent;
         let t0 = Instant::now();
-        let mut srv = Server::new(Config::default(), t0);
+        let mut srv = Server::new(Config { players_hurt_each_other: false, ..Config::default() }, t0);
         let _ = srv.on_datagram(addr(1), &hello_bytes(1, "Host"), t0);
         let _ = srv.on_datagram(addr(2), &hello_bytes(2, "Bob"), t0);
         let _ = srv.on_datagram(addr(3), &hello_bytes(3, "Carol"), t0);
@@ -2699,7 +2732,7 @@ mod tests {
         let hit = EventPayload::PlayerHit { victim_id: carol, damage: 40, weapon_hash: 7, bone: 0 };
         let death = EventPayload::Death { pos: [1.0, 2.0, 3.0], killer_id: bob, weapon_hash: 7 };
 
-        // PvP off (no host World yet): the hit is dropped and the death loses its killer.
+        // PvP off (the server's setting): the hit is dropped and the death loses its killer.
         let out = send(&mut srv, 2, bob, hit.clone());
         assert!(events_for(&out, 3).is_empty() && events_for(&out, 1).is_empty());
         let out = send(&mut srv, 3, carol, death.clone());
@@ -2709,9 +2742,11 @@ mod tests {
             weapon_hash: 7
         }));
 
-        // Host turns PvP on.
+        // The host's game saying PvP on changes nothing: the server decides.
         let world = WorldState { flags: wflag::PVP, ..WorldState::default() };
         let _ = send(&mut srv, 1, host, EventPayload::World(world));
+        assert!(!srv.pvp_enabled());
+        srv.cfg.players_hurt_each_other = true;
         assert!(srv.pvp_enabled());
 
         // The hit now reaches Carol only; a death keeps its killer.
@@ -2735,10 +2770,9 @@ mod tests {
         let out = send(&mut srv, 2, bob, EventPayload::PlayerHit { victim_id: 999, damage: 5, weapon_hash: 0, bone: 0 });
         assert!(events_for(&out, 1).is_empty() && events_for(&out, 3).is_empty());
 
-        // 0.25.0: the host leaves; PvP stays as it was until the next host sends its own world.
+        // 0.25.0: the first player leaves; PvP stays (it is the server's).
         let _ = srv.remove_client(0, ByeReason::Timeout, Instant::now());
         assert!(srv.pvp_enabled(), "PvP is not forgotten with the host");
-        assert_eq!(srv.last_world.map(|(h, _)| h), srv.host_player_id(), "kept under the next host");
         let out = send(&mut srv, 2, bob, EventPayload::PlayerHit { victim_id: carol, damage: 5, weapon_hash: 7, bone: 0 });
         assert!(!events_for(&out, 3).is_empty(), "hits still land");
     }
@@ -3808,6 +3842,7 @@ mod tests {
         };
         let mut cfg = Config::default();
         cfg.duel_first_to = 2;
+        cfg.players_hurt_each_other = false;
         let mut srv = Server::new(cfg, t0);
         for (i, name, x) in [(1u8, "Ann", 0.0f32), (2, "Bob", 10.0), (3, "Cal", 5.0)] {
             let _ = srv.on_datagram(addr(i), &hello_bytes(u32::from(i), name), t0);
@@ -4077,6 +4112,8 @@ mod tests {
             .collect();
         assert_eq!(relayed_to_g1.len(), 1);
         assert_eq!(relayed_to_g1[0].sender_id, host_id);
+        // The PvP bit is the server's (on by default), whatever the host's game sent.
+        let host_world = WorldState { flags: host_world.flags | wflag::PVP, ..host_world };
         assert_eq!(relayed_to_g1[0].payload, EventPayload::World(host_world));
 
         // Non-host sending a World event must not overwrite the cached host World state.
@@ -4155,8 +4192,17 @@ mod tests {
                 _ => None,
             })
             .flatten()
-            .any(|ev| matches!(ev.payload, EventPayload::World(_)));
+            .any(|ev| matches!(ev.payload, EventPayload::World(w) if w.flags & wflag::APPLY_TIME != 0));
         assert!(!g3_has_world, "stale host World must not be sent after host leaves");
+        let g3_pvp = decode_for(&out_g3, addr(4))
+            .into_iter()
+            .filter_map(|p| match p.payload {
+                Payload::ReliableEvents(m) => Some(m.events),
+                _ => None,
+            })
+            .flatten()
+            .any(|ev| ev.sender_id == 0 && matches!(ev.payload, EventPayload::World(w) if w.flags == wflag::PVP));
+        assert!(g3_pvp, "a joiner learns the server's PvP from the server itself");
     }
 
     #[test]

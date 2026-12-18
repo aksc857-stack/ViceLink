@@ -319,6 +319,9 @@ pub struct Config {
     pub voice_range_m: f32,
     /// Shared NPCs and zones (0.8.0): grants `caps::NPC_SYNC`. Default off until proven in game.
     pub npc_sync: bool,
+    /// Players can hurt and kill each other. A server without a player host (no `host_key`)
+    /// decides this itself; before 0.25.0 the first player's game did, and it was lost when they left.
+    pub players_hurt_each_other: bool,
     /// Co-op server (0.17.0): grants `caps::COOP` (and shared people); Jason and Lucia one each.
     pub coop: bool,
     /// Free tools (0.19.0): players may give themselves weapons, spawn and tune cars and
@@ -466,6 +469,7 @@ impl Default for Config {
             teleport: TeleportMode::Ask,
             voice_range_m: 60.0,
             npc_sync: false,
+            players_hurt_each_other: true,
             coop: false,
             free_tools: true,
             duel: true,
@@ -591,6 +595,10 @@ account_approval = open
 
 ; Proximity voice: how far players hear each other, in metres (0 turns voice off).
 voice_range_m = 60
+
+; Players can hurt and kill each other (true) or not (false). The server decides this, not a
+; player's game.
+players_hurt_each_other = true
 
 ; Shared NPCs (test feature): players near each other see the same people in the street, the
 ; ones around the nearest player who got there first. Off by default; true turns it on.
@@ -860,6 +868,9 @@ impl Config {
             }
             // 0.9.0: renamed so the 0.8.0 template's `npc_sync = true` turns off; old key ignored.
             "npc_sync" => {}
+            "players_hurt_each_other" | "pvp" => {
+                self.players_hurt_each_other = parse_bool(v).ok_or_else(|| format!("players_hurt_each_other: expected true/false, got {v}"))?;
+            }
             "shared_npcs" => {
                 self.npc_sync = parse_bool(v).ok_or_else(|| format!("shared_npcs: expected true/false, got {v}"))?;
             }

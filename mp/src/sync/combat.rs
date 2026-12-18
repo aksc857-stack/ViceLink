@@ -199,6 +199,15 @@ pub fn scale_hit_damage(drop: u16, copy_max: f32, victim_max: Option<u16>) -> u1
     (scaled as u16).clamp(1, MAX_HIT_DAMAGE)
 }
 
+/// A gun whose headshot the game makes critical (a kill): not fists, melee, thrown or tools.
+pub fn is_critical_gun(weapon_hash: u32) -> bool {
+    use crate::weapons::WeaponClass as C;
+    matches!(
+        crate::weapons::class_of(weapon_hash),
+        Some(C::Pistol | C::Revolver | C::Smg | C::Rifle | C::Shotgun | C::Sniper | C::Heavy)
+    )
+}
+
 /// Health percent of `player_id`, if they reported one.
 pub fn remote_health_pct(player_id: u16) -> Option<u8> {
     let g = REMOTE_HEALTH.lock().unwrap_or_else(|e| e.into_inner());

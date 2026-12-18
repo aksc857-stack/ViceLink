@@ -321,6 +321,8 @@ struct RemotePlayer {
     enter_task: Option<(u64, Instant)>,
     /// When the copy started getting out of its car with the game's animation (0.10.0).
     exit_task: Option<Instant>,
+    /// Shots held back since then: the copy did not hold the new gun yet (see [`SHOT_HOLD`]).
+    shot_hold_since: Option<Instant>,
     /// The car the copy was last seated in, checked once on foot so it is never left inside.
     last_car: u64,
     last_seat_target: Option<(u64, u8)>,
@@ -434,6 +436,7 @@ impl RemotePlayer {
             last_seat_try: None,
             enter_task: None,
             exit_task: None,
+            shot_hold_since: None,
             last_car: 0,
             last_seat_target: None,
             smooth: smooth::SmoothStats::default(),
@@ -3129,7 +3132,10 @@ impl SyncModule for PlayerSyncModule {
                     live_pose_sync() && (self.negotiated_caps & caps::PED_POSE) != 0;
                 let looks_busy = self.looks_queue.has_pending_for(copy.entity);
                 // 0.21.0: seated copies take the pose too (SixM); a copy parked hidden does not.
-                let vehicle_blocked = remote.hidden_for_vehicle;
+                // While the copy plays its own get-in animation the pose stays off: the seat code
+                // turned it off every frame and it came back the next (0.25.0 test: 280 restarts,
+                // the copy shook all the way to the door).
+                let vehicle_blocked = remote.hidden_for_vehicle || remote.enter_task.is_some();
                 let _ = remote_in_vehicle;
 
                 let mut frame_pose = None;
@@ -3337,6 +3343,24 @@ impl SyncModule for PlayerSyncModule {
                     enable_unverified_natives: false,
                     ..DiscreteApplyOptions::default()
                 };
+                // A shot right after a weapon change: the copy may not hold that gun yet, and the
+                // game then fires its stand-in gun with its own sound (0.25.0 test). The shots wait
+                // for the gun up to SHOT_HOLD, then go as they are.
+                let mut target = target;
+                let gun = !matches!(
+                    crate::weapons::class_of(target.weapon_hash),
+                    None | Some(crate::weapons::WeaponClass::Unarmed | crate::weapons::WeaponClass::Melee | crate::weapons::WeaponClass::Thrown | crate::weapons::WeaponClass::Sports | crate::weapons::WeaponClass::Tool)
+                );
+                if target.shot_count != prev.shot_count
+                    && gun
+                    && remote.exit_task.is_none()
+                    && vicelink_game::ped::read_ped_weapon_hash(gt, &ped_ctx, copy.entity_id) != target.weapon_hash
+                    && ctx.now.saturating_duration_since(*remote.shot_hold_since.get_or_insert(ctx.now)) < SHOT_HOLD
+                {
+                    target.shot_count = prev.shot_count;
+                } else {
+                    remote.shot_hold_since = None;
+                }
                 // While the copy plays its get-out animation, on-foot tasks would cancel it.
                 let disc_out = if remote.exit_task.is_some() {
                     Default::default()
@@ -4374,8 +4398,16 @@ fn tick_copy_combat(
     let mut hit_bone = None;
     if let Some((drop, weapon_hash)) = sample {
         let victim_max = crate::sync::combat::remote_health(player_id).map(|(_, m)| m);
-        let damage = crate::sync::combat::scale_hit_damage(drop, nominal, victim_max);
+        let mut damage = crate::sync::combat::scale_hit_damage(drop, nominal, victim_max);
         let bone = crate::sync::combat::bone_to_send(copy_last_damage_bone(gt, ctx, ped));
+        // The copy no longer takes the game's critical headshot (flag 209 above): a gun to the
+        // head still kills, as it did when the copy died of it.
+        if crate::sync::combat::body_part(bone) == Some(crate::sync::combat::BodyPart::Head)
+            && crate::sync::combat::is_critical_gun(weapon_hash)
+            && let Some(vmax) = victim_max
+        {
+            damage = damage.max(vmax);
+        }
         let sent = ctx.outbound.send_reliable_event(EventPayload::PlayerHit {
             victim_id: player_id,
             damage,
@@ -4442,6 +4474,9 @@ fn tick_copy_armour(
     apply_invincibility(gt, ped_ctx, ped, ent_id, proofs);
     // 464 = PCF_CanBeAttackedByFriendlyPed (copies share the player's relationship group).
     set_copy_ped_config_flag(gt, ped_ctx.base, ped_ctx.rvas, ent_id, 464, pvp);
+    // 209 = PCF_NoCriticalHits: a headshot killed the copy here at once whatever its health
+    // (0.25.0 test: 8 copies deleted and made again mid-fight). The kill is sent instead.
+    set_copy_ped_config_flag(gt, ped_ctx.base, ped_ctx.rvas, ent_id, 209, true);
     combat.armour_applied(player_id, ped, mode);
     log_line(log, format!("[combat] copy of '{name}' (#{player_id}) {what}"));
 }
@@ -5091,6 +5126,9 @@ fn tick_copy_weapon(
         log_line(log, format!("[weapons] copy of '{name}' (#{player_id}) now holds {want:#x} ({how})"));
     }
 }
+
+/// Longest a remote shot waits for its gun to be in the copy's hand (a few equip frames).
+const SHOT_HOLD: std::time::Duration = std::time::Duration::from_millis(400);
 
 fn log_line(log: Option<&LogHandle>, msg: impl Into<String>) {
     if let Some(log) = log {
