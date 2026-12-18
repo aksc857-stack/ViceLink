@@ -501,17 +501,31 @@ pub struct LocalShotCounter {
     trusted: Option<u32>,
     pending: VecDeque<f64>,
     fire: Option<(f64, f64)>,
+    /// The thrown weapon last in hand: (weapon, count, when).
+    thrown_held: Option<(u32, i32, f64)>,
 }
+
+/// A grenade back in hand within this after it left counts its missing one as a throw.
+const THROWN_BACK_MS: f64 = 3000.0;
 
 impl LocalShotCounter {
     pub fn step(&mut self, state: &PlayerState, clip: Option<i32>, now_ms: f64) -> u8 {
         let weapon = state.weapon_hash;
-        let dropped = match (self.clip, clip) {
-            (Some((w, prev)), Some(c)) if w == weapon && c < prev => (prev - c).min(MAX_PENDING_SHOTS as i32) as u8,
-            _ => 0,
-        };
         // A throw sets no "shooting" flag: the grenade count going down is the throw (0.25.0).
         let thrown = crate::weapons::class_of(weapon) == Some(crate::weapons::WeaponClass::Thrown);
+        let dropped = match (self.clip, clip) {
+            (Some((w, prev)), Some(c)) if w == weapon && c < prev => (prev - c).min(MAX_PENDING_SHOTS as i32) as u8,
+            // After a throw the hand is empty for a moment (weapon 0) and the grenade comes back
+            // one fewer: compare with the count it had before it left the hand.
+            (_, Some(c)) if thrown => match self.thrown_held {
+                Some((w, prev, at)) if w == weapon && c < prev && now_ms - at <= THROWN_BACK_MS => (prev - c).min(MAX_PENDING_SHOTS as i32) as u8,
+                _ => 0,
+            },
+            _ => 0,
+        };
+        if thrown && let Some(c) = clip {
+            self.thrown_held = Some((weapon, c, now_ms));
+        }
         if dropped > 0 && (state.has_flag(pflag::SHOOTING) || thrown) {
             self.trusted = Some(weapon);
         }
@@ -1262,6 +1276,19 @@ mod shot_count_tests {
         let base = c.step(&st(false, grenade), Some(5), 0.0);
         assert_eq!(c.step(&st(false, grenade), Some(4), 33.0), base.wrapping_add(1), "one thrown");
         assert_eq!(c.step(&st(false, grenade), Some(4), 66.0), base.wrapping_add(1), "nothing more");
+    }
+
+    #[test]
+    fn a_throw_counts_when_the_hand_is_empty_in_between() {
+        // The 2026-12-18 log: grenade -> weapon 0 for ~0.5 s -> grenade again, one fewer.
+        let grenade = 0x82AC_E2D4;
+        let mut c = LocalShotCounter::default();
+        let base = c.step(&st(false, grenade), Some(5), 0.0);
+        c.step(&st(false, 0), Some(0), 400.0);
+        assert_eq!(c.step(&st(false, grenade), Some(4), 900.0), base.wrapping_add(1), "one thrown");
+        assert_eq!(c.step(&st(false, grenade), Some(4), 933.0), base.wrapping_add(1), "nothing more");
+        c.step(&st(false, 0), Some(0), 1_000.0);
+        assert_eq!(c.step(&st(false, grenade), Some(3), 9_000.0), base.wrapping_add(1), "too late: not a throw");
     }
 
     #[test]

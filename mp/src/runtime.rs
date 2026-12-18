@@ -805,7 +805,10 @@ fn run_ui_input_loop(
             vk_down
         };
         voice_key_was_down = vk_down;
-        crate::voice::set_talking(talk);
+        // On an answered phone call the mic is open without the talk key (2026-12-18).
+        let on_call = ctrl.config.voice && ctrl.session_connected() && crate::calls::talking_now();
+        crate::voice::set_talking(talk || on_call);
+        crate::calls::tick(std::time::Instant::now());
         if ctrl.config.voice && !voice_started && ctrl.session_connected() {
             voice_started = true;
             let log = logger.clone();

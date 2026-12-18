@@ -323,6 +323,8 @@ struct RemotePlayer {
     exit_task: Option<Instant>,
     /// Shots held back since then: the copy did not hold the new gun yet (see [`SHOT_HOLD`]).
     shot_hold_since: Option<Instant>,
+    /// When the copy was told to open a parachute: its state is read back once, a second later.
+    parachute_check: Option<Instant>,
     /// The car the copy was last seated in, checked once on foot so it is never left inside.
     last_car: u64,
     last_seat_target: Option<(u64, u8)>,
@@ -437,6 +439,7 @@ impl RemotePlayer {
             enter_task: None,
             exit_task: None,
             shot_hold_since: None,
+            parachute_check: None,
             last_car: 0,
             last_seat_target: None,
             smooth: smooth::SmoothStats::default(),
@@ -3382,10 +3385,19 @@ impl SyncModule for PlayerSyncModule {
                 // falls over on it turns throws off at the next start and keeps the rest.
                 if target.state_id == PedDiscreteState::Parachuting && prev.state_id != PedDiscreteState::Parachuting {
                     let r = open_copy_parachute(gt, &ped_ctx, copy.entity);
+                    remote.parachute_check = Some(ctx.now);
                     log_line(ctx.logger.or(self.logger.as_ref()), format!(
                         "[players] '{}' (#{player_id}) opened a parachute: their copy opens one ({})",
                         remote.name,
                         match r { Some(true) => "done", Some(false) => "the call failed", None => "off after a crash" }
+                    ));
+                }
+                if remote.parachute_check.is_some_and(|t| ctx.now.saturating_duration_since(t) >= std::time::Duration::from_secs(1)) {
+                    remote.parachute_check = None;
+                    let st = copy_parachute_state(gt, &ped_ctx, copy.entity);
+                    log_line(ctx.logger.or(self.logger.as_ref()), format!(
+                        "[players] '{}' (#{player_id}) copy's parachute a second later: state {st:?} (1 opening, 2 open; -1 or 0 none)",
+                        remote.name
                     ));
                 }
                 let throwing = target.shot_count != prev.shot_count
@@ -4528,6 +4540,9 @@ fn tick_copy_armour(
     log_line(log, format!("[combat] copy of '{name}' (#{player_id}) {what}"));
 }
 
+/// `ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED(entity)`.
+const HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED: u64 = 0x03C0_D050;
+
 /// Zone owner (0.18.0): health the copy of follower `player_id` lost to anything but us (our
 /// people's bullets) is sent to that follower as `NpcHitPlayer`, then healed back. Our own hits
 /// are left to [`tick_copy_combat`] (PvP).
@@ -4543,7 +4558,9 @@ fn tick_copy_npc_hits(
 ) {
     let Some((cur, max)) = read_ped_health(ctx.title_base, ctx.rvas, ped) else { return };
     let drop = max - cur.max(0.0);
-    if drop < 1.0 {
+    // A dead copy is the player's own death shown here (or one just revived, its copy not made
+    // again yet): never a hit. The 2026-12-18 log: a revived player got 867 more from it.
+    if drop < 1.0 || cur <= 0.0 {
         return;
     }
     // Ours, by timing: the PvP path reports it (and heals the copy).
@@ -4575,7 +4592,22 @@ fn tick_copy_npc_hits(
     if by_us && pvp {
         return; // a PvP hit of ours: tick_copy_combat reports it
     }
-    if !by_us {
+    // Only a person's hit is news: a fall, a crash or a fire on the copy is the copy's own (its
+    // player never had it). The 2026-12-18 log: a parachute landing sent 767 to the player.
+    let by_a_person = !by_us && {
+        use vicelink_game::natives::{self, Arg, rva};
+        let key = |k: &str, d: u64| ctx.rvas.get(k).unwrap_or(d);
+        let h = vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, ped);
+        h.is_some_and(|h| {
+            let any_ped = natives::call(gt, ctx.title_base, key("native.has_entity_been_damaged_by_any_ped", HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED), &[Arg::Handle(h)]).is_some_and(natives::ret_bool);
+            let _ = natives::call(gt, ctx.title_base, key("native.clear_entity_last_damage_entity", rva::CLEAR_ENTITY_LAST_DAMAGE_ENTITY), &[Arg::Handle(h)]);
+            any_ped
+        })
+    };
+    if !by_us && !by_a_person {
+        log_line(log, format!("[combat] copy of player {player_id} lost {drop:.0} to no person (a fall, a crash or a fire here): not sent, healed"));
+    }
+    if by_a_person {
         let drop_u = drop.round().clamp(1.0, f32::from(vicelink_mp_proto::MAX_HIT_DAMAGE)) as u16;
         let victim_max = crate::sync::combat::remote_health(player_id).map(|(_, m)| m);
         let damage = crate::sync::combat::scale_hit_damage(drop_u, combat.copy_nominal_max(player_id, ped, max), victim_max);
@@ -5178,6 +5210,8 @@ fn tick_copy_weapon(
 const GET_PED_PARACHUTE_STATE: u64 = 0x04BC_D4C0;
 /// `TASK::TASK_PARACHUTE(ped, give, instant)`: the copy opens a parachute of its own.
 const TASK_PARACHUTE: u64 = 0x044C_7670;
+/// `PED::FORCE_PED_TO_OPEN_PARACHUTE(ped)`.
+const FORCE_PED_TO_OPEN_PARACHUTE: u64 = 0x04BC_A190;
 
 /// Our player's parachute is open. New in 0.25.0: its first reads run under the crash guard
 /// (read only in the air, so rarely), then it counts as proven for this run.
@@ -5206,9 +5240,22 @@ fn parachute_open(gt: &GameThread, ped_ctx: &PedContext<'_>, ped: u64) -> bool {
 fn open_copy_parachute(gt: &GameThread, ped_ctx: &PedContext<'_>, ped: u64) -> Option<bool> {
     use vicelink_game::natives::{self, Arg};
     let h = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped)?;
+    // As the game's own script does it: the task (give one, at once), then forced open.
     crate::crash_guard::run("remote-parachute", || {
-        natives::call(gt, ped_ctx.base, ped_ctx.rvas.get("native.task_parachute").unwrap_or(TASK_PARACHUTE), &[Arg::Handle(h), Arg::Bool(true), Arg::Bool(false)]).is_some()
+        let task = natives::call(gt, ped_ctx.base, ped_ctx.rvas.get("native.task_parachute").unwrap_or(TASK_PARACHUTE), &[Arg::Handle(h), Arg::Bool(true), Arg::Bool(true)]).is_some();
+        let open = natives::call(gt, ped_ctx.base, ped_ctx.rvas.get("native.force_ped_to_open_parachute").unwrap_or(FORCE_PED_TO_OPEN_PARACHUTE), &[Arg::Handle(h)]).is_some();
+        task && open
     })
+}
+
+/// The copy's `GET_PED_PARACHUTE_STATE` (for the log).
+fn copy_parachute_state(gt: &GameThread, ped_ctx: &PedContext<'_>, ped: u64) -> Option<i32> {
+    use vicelink_game::natives::{self, Arg};
+    let h = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped)?;
+    crate::crash_guard::run("remote-parachute", || {
+        natives::call(gt, ped_ctx.base, ped_ctx.rvas.get("native.get_ped_parachute_state").unwrap_or(GET_PED_PARACHUTE_STATE), &[Arg::Handle(h)]).map(natives::ret_i32)
+    })
+    .flatten()
 }
 
 /// Longest a remote shot waits for its gun to be in the copy's hand (a few equip frames).
@@ -5891,6 +5938,13 @@ mod tests {
                 pos,
                 apply_hide_flags: true,
             }
+        );
+        // 5b. For the first moment (the car's copy being made) the copy stays in sight on foot.
+        assert_eq!(decide_vehicle_seat(&SeatInput { seat_lost_grace: true, ..wait_car }), SeatDecision::OnFoot);
+        assert_eq!(
+            decide_vehicle_seat(&SeatInput { seat_lost_grace: true, currently_hidden: true, ..wait_car }),
+            SeatDecision::HideNearPosition { pos, apply_hide_flags: false },
+            "already hidden: stays hidden"
         );
 
         // 6. Vehicle copy spawns while ped was hidden -> WarpIntoSeat with unhide_first = true.

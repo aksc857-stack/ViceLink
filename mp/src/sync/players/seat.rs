@@ -185,6 +185,11 @@ pub fn decide_vehicle_seat(i: &SeatInput) -> SeatDecision {
                 }
             } else if i.currently_seated_veh != 0 {
                 SeatDecision::DetachAndHide { pos: i.target_pos }
+            } else if !i.currently_hidden && i.seat_lost_grace {
+                // The car's copy is being made (a parked car is shared once someone gets in):
+                // the copy stays in sight and walks to the door for a moment, so it can get in
+                // with the animation instead of vanishing and popping into the seat (2026-12-18).
+                SeatDecision::OnFoot
             } else {
                 SeatDecision::HideNearPosition {
                     pos: i.target_pos,

@@ -178,6 +178,10 @@ pub fn check_rounds_later(weapon: u32, wanted: i32, tries: u8, now: Instant) {
     with(|s| {
         s.granted_at = Some(now);
         s.ammo_checks.retain(|c| c.0 != weapon);
+        if tries == 0 {
+            // What it should have: put back after a body change (see tick_life).
+            s.saved_ammo.insert(weapon, wanted);
+        }
         if tries < AMMO_TRIES {
             s.ammo_checks.push((weapon, wanted, now + AMMO_CHECK_AFTER, tries + 1));
         }
@@ -598,6 +602,8 @@ pub fn tick_life(ok: bool, in_duel: bool, carried: &[u32], now: Instant) -> bool
                 s.before_death = Some(carried.to_vec());
                 s.missing.clear();
             }
+            // A new body gets the game's own counts (100, 0, 5): checks now would give up on it.
+            s.ammo_checks.clear();
             return true;
         }
         let Some(before) = &s.before_death else {
@@ -617,6 +623,15 @@ pub fn tick_life(ok: bool, in_duel: bool, carried: &[u32], now: Instant) -> bool
             let keys = s.sent_mods.get(&w).cloned().unwrap_or_default();
             s.grants.push_back((w, keys));
         }
+        // The rounds we had (the 2026-12-18 log: a body change right after joining left 0 and
+        // that 0 was saved). Set again and read back before any report.
+        let rounds: Vec<(u32, i32)> = before.iter().filter_map(|w| s.saved_ammo.get(w).map(|&n| (*w, n))).collect();
+        s.notes.push(format!("alive again: setting our rounds again on {} weapons", rounds.len()));
+        for (w, n) in rounds {
+            s.ammo_checks.retain(|c| c.0 != w);
+            s.ammo_checks.push((w, n, now, 0));
+        }
+        s.granted_at = Some(now);
         s.before_death = None;
         s.settle_until = Some(now + GROUND_FOR);
         s.ground.clear();
@@ -777,6 +792,22 @@ mod tests {
         assert_eq!(on_ground_weapon(5, [0.0; 3], t), vec![format!("/drop {BAT:x} 0.00,0.00,0.00")]);
         assert!(take_notes().iter().any(|n| n.contains("2 left at once") && n.contains("in hand")));
         assert!(wants_ground(), "the knife still waits");
+    }
+
+    #[test]
+    fn rounds_are_set_again_after_a_body_change_and_never_saved_low() {
+        // The 2026-12-18 log: 250 given, the body changed, the game's 0 was saved.
+        let t = Instant::now();
+        start(t);
+        check_rounds_later(PISTOL, 250, 0, t);
+        assert!(tick_life(false, false, &[PISTOL], t), "changing bodies");
+        assert_eq!(due_rounds_check(t + AMMO_CHECK_AFTER), None, "no checks while changing: they would give up");
+        assert!(tick_life(true, false, &[PISTOL], t));
+        let back = t + RESTORE_AFTER;
+        assert!(tick_life(true, false, &[PISTOL], back));
+        assert_eq!(due_rounds_check(back), Some((PISTOL, 250, 0)), "set again in the new body");
+        check_rounds_later(PISTOL, 250, 0, back);
+        assert!(!ammo_report_due(back + AMMO_SETTLE), "no report while a check waits");
     }
 
     #[test]

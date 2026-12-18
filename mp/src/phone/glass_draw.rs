@@ -116,7 +116,8 @@ impl GlassDraw {
                     return;
                 }
                 let name = format!("vicelink_phone_glass_{n}");
-                let queued = crate::script_thread::later(move |_| {
+                // The hook was only ever made by the wallet: make it here too (once; false if off).
+                let queued = crate::script_thread::ensure(ctx.title_base) && crate::script_thread::later(move |_| {
                     let r = crate::crash_guard::run(GUARD_PICTURE, || crate::phone::game_picture::insert_rgba(&name, SIDE, SIDE, &px))
                         .unwrap_or_else(|| Err("turned off after a crash".into()));
                     *INSERTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, r));
