@@ -2171,17 +2171,38 @@ impl Server {
             c.needs_reliable_ack = false;
         }
         let addr = c.addr;
-        pkts.into_iter()
-            .filter_map(|p| p.encode().ok().map(|b| (addr, b)))
-            .collect()
+        let refused = c.reliable.take_refused();
+        let name = c.name.clone();
+        let mut failed = 0usize;
+        let out = pkts
+            .into_iter()
+            .filter_map(|p| match p.encode() {
+                Ok(b) => Some((addr, b)),
+                Err(_) => {
+                    failed += 1;
+                    None
+                }
+            })
+            .collect();
+        if !refused.is_empty() {
+            self.cfg.logger.warn(format!("[net] {} event(s) for {name} not sent (they would never arrive): {}", refused.len(), refused.join("; ")));
+        }
+        if failed > 0 {
+            self.cfg.logger.warn(format!("[net] {failed} packet(s) for {name} did not encode"));
+        }
+        out
     }
 
     /// Removes client `idx`, broadcasts a reliable `PlayerLeft` event, and transfers/despawns
     /// any traffic entities owned by that player.
     fn remove_client(&mut self, idx: usize, reason: ByeReason, now: Instant) -> Vec<Datagram> {
         let leaving = self.clients.remove(idx);
-        if self.last_world.is_some_and(|(sid, _)| sid == leaving.id) {
-            self.last_world = None;
+        if let Some((sid, world)) = self.last_world
+            && sid == leaving.id
+        {
+            // The world stays as the host left it (PvP above all) until the next host sends its
+            // own; before 0.25.0 it was forgotten, and every hit was refused as "PvP is off".
+            self.last_world = self.host_player_id().map(|h| (h, world));
         }
         self.vehicle_looks.retain(|_, (owner, _)| *owner != leaving.id);
         self.vehicle_owners.retain(|_, (owner, _)| *owner != leaving.id);
@@ -2713,6 +2734,13 @@ mod tests {
         assert!(events_for(&out, 1).is_empty() && events_for(&out, 3).is_empty());
         let out = send(&mut srv, 2, bob, EventPayload::PlayerHit { victim_id: 999, damage: 5, weapon_hash: 0, bone: 0 });
         assert!(events_for(&out, 1).is_empty() && events_for(&out, 3).is_empty());
+
+        // 0.25.0: the host leaves; PvP stays as it was until the next host sends its own world.
+        let _ = srv.remove_client(0, ByeReason::Timeout, Instant::now());
+        assert!(srv.pvp_enabled(), "PvP is not forgotten with the host");
+        assert_eq!(srv.last_world.map(|(h, _)| h), srv.host_player_id(), "kept under the next host");
+        let out = send(&mut srv, 2, bob, EventPayload::PlayerHit { victim_id: carol, damage: 5, weapon_hash: 7, bone: 0 });
+        assert!(!events_for(&out, 3).is_empty(), "hits still land");
     }
 
     #[test]

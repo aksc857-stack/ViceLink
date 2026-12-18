@@ -1052,6 +1052,9 @@ pub struct ReliableChannel {
     srtt_ms: Option<f64>,
     rttvar_ms: f64,
     rx_by_sender: HashMap<u16, SenderRxState>,
+    /// Events refused at enqueue: they would not encode, and one that never arrives holds every
+    /// later event of its sender back on the other side (0.25.0: a whole session stood still).
+    refused: Vec<&'static str>,
 }
 
 impl Default for ReliableChannel {
@@ -1080,7 +1083,26 @@ impl ReliableChannel {
             srtt_ms: None,
             rttvar_ms: 50.0,
             rx_by_sender: HashMap::new(),
+            refused: Vec::new(),
         }
+    }
+
+    /// Why `payload` would never go out (it does not encode or does not fit a packet), if so.
+    fn unsendable(payload: &EventPayload) -> Option<&'static str> {
+        let mut w = Writer::with_capacity(64);
+        if let Err(e) = payload.write(&mut w) {
+            return Some(match e {
+                EncodeError::InvalidValue(why) => why,
+                _ => "it does not encode",
+            });
+        }
+        let max_payload_bytes = MAX_PACKET_SIZE - HEADER_SIZE - 1;
+        (ReliableEvent::HEAD_SIZE + payload.wire_size() > max_payload_bytes).then_some("it is too big for a packet")
+    }
+
+    /// The events refused since the last call (why each was), for the log.
+    pub fn take_refused(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.refused)
     }
 
     /// Allocates the next wrapping 16-bit packet sequence number.
@@ -1130,6 +1152,13 @@ impl ReliableChannel {
 
     /// Enqueues a new reliable event for `sender_id`, assigning the next per-sender `event_seq`.
     pub fn enqueue(&mut self, sender_id: u16, payload: EventPayload) -> u16 {
+        if let Some(why) = Self::unsendable(&payload) {
+            // Not sent and no sequence number taken: the events after it still arrive.
+            if self.refused.len() < 64 {
+                self.refused.push(why);
+            }
+            return self.next_tx_event_seq.get(&sender_id).copied().unwrap_or(0);
+        }
         let seq_slot = self.next_tx_event_seq.entry(sender_id).or_insert(0);
         let event_seq = *seq_slot;
         *seq_slot = seq_slot.wrapping_add(1);

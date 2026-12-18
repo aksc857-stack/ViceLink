@@ -327,6 +327,8 @@ pub struct WorldEnvModule {
     last_sent_paused: Option<bool>,
     /// PvP flag carried by the last host broadcast (resend as soon as the setting flips).
     last_sent_pvp: Option<bool>,
+    /// The named host was on the roster this session (so its absence means it left).
+    host_seen: bool,
     last_observed_host_clock: Option<(u8, u8)>,
     // Client receive & apply state
     keeper: WorldSyncKeeper,
@@ -368,6 +370,7 @@ impl WorldEnvModule {
             last_sent_weather: None,
             last_sent_paused: None,
             last_sent_pvp: None,
+            host_seen: false,
             last_observed_host_clock: None,
             keeper: WorldSyncKeeper::new(),
             pending_world: None,
@@ -424,6 +427,18 @@ impl WorldEnvModule {
             });
             if let Some(hid) = matched {
                 self.host_player_id = Some(hid);
+                self.host_seen = true;
+            } else if self.host_seen
+                && roster.iter().any(|p| p.id == self.local_player_id)
+                && let Some(next) = roster.iter().min_by_key(|p| p.id)
+            {
+                // The host left: the server's next host is the one who joined first (the lowest
+                // id). Without this nobody sent the world any more, and the server took PvP as off.
+                self.log_info(None, format!("[world_env] the host '{}' left: '{}' (#{}) is the host now{}", self.host_name, next.name, next.id, if next.id == self.local_player_id { " (us)" } else { "" }));
+                self.host_name = next.name.clone();
+                self.host_player_id = Some(next.id);
+                self.last_sent_at = None;
+                self.last_sent_pvp = None;
             }
         }
 
@@ -734,6 +749,7 @@ impl SyncModule for WorldEnvModule {
         self.local_player_id = info.local_player_id;
         self.local_player_name = info.local_player_name.clone();
         self.host_name = info.host_name.clone();
+        self.host_seen = false;
         self.is_hosting = info.is_hosting;
         self.host_player_id = if info.is_hosting
             || (!info.host_name.is_empty()
@@ -1420,6 +1436,28 @@ mod tests {
             assert_eq!(s.clock_sets, vec![(18, 45)]);
             assert_eq!(s.weather_sets, vec![44]);
         }
+    }
+
+    /// 0.25.0: the host left and nobody sent the world any more (the server took PvP as off).
+    #[test]
+    fn the_first_joiner_takes_over_when_the_host_leaves() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset_host_requests();
+        let (backend, _state) = FakeEnvBackend::new((8, 0), 17);
+        let mut module = WorldEnvModule::with_backend(Box::new(backend), None);
+        let queues = Arc::new(NetQueues::new());
+        let t0 = Instant::now();
+        module.on_session_start(&make_start_info(2, "Guest", "Host", false));
+        let p = |id: u16, name: &str| RosterPlayer { id, name: name.into(), ping_ms: 10 };
+        // Not yet seen on the roster: no take-over (the roster may still be filling).
+        tick_module(&mut module, &queues, &[p(2, "Guest"), p(5, "Late")], t0);
+        assert!(drain_worlds(&queues).is_empty());
+        tick_module(&mut module, &queues, &[p(1, "Host"), p(2, "Guest"), p(5, "Late")], t0 + Duration::from_millis(16));
+        assert!(drain_worlds(&queues).is_empty(), "the host sends, not us");
+        // The host leaves: the lowest id left (us) is the host now and sends the world.
+        tick_module(&mut module, &queues, &[p(2, "Guest"), p(5, "Late")], t0 + Duration::from_millis(32));
+        tick_module(&mut module, &queues, &[p(2, "Guest"), p(5, "Late")], t0 + Duration::from_millis(48));
+        assert!(!drain_worlds(&queues).is_empty(), "we took over");
     }
 
     #[test]

@@ -903,6 +903,30 @@ fn traffic_quantization_precision_bounds() {
     }
 }
 
+/// 0.25.0: one event that does not encode (a zone owner of 0) held every later event of the
+/// session back. Now it is refused at enqueue, takes no sequence number, and the rest arrive.
+#[test]
+fn an_event_that_does_not_encode_never_holds_the_others_back() {
+    let mut tx = ReliableChannel::new();
+    let mut rx = ReliableChannel::new();
+    tx.enqueue(0, EventPayload::Chat { text: "before".into() });
+    tx.enqueue(0, EventPayload::ZoneState { owner_id: 0, followers: 0 });
+    tx.enqueue(0, EventPayload::Chat { text: "x".repeat(MAX_CHAT_BYTES + 1) });
+    tx.enqueue(0, EventPayload::Chat { text: "after".into() });
+    assert_eq!(tx.take_refused().len(), 2);
+    assert_eq!(tx.pending_count(), 2);
+    let mut got = Vec::new();
+    for p in tx.poll_send(0) {
+        let bytes = p.encode().expect("every packet encodes");
+        let back = Packet::decode(&bytes).expect("decodes");
+        if let Payload::ReliableEvents(m) = &back.payload {
+            got.extend(rx.on_receive(&back.header, &m.events, 0));
+        }
+    }
+    let texts: Vec<_> = got.iter().filter_map(|e| if let EventPayload::Chat { text } = &e.payload { Some(text.as_str()) } else { None }).collect();
+    assert_eq!(texts, ["before", "after"]);
+}
+
 #[test]
 fn reliable_channel_loss_resend_dedupe_and_reordering() {
     let mut tx = ReliableChannel::new();
