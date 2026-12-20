@@ -1,13 +1,13 @@
 [package]
 name = "vicelink-mp-ui"
-version = "0.25.0"
+version = "0.26.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
 description = "Minimal D3D12 instanced glyph-atlas overlay and pure-Rust retained UI model for GotTwoApples MP."
 
 [features]
-# The CPU preview rasterizer, for tests that render menus to PNG (never in the DLL).
+# The CPU rasterizer: menus to PNG in tests, and the phone's picture for the game phone's glass.
 preview = []
 
 [dependencies]

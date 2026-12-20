@@ -76,3 +76,44 @@ pub fn lines(out: &[Datagram], n: u8) -> Vec<String> {
 pub fn states_from(out: &[Datagram], n: u8) -> Vec<u16> {
     packets(out, n).into_iter().filter_map(|p| if let Payload::PlayerState(s) = p.payload { Some(s.player_id) } else { None }).collect()
 }
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+    use crate::Config;
+    use vicelink_mp_proto::caps;
+    use vicelink_mp_proto::layer::{LayerEvent, tag};
+
+    fn join_as(srv: &mut Server, n: u8, name: &str, ver: &str, now: Instant) -> Vec<Datagram> {
+        let h = Hello { nonce: u32::from(n), mp_version: ver.into(), player_name: name.into(), caps: caps::ALL_V3, password: String::new(), host_key: None };
+        srv.on_datagram(addr(n), &Packet::new(1, 0, 0, 10, Payload::Hello(h)).encode().unwrap(), now)
+    }
+
+    fn layer_events(out: &[Datagram], n: u8) -> Vec<EventPayload> {
+        events(out, n).into_iter().map(|e| e.payload).filter(|p| matches!(p, EventPayload::Unknown { tag, .. } if tag::is_layer(*tag))).collect()
+    }
+
+    #[test]
+    fn newer_events_reach_only_players_that_read_them_and_old_players_still_decode_everything() {
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config::default(), t0);
+        let new_out = join_as(&mut srv, 1, "New", MP_VERSION, t0);
+        let ok: Vec<_> = layer_events(&new_out, 1);
+        assert_eq!(ok, vec![vicelink_mp_proto::layer::server_ok()], "a 0.26.0 player is told");
+        let old_out = join_as(&mut srv, 2, "Old", "0.25.1", t0);
+        assert!(layer_events(&old_out, 2).is_empty(), "a 0.25.1 player is not");
+        let _ = join_as(&mut srv, 3, "New2", MP_VERSION, t0);
+
+        let tyres = LayerEvent::Tyres { net_id: 0x1_0001, burst: 0b11 }.to_payload();
+        let out = send(&mut srv, 1, 0, tyres.clone(), t0);
+        assert_eq!(layer_events(&out, 3), vec![tyres], "relayed to the other new player");
+        assert!(layer_events(&out, 2).is_empty(), "never to the old one");
+        // Every packet the server sent decodes (an unknown tag is always the last of its packet).
+        for (_, b) in &out {
+            assert!(Packet::decode(b).is_ok());
+        }
+        // A player cannot speak for the server.
+        let out = send(&mut srv, 1, 1, vicelink_mp_proto::layer::server_ok(), t0);
+        assert!(layer_events(&out, 3).is_empty());
+    }
+}

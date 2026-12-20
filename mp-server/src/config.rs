@@ -64,8 +64,9 @@ pub struct PoseRelayTiers {
 impl Default for PoseRelayTiers {
     fn default() -> Self {
         Self {
-            close_m: 25.0,
-            mid_m: 60.0,
+            // 0.25.0: full rate to every posing player (120 m); the crowd limit still thins a crowd.
+            close_m: 120.0,
+            mid_m: 120.0,
             far_m: 120.0,
             close_interval: Duration::ZERO,
             mid_interval: Duration::from_millis(60),
@@ -144,7 +145,9 @@ pub struct StateRelayTiers {
 
 impl Default for StateRelayTiers {
     fn default() -> Self {
-        Self { full_m: 60.0, mid_m: 150.0, far_m: 400.0, zone_m: 1000.0 }
+        // 0.25.0: every player in your zone at the full 30 a second (60 m before: 10 a second
+        // beyond it made everyone a few streets away move in steps).
+        Self { full_m: 1000.0, mid_m: 1000.0, far_m: 1000.0, zone_m: 1000.0 }
     }
 }
 
@@ -319,6 +322,9 @@ pub struct Config {
     pub voice_range_m: f32,
     /// Shared NPCs and zones (0.8.0): grants `caps::NPC_SYNC`. Default off until proven in game.
     pub npc_sync: bool,
+    /// Players can hurt and kill each other. A server without a player host (no `host_key`)
+    /// decides this itself; before 0.25.0 the first player's game did, and it was lost when they left.
+    pub players_hurt_each_other: bool,
     /// Co-op server (0.17.0): grants `caps::COOP` (and shared people); Jason and Lucia one each.
     pub coop: bool,
     /// Free tools (0.19.0): players may give themselves weapons, spawn and tune cars and
@@ -466,6 +472,7 @@ impl Default for Config {
             teleport: TeleportMode::Ask,
             voice_range_m: 60.0,
             npc_sync: false,
+            players_hurt_each_other: true,
             coop: false,
             free_tools: true,
             duel: true,
@@ -592,6 +599,10 @@ account_approval = open
 ; Proximity voice: how far players hear each other, in metres (0 turns voice off).
 voice_range_m = 60
 
+; Players can hurt and kill each other (true) or not (false). The server decides this, not a
+; player's game.
+players_hurt_each_other = true
+
 ; Shared NPCs (test feature): players near each other see the same people in the street, the
 ; ones around the nearest player who got there first. Off by default; true turns it on.
 shared_npcs = false
@@ -685,12 +696,12 @@ tunnel = false
 ; cloudflared =
 ; Optional: automatically ask the router to forward the UDP port via UPnP (ignored when tunnel = true).
 upnp = false
-; Movement of other players and cars is sent at full rate within relay_full_m metres, about 10 times
-; a second within relay_10hz_m, 5 times within relay_5hz_m, once a second within relay_zone_m, and
-; beyond that (outside each other's zone) only every 2.5 seconds for the map (never cut).
-relay_full_m = 60
-relay_10hz_m = 150
-relay_5hz_m = 400
+; Movement of other players and cars is sent at full rate (30 a second) within relay_full_m metres,
+; about 10 times a second within relay_10hz_m, 5 times within relay_5hz_m, once a second within
+; relay_zone_m, and beyond that (outside each other's zone) only every 2.5 seconds for the map.
+relay_full_m = 1000
+relay_10hz_m = 1000
+relay_5hz_m = 1000
 relay_zone_m = 1000
 ";
 
@@ -860,6 +871,9 @@ impl Config {
             }
             // 0.9.0: renamed so the 0.8.0 template's `npc_sync = true` turns off; old key ignored.
             "npc_sync" => {}
+            "players_hurt_each_other" | "pvp" => {
+                self.players_hurt_each_other = parse_bool(v).ok_or_else(|| format!("players_hurt_each_other: expected true/false, got {v}"))?;
+            }
             "shared_npcs" => {
                 self.npc_sync = parse_bool(v).ok_or_else(|| format!("shared_npcs: expected true/false, got {v}"))?;
             }
@@ -1485,7 +1499,8 @@ mod tests {
 
     #[test]
     fn state_relay_tiers_thin_by_distance_and_are_configurable() {
-        let t = StateRelayTiers::default();
+        assert_eq!(StateRelayTiers::default().min_interval(999.0), Duration::ZERO, "the whole zone at full rate");
+        let t = StateRelayTiers { full_m: 60.0, mid_m: 150.0, far_m: 400.0, zone_m: 1000.0 };
         assert_eq!(t.min_interval(59.0), Duration::ZERO);
         assert_eq!(t.min_interval(100.0), Duration::from_millis(90));
         assert_eq!(t.min_interval(399.0), Duration::from_millis(190));

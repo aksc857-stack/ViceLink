@@ -1600,6 +1600,24 @@ mod tests {
             assert!(session(&out, 2).iter().any(|e| matches!(e, SessionEvent::RaceCountdown { .. })));
         }
 
+        /// 0.25.0 test: opening a race on a server with people sync sent the organizer an event
+        /// that never encodes; the grid and everything after it never came (no way to start).
+        #[test]
+        fn the_organizer_gets_the_grid_on_a_server_with_people_sync() {
+            let mut s = Sim::new();
+            s.srv.cfg.npc_sync = true;
+            let all = caps::ALL_V3 | caps::RACE | caps::NPC_SYNC | caps::NPC_FULL;
+            let a = join(&mut s.srv, 1, "Ana", all, s.t);
+            let _b = join(&mut s.srv, 2, "Bo", all, s.t);
+            let _ = s.walk(1, [0.0, -50.0, 10.0]);
+            let out = s.say(1, "/race open Test public");
+            assert!(session(&out, 1).iter().any(|e| matches!(e, SessionEvent::RaceGrid { .. })), "{:?}", session(&out, 1));
+            let i = s.srv.clients.iter().position(|c| c.id == a).unwrap();
+            assert!(s.srv.clients[i].reliable.take_refused().is_empty());
+            let out = s.say(2, "/race join 1");
+            assert!(session(&out, 2).iter().any(|e| matches!(e, SessionEvent::RaceGrid { .. })), "{:?}", session(&out, 2));
+        }
+
         #[test]
         fn declines_call_it_off_with_the_reason_and_repeat_invites_are_held() {
             let mut s = Sim::new();

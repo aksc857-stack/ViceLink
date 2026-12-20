@@ -327,6 +327,8 @@ pub struct WorldEnvModule {
     last_sent_paused: Option<bool>,
     /// PvP flag carried by the last host broadcast (resend as soon as the setting flips).
     last_sent_pvp: Option<bool>,
+    /// The named host was on the roster this session (so its absence means it left).
+    host_seen: bool,
     last_observed_host_clock: Option<(u8, u8)>,
     // Client receive & apply state
     keeper: WorldSyncKeeper,
@@ -334,6 +336,8 @@ pub struct WorldEnvModule {
     /// The server itself owns the clock and weather (its scripts set them, 0.24.0): every game,
     /// the session host's too, follows the server's World events (sender 0).
     server_world: bool,
+    /// PvP as the server decided it (0.25.0): wins over this game's own setting, even as host.
+    server_pvp: Option<bool>,
     unresolved_worlds: Vec<(u16, WorldState)>,
     weather_forced: bool,
     /// Clock and weather seen on the last tick before a respawn switch (see [`Self::undo_death_restart`]).
@@ -368,10 +372,12 @@ impl WorldEnvModule {
             last_sent_weather: None,
             last_sent_paused: None,
             last_sent_pvp: None,
+            host_seen: false,
             last_observed_host_clock: None,
             keeper: WorldSyncKeeper::new(),
             pending_world: None,
             server_world: false,
+            server_pvp: None,
             unresolved_worlds: Vec::new(),
             weather_forced: false,
             pre_respawn: None,
@@ -424,6 +430,18 @@ impl WorldEnvModule {
             });
             if let Some(hid) = matched {
                 self.host_player_id = Some(hid);
+                self.host_seen = true;
+            } else if self.host_seen
+                && roster.iter().any(|p| p.id == self.local_player_id)
+                && let Some(next) = roster.iter().min_by_key(|p| p.id)
+            {
+                // The host left: the server's next host is the one who joined first (the lowest
+                // id). Without this nobody sent the world any more, and the server took PvP as off.
+                self.log_info(None, format!("[world_env] the host '{}' left: '{}' (#{}) is the host now{}", self.host_name, next.name, next.id, if next.id == self.local_player_id { " (us)" } else { "" }));
+                self.host_name = next.name.clone();
+                self.host_player_id = Some(next.id);
+                self.last_sent_at = None;
+                self.last_sent_pvp = None;
             }
         }
 
@@ -497,7 +515,7 @@ impl WorldEnvModule {
 
         let weather_changed = weather.is_some() && weather != self.last_sent_weather;
         let paused_changed = paused.is_some() && paused != self.last_sent_paused;
-        let pvp = crate::sync::combat::host_pvp_setting();
+        let pvp = self.server_pvp.unwrap_or_else(crate::sync::combat::host_pvp_setting);
         crate::sync::combat::set_session_pvp(pvp);
         let pvp_changed = self.last_sent_pvp != Some(pvp);
         let interval_due = self
@@ -734,6 +752,7 @@ impl SyncModule for WorldEnvModule {
         self.local_player_id = info.local_player_id;
         self.local_player_name = info.local_player_name.clone();
         self.host_name = info.host_name.clone();
+        self.host_seen = false;
         self.is_hosting = info.is_hosting;
         self.host_player_id = if info.is_hosting
             || (!info.host_name.is_empty()
@@ -753,6 +772,7 @@ impl SyncModule for WorldEnvModule {
         self.keeper.reset();
         self.pending_world = None;
         self.server_world = false;
+        self.server_pvp = None;
         self.unresolved_worlds.clear();
     }
 
@@ -798,6 +818,7 @@ impl SyncModule for WorldEnvModule {
         self.keeper.reset();
         self.pending_world = None;
         self.server_world = false;
+        self.server_pvp = None;
         self.unresolved_worlds.clear();
     }
 
@@ -835,6 +856,7 @@ impl SyncModule for WorldEnvModule {
         // the host's), and the host's game follows it too.
         if ev.sender_id == 0 {
             self.server_world = true;
+            self.server_pvp = Some(world.flags & wflag::PVP != 0);
             self.pending_world = Some(world);
             return;
         }
@@ -1352,6 +1374,32 @@ mod tests {
         assert_eq!(state.lock().unwrap().releases, 1);
     }
 
+    /// 0.25.0: PvP is the server's: a host whose own setting is on takes the server's "off",
+    /// sends it on, and nobody's clock moves for a PvP-only World.
+    #[test]
+    fn the_servers_pvp_wins_over_the_hosts_setting() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset_host_requests();
+        crate::sync::combat::set_host_pvp_setting(true);
+        let (backend, state) = FakeEnvBackend::new((9, 0), 17);
+        let mut module = WorldEnvModule::with_backend(Box::new(backend), None);
+        let queues = Arc::new(NetQueues::new());
+        let roster = vec![RosterPlayer { id: 1, name: "Host".into(), ping_ms: 1 }];
+        module.on_session_start(&make_start_info(1, "Host", "Host", true));
+        module.on_roster_change(&RosterChange::Synced, &roster);
+        let t0 = Instant::now() + Duration::from_secs(10);
+        module.on_message(&InboundMsg::ReliableEvent(ReliableEvent {
+            event_seq: 0,
+            sender_id: 0,
+            payload: EventPayload::World(WorldState { hour: 0, minute: 0, weather: -1, flags: 0 }),
+        }));
+        tick_module(&mut module, &queues, &roster, t0);
+        assert!(!crate::sync::combat::session_pvp(), "the server said off");
+        assert!(drain_worlds(&queues).iter().all(|w| w.flags & wflag::PVP == 0), "sent on as off");
+        let s = state.lock().unwrap();
+        assert!(s.clock_sets.is_empty() && s.weather_sets.is_empty(), "no clock or weather in it");
+    }
+
     /// 0.24.0: the server's own World (sender 0, its scripts) is applied by every game, the
     /// session host's too.
     #[test]
@@ -1420,6 +1468,28 @@ mod tests {
             assert_eq!(s.clock_sets, vec![(18, 45)]);
             assert_eq!(s.weather_sets, vec![44]);
         }
+    }
+
+    /// 0.25.0: the host left and nobody sent the world any more (the server took PvP as off).
+    #[test]
+    fn the_first_joiner_takes_over_when_the_host_leaves() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset_host_requests();
+        let (backend, _state) = FakeEnvBackend::new((8, 0), 17);
+        let mut module = WorldEnvModule::with_backend(Box::new(backend), None);
+        let queues = Arc::new(NetQueues::new());
+        let t0 = Instant::now();
+        module.on_session_start(&make_start_info(2, "Guest", "Host", false));
+        let p = |id: u16, name: &str| RosterPlayer { id, name: name.into(), ping_ms: 10 };
+        // Not yet seen on the roster: no take-over (the roster may still be filling).
+        tick_module(&mut module, &queues, &[p(2, "Guest"), p(5, "Late")], t0);
+        assert!(drain_worlds(&queues).is_empty());
+        tick_module(&mut module, &queues, &[p(1, "Host"), p(2, "Guest"), p(5, "Late")], t0 + Duration::from_millis(16));
+        assert!(drain_worlds(&queues).is_empty(), "the host sends, not us");
+        // The host leaves: the lowest id left (us) is the host now and sends the world.
+        tick_module(&mut module, &queues, &[p(2, "Guest"), p(5, "Late")], t0 + Duration::from_millis(32));
+        tick_module(&mut module, &queues, &[p(2, "Guest"), p(5, "Late")], t0 + Duration::from_millis(48));
+        assert!(!drain_worlds(&queues).is_empty(), "we took over");
     }
 
     #[test]

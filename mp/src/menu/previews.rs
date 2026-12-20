@@ -479,6 +479,7 @@ fn screens() -> Vec<(&'static str, MpMenuController)> {
 
 #[test]
 fn real_menus_fit_the_quad_budget() {
+    let _g = crate::phone::apps::tests::LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let atlas = vicelink_mp_ui::FontAtlas::builtin();
     for (name, c) in screens() {
         let out = vicelink_mp_ui::build_layout(&c.ui, &atlas, 1920, 1080);

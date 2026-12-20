@@ -903,6 +903,30 @@ fn traffic_quantization_precision_bounds() {
     }
 }
 
+/// 0.25.0: one event that does not encode (a zone owner of 0) held every later event of the
+/// session back. Now it is refused at enqueue, takes no sequence number, and the rest arrive.
+#[test]
+fn an_event_that_does_not_encode_never_holds_the_others_back() {
+    let mut tx = ReliableChannel::new();
+    let mut rx = ReliableChannel::new();
+    tx.enqueue(0, EventPayload::Chat { text: "before".into() });
+    tx.enqueue(0, EventPayload::ZoneState { owner_id: 0, followers: 0 });
+    tx.enqueue(0, EventPayload::Chat { text: "x".repeat(MAX_CHAT_BYTES + 1) });
+    tx.enqueue(0, EventPayload::Chat { text: "after".into() });
+    assert_eq!(tx.take_refused().len(), 2);
+    assert_eq!(tx.pending_count(), 2);
+    let mut got = Vec::new();
+    for p in tx.poll_send(0) {
+        let bytes = p.encode().expect("every packet encodes");
+        let back = Packet::decode(&bytes).expect("decodes");
+        if let Payload::ReliableEvents(m) = &back.payload {
+            got.extend(rx.on_receive(&back.header, &m.events, 0));
+        }
+    }
+    let texts: Vec<_> = got.iter().filter_map(|e| if let EventPayload::Chat { text } = &e.payload { Some(text.as_str()) } else { None }).collect();
+    assert_eq!(texts, ["before", "after"]);
+}
+
 #[test]
 fn reliable_channel_loss_resend_dedupe_and_reordering() {
     let mut tx = ReliableChannel::new();
@@ -2417,4 +2441,24 @@ fn content_events_roundtrip_and_refuse_bad_ranges() {
         let msg = ReliableEventsMsg { events: vec![ReliableEvent { event_seq: 1, sender_id: 0, payload: bad }] };
         assert!(Packet::new(1, 0, 0, 0, Payload::ReliableEvents(msg)).encode().is_err());
     }
+}
+
+#[test]
+fn an_unknown_event_is_always_the_last_of_its_packet_so_every_batch_decodes() {
+    let mut tx = ReliableChannel::new();
+    tx.enqueue(1, EventPayload::Chat { text: "a".into() });
+    tx.enqueue(1, EventPayload::Unknown { tag: 0xC0, data: vec![1, 0, 0, 0, 3] });
+    tx.enqueue(1, EventPayload::Chat { text: "b".into() });
+    tx.enqueue(1, EventPayload::Unknown { tag: 0xC1, data: vec![1, 0, 0, 0, 2] });
+    tx.enqueue(1, EventPayload::Unknown { tag: 0xC2, data: vec![1, 0, 0, 0, 0] });
+    let pkts = tx.poll_send(0);
+    let mut seen = 0;
+    for p in pkts {
+        let raw = p.encode().expect("encodes");
+        let Payload::ReliableEvents(msg) = Packet::decode(&raw).expect("every batch decodes").payload else { panic!() };
+        let unknown_at: Vec<usize> = msg.events.iter().enumerate().filter(|(_, e)| matches!(e.payload, EventPayload::Unknown { .. })).map(|(i, _)| i).collect();
+        assert!(unknown_at.iter().all(|&i| i + 1 == msg.events.len()), "unknown only last");
+        seen += msg.events.len();
+    }
+    assert_eq!(seen, 5);
 }

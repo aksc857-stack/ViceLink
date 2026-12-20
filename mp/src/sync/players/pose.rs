@@ -32,6 +32,8 @@ pub const POSE_TRACK_HISTORY: usize = 32;
 pub const POSE_ACTIVE_SEND_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
 /// Idle transmit interval when stationary and bones are unchanged (~10 Hz = 100 ms).
 pub const POSE_IDLE_SEND_INTERVAL: Duration = Duration::from_millis(100);
+/// A frame this close to the due time sends.
+const POSE_SEND_SLACK: Duration = Duration::from_millis(4);
 /// Smooth cross-fade ramp duration (ms) when entering `PoseDriven` or fading out in `BlendingOut`.
 pub const POSE_CROSSFADE_MS: f32 = 150.0;
 /// Stale pose timeout (ms) without a valid incoming pose before transitioning to `BlendingOut`.
@@ -707,6 +709,8 @@ impl LocalPlaces {
 pub struct PoseSender {
     pose_seq: u16,
     last_sent_at: Option<Instant>,
+    /// Fixed 30 Hz schedule (0.25.0: "33 ms since the last" fell on every second frame at ~40 fps).
+    next_due: Option<Instant>,
     last_model_hash: u64,
     last_bone_set_id: u32,
     frames_since_keyframe: u16,
@@ -728,6 +732,7 @@ impl PoseSender {
         Self {
             pose_seq: 0,
             last_sent_at: None,
+            next_due: None,
             last_model_hash: 0,
             last_bone_set_id: 0,
             frames_since_keyframe: 0,
@@ -742,6 +747,7 @@ impl PoseSender {
     /// Resets delta/keyframe state (called on session start/end, model swap, or entering vehicle).
     pub fn reset(&mut self) {
         self.last_sent_at = None;
+        self.next_due = None;
         self.last_model_hash = 0;
         self.last_bone_set_id = 0;
         self.frames_since_keyframe = 0;
@@ -753,6 +759,7 @@ impl PoseSender {
     /// resuming on-foot pose transmission after exiting a vehicle mid-session).
     pub fn reset_stream_baseline(&mut self) {
         self.last_sent_at = None;
+        self.next_due = None;
         self.frames_since_keyframe = 0;
         self.last_sent_bones.clear();
         self.last_sent_root = None;
@@ -762,10 +769,7 @@ impl PoseSender {
     /// and potentially transmitting a new pose frame (at most 30 Hz).
     #[inline]
     pub fn capture_due(&self, now: Instant) -> bool {
-        match self.last_sent_at {
-            None => true,
-            Some(prev) => now.saturating_duration_since(prev) >= POSE_ACTIVE_SEND_INTERVAL,
-        }
+        self.next_due.is_none_or(|due| now + POSE_SEND_SLACK >= due)
     }
 
     /// Captures sparse `part0` local rotations from `src_obj_bones` and, if cadence allows
@@ -839,7 +843,7 @@ impl PoseSender {
             && !stream_changed
         {
             let elapsed = now.saturating_duration_since(last_at);
-            if elapsed < POSE_ACTIVE_SEND_INTERVAL {
+            if !self.capture_due(now) {
                 return None;
             }
             if !(is_moving || pose_changed) && elapsed < POSE_IDLE_SEND_INTERVAL {
@@ -891,6 +895,12 @@ impl PoseSender {
         let sent_quantized = msg.quantized();
         sent_quantized.apply_onto_bones(&mut self.last_sent_bones);
         self.last_sent_root = Some(sent_quantized.root);
+        let due = self.next_due.unwrap_or(now);
+        self.next_due = Some(if now.saturating_duration_since(due) < POSE_ACTIVE_SEND_INTERVAL {
+            due + POSE_ACTIVE_SEND_INTERVAL
+        } else {
+            now + POSE_ACTIVE_SEND_INTERVAL
+        });
         self.last_sent_at = Some(now);
         self.last_model_hash = model_hash;
         self.last_bone_set_id = bone_set.bone_set_id;

@@ -50,7 +50,19 @@ pub const MIRRORED_BLAST_WINDOW: Duration = Duration::from_secs(4);
 /// sound match). Its shooter's game reports whom it hit; until [`MIRRORED_BLAST_WINDOW`] ends,
 /// damage it does here is not sent again and our own player ignores explosions.
 pub fn note_mirrored_blast(now: Instant) {
-    *BLAST_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) = Some(now + MIRRORED_BLAST_WINDOW);
+    note_mirrored_blast_for(now, MIRRORED_BLAST_WINDOW);
+}
+
+/// A thrown grenade burns its fuse first (0.25.0): a longer window.
+pub const MIRRORED_THROW_WINDOW: Duration = Duration::from_secs(7);
+
+/// [`note_mirrored_blast`] for `window`; never shortens a window already running.
+pub fn note_mirrored_blast_for(now: Instant, window: Duration) {
+    let mut g = BLAST_UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+    let until = now + window;
+    if g.is_none_or(|t| t < until) {
+        *g = Some(until);
+    }
 }
 
 /// The body we made ignore explosions (0 = none). Kept outside [`CombatState`] so a reset can
@@ -197,6 +209,15 @@ pub fn scale_hit_damage(drop: u16, copy_max: f32, victim_max: Option<u16>) -> u1
     }
     let scaled = (f32::from(drop) * f32::from(vmax) / copy_max).round();
     (scaled as u16).clamp(1, MAX_HIT_DAMAGE)
+}
+
+/// A gun whose headshot the game makes critical (a kill): not fists, melee, thrown or tools.
+pub fn is_critical_gun(weapon_hash: u32) -> bool {
+    use crate::weapons::WeaponClass as C;
+    matches!(
+        crate::weapons::class_of(weapon_hash),
+        Some(C::Pistol | C::Revolver | C::Smg | C::Rifle | C::Shotgun | C::Sniper | C::Heavy)
+    )
 }
 
 /// Health percent of `player_id`, if they reported one.

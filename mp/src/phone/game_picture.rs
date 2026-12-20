@@ -141,6 +141,23 @@ pub fn load(owner: &str, name: &str, png_bytes: &[u8]) -> Result<u64, String> {
     })
 }
 
+/// A picture from raw RGBA8 into the store now (on the script thread, inside one of its
+/// natives): its keys for a sprite draw, (dictionary key, texture hash). A name already in the
+/// store (from before a reload) gives the picture there.
+pub(crate) fn insert_rgba(name: &str, width: u32, height: u32, pixels: &[u8]) -> Result<(u64, u32), String> {
+    let base = crate::phone::pool::title().ok_or("no game")?;
+    if width == 0 || height == 0 || width > MOST_SIDE || height > MOST_SIDE || pixels.len() != (width * height * 4) as usize {
+        return Err(format!("a picture is 1 to {MOST_SIDE} on a side, RGBA"));
+    }
+    checks(base)?;
+    let (key, hash) = (key_for(name), crate::phone::game_text::joaat(name));
+    match crate::phone::game_home::ui_locked(|base| insert(base, key, hash, width, height, pixels)) {
+        Some(Ok(_)) => Ok((key, hash)),
+        Some(Err(e)) => Err(e),
+        None => Err("the UI lock faulted".into()),
+    }
+}
+
 /// Whether the picture `key` is in the game's store now.
 pub fn ready(key: u64) -> bool {
     with(|p| p.iter().any(|p| p.key == key && matches!(p.done, Some(Ok(())))))

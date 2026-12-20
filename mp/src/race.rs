@@ -81,6 +81,17 @@ struct Race {
     back: Option<(u16, Instant)>,
     /// We opened it (`/race open` or `/race quick` went out): "Start now" and invitations.
     organizer: bool,
+    /// Taken to the grid spot once we said yes (2026-12-18: nobody had to find the start).
+    sent_to_grid: bool,
+}
+
+/// Once we are on the way and our spot is known: taken there (with the car we drive), once.
+fn go_to_grid(r: &mut Race, me: u16) -> Option<String> {
+    let on_way = r.lobby.iter().any(|&(id, st)| id == me && st == race_status::ON_WAY);
+    let g = r.grid.filter(|_| on_way && !r.sent_to_grid)?;
+    r.sent_to_grid = true;
+    crate::sync::character::request_teleport(g, "your grid spot".to_owned());
+    Some(format!("[race] race {}: taking us to our grid spot ({:.0}, {:.0}, {:.0})", r.id, g[0], g[1], g[2]))
 }
 
 impl Race {
@@ -230,7 +241,10 @@ pub fn on_event(ev: &SessionEvent, name_of: &dyn Fn(u16) -> String, now: Instant
                 r.grid = Some(*pos);
                 r.kind = *kind;
                 r.radius = *radius;
-                Some(format!("[race] race {race}: our grid spot ({:.0}, {:.0}, {:.0}), checkpoint radius {radius:.0} m", pos[0], pos[1], pos[2]))
+                let me = s.local_id;
+                let r = current(s, *race, now);
+                let went = go_to_grid(r, me).map(|l| format!("; {l}")).unwrap_or_default();
+                Some(format!("[race] race {race}: our grid spot ({:.0}, {:.0}, {:.0}), checkpoint radius {radius:.0} m{went}", pos[0], pos[1], pos[2]))
             }
             SessionEvent::RaceLobby { race, secs, players } => {
                 let me = s.local_id;
@@ -239,7 +253,8 @@ pub fn on_event(ev: &SessionEvent, name_of: &dyn Fn(u16) -> String, now: Instant
                 r.lobby = players.clone();
                 r.lobby_until = Some(now + Duration::from_secs(u64::from(*secs)));
                 let mine = r.lobby.iter().find(|(id, _)| *id == me).map(|(_, st)| *st);
-                (was != mine).then(|| format!("[race] race {race}: lobby {} players, we are {}", players.len(), status_text(mine.unwrap_or(race_status::PENDING))))
+                let went = go_to_grid(r, me).map(|l| format!("; {l}")).unwrap_or_default();
+                (was != mine).then(|| format!("[race] race {race}: lobby {} players, we are {}{went}", players.len(), status_text(mine.unwrap_or(race_status::PENDING))))
             }
             SessionEvent::RaceCountdown { race, ms } => {
                 let r = current(s, *race, now);
@@ -738,7 +753,11 @@ mod tests {
         let pts = vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [100.0, 100.0, 0.0], [0.0, 100.0, 0.0]];
         let _ = ev(SessionEvent::RaceTrack { race: 7, part: 0, parts: 1, laps: 2, points: pts.clone() }, t);
         let _ = ev(SessionEvent::RaceGrid { race: 7, pos: [-10.0, 0.0, 0.0], heading: 90.0, kind: race_kind::LAPS, radius: 12.0 }, t);
+        assert!(!with(|s| s.race.as_ref().is_some_and(|r| r.sent_to_grid)), "not yet on the way: not taken");
         let _ = ev(SessionEvent::RaceLobby { race: 7, secs: 40, players: vec![(1, race_status::ON_WAY), (2, race_status::READY)] }, t);
+        assert!(with(|s| s.race.as_ref().is_some_and(|r| r.sent_to_grid)), "said yes and the spot is known: taken there");
+        let _ = ev(SessionEvent::RaceGrid { race: 7, pos: [-10.0, 0.0, 0.0], heading: 90.0, kind: race_kind::LAPS, radius: 12.0 }, t);
+        assert!(!ev(SessionEvent::RaceGrid { race: 7, pos: [-10.0, 0.0, 0.0], heading: 90.0, kind: race_kind::LAPS, radius: 12.0 }, t).is_some_and(|l| l.contains("taking us")), "once");
         assert_eq!(menu_view(t).race.map(|r| (r.track, r.stage)), Some(("Dock".into(), "Lobby")));
         // Far from the grid: nothing; at it but on foot: nothing; in a car there: ready.
         assert!(tick_local([500.0, 0.0, 0.0], true, t).0.is_empty());

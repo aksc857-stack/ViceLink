@@ -23,7 +23,7 @@ mod tdm_overlay;
 mod phone;
 mod overlays;
 mod theme;
-/// CPU previews of the menus (tests, and the `preview` feature for the mod's tests).
+/// CPU previews of the menus (tests), and the phone's picture for the game phone's glass.
 #[cfg(any(test, feature = "preview"))]
 pub mod preview;
 pub mod quad;

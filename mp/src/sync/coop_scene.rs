@@ -55,8 +55,12 @@ pub struct CoopSceneModule {
     locked: bool,
     /// Lock-on option buttons held last frame.
     choice_down: Vec<u32>,
-    /// The game's phone, read only (what showing ours on its screen needs).
-    phone_probe: crate::phone::probe::Probe,
+    /// The game's phone in the hand while ours is out.
+    phone_in_hand: crate::phone::in_hand::InHand,
+    /// What the game's phone screen is drawn into (`game_phone_test` only).
+    phone_glass: crate::phone::glass_watch::GlassWatch,
+    /// The Vice Link phone drawn on that picture (`game_phone_test` only).
+    phone_glass_draw: crate::phone::glass_draw::GlassDraw,
 }
 
 impl CoopSceneModule {
@@ -156,7 +160,9 @@ impl SyncModule for CoopSceneModule {
         if let Some(line) = crate::phone::apps::hold_game_phone(ctx) {
             lines.push(line.to_string());
         }
-        self.phone_probe.tick(ctx, &mut lines);
+        self.phone_in_hand.tick(ctx, &mut lines);
+        self.phone_glass.tick(ctx, &mut lines);
+        self.phone_glass_draw.tick(ctx, &mut lines);
         for line in lines {
             self.log(ctx, line);
         }

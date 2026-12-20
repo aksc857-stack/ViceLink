@@ -275,8 +275,26 @@ pub(crate) fn hold_game_phone(ctx: &crate::sync::TickCtx<'_>) -> Option<&'static
     if !live() || ctx.game.is_none() || GAME_PHONE_TEST.load(Ordering::Relaxed) {
         return None;
     }
-    let held = crate::sync::coop_scene::call(ctx, "native.disable_control_action", 0x04BC_94F0, &[vicelink_game::natives::Arg::I32(0), vicelink_game::natives::Arg::U32(INPUT_PHONE), vicelink_game::natives::Arg::Bool(true)]);
+    use vicelink_game::natives::Arg;
+    // Read before it is held shut this frame: the game's phone key takes ours out (and puts it away).
+    let down = crate::sync::coop_scene::call(ctx, "native.is_control_pressed", 0x04BC_F600, &[Arg::I32(0), Arg::U32(INPUT_PHONE)]).is_some_and(vicelink_game::natives::ret_bool);
+    let first = down && !GAME_KEY_WAS.swap(true, Ordering::Relaxed);
+    if !down {
+        GAME_KEY_WAS.store(false, Ordering::Relaxed);
+    }
+    if first {
+        GAME_KEY_PRESSES.fetch_add(1, Ordering::Relaxed);
+    }
+    let held = crate::sync::coop_scene::call(ctx, "native.disable_control_action", 0x04BC_94F0, &[Arg::I32(0), Arg::U32(INPUT_PHONE), Arg::Bool(true)]);
     (held.is_none() && !HOLD_REFUSED.swap(true, Ordering::Relaxed)).then_some("[phone] the game refused to hold its phone shut: its Contacts app may close the game")
+}
+
+static GAME_KEY_WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GAME_KEY_PRESSES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A press of the game's own phone key since the last call (on a server, it works ours).
+pub fn take_game_key() -> bool {
+    GAME_KEY_PRESSES.swap(0, std::sync::atomic::Ordering::Relaxed) > 0
 }
 
 /// Up, or still sliding (redraw every frame).
@@ -510,9 +528,18 @@ fn title(page: Page, snap: &Snapshot) -> (String, String) {
 
 /// The phone as the overlay draws it now; `None` once it is all the way down.
 pub fn view(now: Instant, keys: &PhoneKeys) -> Option<PhoneView> {
+    view_at(now, keys, false)
+}
+
+/// The phone as it shows all the way up, open or not (the picture for the game phone's glass).
+pub fn glass_view(now: Instant) -> Option<PhoneView> {
+    view_at(now, &PhoneKeys::default(), true)
+}
+
+fn view_at(now: Instant, keys: &PhoneKeys, all_up: bool) -> Option<PhoneView> {
     with(|s| {
         let t = s.moved.map_or(1.0, |m| (now.saturating_duration_since(m).as_secs_f32() / SLIDE.as_secs_f32()).min(1.0));
-        let up = if s.open { t } else { 1.0 - t };
+        let up = if all_up { 1.0 } else if s.open { t } else { 1.0 - t };
         if !s.live || up <= 0.0 {
             return None;
         }

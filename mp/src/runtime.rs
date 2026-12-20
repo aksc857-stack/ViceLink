@@ -248,6 +248,7 @@ fn init_main() {
     ));
     logger.info(format!("DLL path: {}", paths.display_load_path()));
     logger.info(format!("Data dir: {}", paths.data_dir.display()));
+    logger.info(format!("[pose] {} learned rigs loaded from the last games", crate::pose::frame::load_rigs(&paths.data_dir)));
     for line in &migrated {
         logger.info(line.clone());
     }
@@ -686,6 +687,7 @@ fn run_ui_input_loop(
     let mut phone_published: Option<Instant> = None;
     let mut phone_live = false;
     let mut phone_key_was = false;
+    let mut seat_key_was = false;
     let mut anim_timer = AnimTimer::default();
     let mut key_capture = input::KeyCapture::default();
 
@@ -805,7 +807,10 @@ fn run_ui_input_loop(
             vk_down
         };
         voice_key_was_down = vk_down;
-        crate::voice::set_talking(talk);
+        // On an answered phone call the mic is open without the talk key (2026-12-18).
+        let on_call = ctrl.config.voice && ctrl.session_connected() && crate::calls::talking_now();
+        crate::voice::set_talking(talk || on_call);
+        crate::calls::tick(std::time::Instant::now());
         if ctrl.config.voice && !voice_started && ctrl.session_connected() {
             voice_started = true;
             let log = logger.clone();
@@ -865,6 +870,9 @@ fn run_ui_input_loop(
                     None => logger.info("[race] passed on the open race (not now)"),
                 }
             }
+        }
+        if pressed(ctrl.config.seat_key, &mut seat_key_was) {
+            crate::sync::vehicles::seat_cycle::ask();
         }
         if pressed(ctrl.config.interact_key, &mut interact_was)
             && let Some(id) = crate::sync::markers::aimed_player()
@@ -991,14 +999,17 @@ fn run_ui_input_loop(
         // as the menu does them.
         crate::phone::apps::set_live(ctrl.connected());
         crate::phone::apps::GAME_PHONE_TEST.store(ctrl.config.game_phone_test, std::sync::atomic::Ordering::Relaxed);
+        crate::phone::in_hand::ENABLED.store(ctrl.config.phone_in_hand, std::sync::atomic::Ordering::Relaxed);
         let phone_down = ctrl.config.phone_key != 0 && input::key_down(ctrl.config.phone_key as i32) && input::foreground_is_our_process();
-        if phone_down && !phone_key_was {
+        // The game's phone key may be the up arrow, which moves in an open phone: it only opens.
+        let by_game_key = crate::phone::apps::take_game_key() && !crate::phone::apps::is_open();
+        if (phone_down && !phone_key_was) || by_game_key {
             ctrl.toggle_phone();
             let out = crate::phone::apps::is_open();
             logger.info(format!(
                 "[phone] {} ({}; Player IDs known: {}, pictures shown: {})",
                 if out { "taken out" } else { "put away or refused (menu open, typing or driving)" },
-                "the phone key",
+                if by_game_key { "the game's phone key" } else { "the phone key" },
                 crate::player_ids::known(),
                 crate::avatars::shown_count(),
             ));
@@ -1669,6 +1680,7 @@ fn shutdown_inner(join_threads: bool) {
         crate::pose::shutdown_shared_pose_hooks();
         // The field-notify entry jumps into this DLL: put it back before it goes.
         crate::script_thread::unhook();
+        crate::phone::glass_watch::unhook();
         vicelink_game::traffic_gate::uninstall();
         crate::coop::set_pause_tick_ready(false);
         crate::crash_log::uninstall();

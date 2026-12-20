@@ -16,8 +16,11 @@ use vicelink_mp_proto::{
     DEFAULT_PLAYER_TICK_HZ, PlayerDiscreteState, PlayerState, pflag, seq_newer,
 };
 
-/// Base interpolation playback delay behind estimated sender time (ms); jitter adds to it.
-pub const MIN_INTERP_DELAY_MS: f64 = 100.0;
+/// Least interpolation playback delay behind estimated sender time (ms); jitter adds to it.
+/// 0.26.0: 100 -> 60. The delay is two update gaps (66 ms at 30 Hz, so one lost update is still
+/// played between two real ones) plus the measured lateness; 0.25.1 logs showed ~110 ms with
+/// 10 ms of lateness, now ~76 ms on the same connection.
+pub const MIN_INTERP_DELAY_MS: f64 = 60.0;
 /// Maximum interpolation playback delay under heavy jitter (ms).
 pub const MAX_INTERP_DELAY_MS: f64 = 400.0;
 /// Maximum extrapolation window past the newest received state (ms); velocity fades out over it.
@@ -174,7 +177,13 @@ pub struct SendCadence {
     idle_interval: Duration,
     last_sent_at: Option<Instant>,
     last_sent_state: Option<PlayerState>,
+    /// When the next send is due: a fixed 30 Hz schedule. 0.25.0: "33 ms since the last send"
+    /// at ~40 fps fell on every second frame (20 a second, the test's "interval 49 ms").
+    next_due: Option<Instant>,
 }
+
+/// A frame this close to the due time sends (a frame is never exactly on time).
+const SEND_SLACK: Duration = Duration::from_millis(4);
 
 impl Default for SendCadence {
     fn default() -> Self {
@@ -196,6 +205,7 @@ impl SendCadence {
             idle_interval: IDLE_SEND_INTERVAL.max(active_interval),
             last_sent_at: None,
             last_sent_state: None,
+            next_due: None,
         }
     }
 
@@ -221,22 +231,24 @@ impl SendCadence {
     /// take-off pose and discrete state are transmitted immediately without dropping
     /// short pulses between 30 Hz ticks.
     pub fn should_send(&self, now: Instant, candidate: &PlayerState) -> bool {
-        let (Some(last_at), Some(last_state)) = (self.last_sent_at, self.last_sent_state.as_ref())
-        else {
+        let (Some(due), Some(last_state)) = (self.next_due, self.last_sent_state.as_ref()) else {
             return true;
         };
-        let elapsed = now.saturating_duration_since(last_at);
-        if elapsed >= self.idle_interval {
-            return true;
-        }
-        if is_takeoff_rising_edge(last_state, candidate) {
-            return true;
-        }
-        elapsed >= self.active_interval && player_state_changed(last_state, candidate)
+        // Always the full rate, standing still too: the others' copy never waits for a change.
+        now + SEND_SLACK >= due || is_takeoff_rising_edge(last_state, candidate)
     }
 
     /// Records that `state` was transmitted at `now`.
     pub fn mark_sent(&mut self, now: Instant, state: PlayerState) {
+        let due = self.next_due.unwrap_or(now);
+        // An early take-off send keeps the schedule; a long stall starts it again from now.
+        if now + SEND_SLACK >= due {
+            self.next_due = Some(if now.saturating_duration_since(due) < self.active_interval {
+                due + self.active_interval
+            } else {
+                now + self.active_interval
+            });
+        }
         self.last_sent_at = Some(now);
         self.last_sent_state = Some(state);
     }
@@ -492,16 +504,32 @@ pub struct LocalShotCounter {
     trusted: Option<u32>,
     pending: VecDeque<f64>,
     fire: Option<(f64, f64)>,
+    /// The thrown weapon last in hand: (weapon, count, when).
+    thrown_held: Option<(u32, i32, f64)>,
 }
+
+/// A grenade back in hand within this after it left counts its missing one as a throw.
+const THROWN_BACK_MS: f64 = 3000.0;
 
 impl LocalShotCounter {
     pub fn step(&mut self, state: &PlayerState, clip: Option<i32>, now_ms: f64) -> u8 {
         let weapon = state.weapon_hash;
+        // A throw sets no "shooting" flag: the grenade count going down is the throw (0.25.0).
+        let thrown = crate::weapons::class_of(weapon) == Some(crate::weapons::WeaponClass::Thrown);
         let dropped = match (self.clip, clip) {
             (Some((w, prev)), Some(c)) if w == weapon && c < prev => (prev - c).min(MAX_PENDING_SHOTS as i32) as u8,
+            // After a throw the hand is empty for a moment (weapon 0) and the grenade comes back
+            // one fewer: compare with the count it had before it left the hand.
+            (_, Some(c)) if thrown => match self.thrown_held {
+                Some((w, prev, at)) if w == weapon && c < prev && now_ms - at <= THROWN_BACK_MS => (prev - c).min(MAX_PENDING_SHOTS as i32) as u8,
+                _ => 0,
+            },
             _ => 0,
         };
-        if dropped > 0 && state.has_flag(pflag::SHOOTING) {
+        if thrown && let Some(c) = clip {
+            self.thrown_held = Some((weapon, c, now_ms));
+        }
+        if dropped > 0 && (state.has_flag(pflag::SHOOTING) || thrown) {
             self.trusted = Some(weapon);
         }
         self.clip = clip.map(|c| (weapon, c));
@@ -614,9 +642,9 @@ impl PlayerTrack {
         self.hist.back().map(|(_, s)| s)
     }
 
-    /// Current adaptive playback delay behind estimated sender time (ms): 100 ms (or two update
-    /// gaps when updates come slower, e.g. a far player thinned by the server) plus the late
-    /// allowance, clamped to `[MIN_INTERP_DELAY_MS, MAX_INTERP_DELAY_MS]` (`100..=400 ms`).
+    /// Current adaptive playback delay behind estimated sender time (ms): two update gaps (at
+    /// least 60 ms; more when updates come slower, e.g. a far player thinned by the server) plus
+    /// the late allowance, clamped to `[MIN_INTERP_DELAY_MS, MAX_INTERP_DELAY_MS]` (`60..=400 ms`).
     #[inline]
     pub fn delay_ms(&self) -> f64 {
         ((2.0 * self.interval_ms).max(MIN_INTERP_DELAY_MS) + self.late_ms)
@@ -1038,7 +1066,7 @@ mod timing_tests {
     const JITTER: [f64; 8] = [0.0, 12.0, 4.0, 20.0, 8.0, 0.0, 16.0, 6.0];
 
     #[test]
-    fn idle_heartbeats_then_motion_keep_the_delay_near_100_ms() {
+    fn idle_heartbeats_then_motion_keep_the_delay_low() {
         let (mut track, t0) = (PlayerTrack::new(), Instant::now());
         let (mut seq, mut ts) = (0u16, 10_000.0f64);
         let mut push = |track: &mut PlayerTrack, ts: f64, state: PlayerState| {
@@ -1052,14 +1080,14 @@ mod timing_tests {
             push(&mut track, ts, st(0.0, 0.0));
             assert_eq!(track.sender_mode(), SenderMode::Idle);
             let d = track.delay_ms();
-            assert!((100.0..=150.0).contains(&d), "idle delay {d}");
+            assert!((60.0..=110.0).contains(&d), "idle delay {d}");
             ts += 200.0;
         }
         // 2 s running at 30 Hz.
         for i in 0..60 {
             push(&mut track, ts, st(i as f32 * 0.2, 6.0));
             let d = track.delay_ms();
-            assert!((100.0..=150.0).contains(&d), "moving delay {d} at {i}");
+            assert!((60.0..=110.0).contains(&d), "moving delay {d} at {i}");
             ts += 33.3;
         }
         assert_eq!(track.sender_mode(), SenderMode::Moving);
@@ -1086,7 +1114,7 @@ mod timing_tests {
         }
         let off = track.stats().offset_ms;
         assert!((off - base).abs() < 2.0, "outliers moved the offset: {off} vs {base}");
-        assert!(track.delay_ms() <= 101.0, "rare outliers do not grow the delay: {}", track.delay_ms());
+        assert!(track.delay_ms() <= 2.0 * 33.3 + 1.0, "rare outliers do not grow the delay: {}", track.delay_ms());
         let x_before = track.sample(ts - 33.3 + base).unwrap().state.pos[0];
 
         // A 1.6 s TCP stall: 48 updates arrive in one burst, then normal flow resumes.
@@ -1111,12 +1139,13 @@ mod timing_tests {
         let (mut track, t0) = (PlayerTrack::new(), Instant::now());
         track.push(1, 1_000, st(0.0, 5.0), 0.0, t0);
         track.push(2, 1_033, st(0.165, 5.0), 33.0, t0);
-        // Playback is ~100 ms behind; sampling 233 ms after the last update = 100 ms extrapolated.
-        let s = track.sample(33.0 + 100.0 + 100.0).unwrap();
+        // Playback is `d` behind; sampling 100 ms past that = 100 ms extrapolated.
+        let d = track.delay_ms();
+        let s = track.sample(33.0 + d + 100.0).unwrap();
         assert!(s.extrapolating && (s.state.vel[0] - 5.0).abs() < 1e-3, "full speed early: {:?}", s.state.vel);
-        let s = track.sample(33.0 + 100.0 + 275.0).unwrap();
+        let s = track.sample(33.0 + d + 275.0).unwrap();
         assert!((s.state.vel[0] - 2.5).abs() < 0.05 && (s.state.move_blend_ratio - 0.5).abs() < 0.01, "half way: {s:?}");
-        let s = track.sample(33.0 + 100.0 + 2_000.0).unwrap();
+        let s = track.sample(33.0 + d + 2_000.0).unwrap();
         assert_eq!((s.state.vel, s.state.move_blend_ratio), ([0.0; 3], 0.0));
         assert!((s.state.pos[0] - (0.165 + 5.0 * 0.275)).abs() < 1e-3);
     }
@@ -1157,8 +1186,9 @@ mod timing_tests {
         assert!(was_extrapolating, "the copy ran past the newest update");
         // Without the ease the copy jumped back by the whole overshoot in one frame.
         assert!(worst_raw > 0.5, "the test makes a real overshoot: {worst_raw} m");
-        // 6 m/s is 0.1 m a frame; easing the overshoot out adds at most half as much again.
-        assert!(worst < 0.16, "largest step between frames {worst} m");
+        // 6 m/s is 0.1 m a frame; easing the overshoot out adds at most ~70 % more (0.26.0: the
+        // lower delay runs ~35 ms further past the newest update before the late ones come).
+        assert!(worst < 0.17, "largest step between frames {worst} m");
 
         // Once eased in, the copy is exactly on the received curve again.
         let mut twin = PlayerTrack::new();
@@ -1240,6 +1270,30 @@ mod shot_count_tests {
         assert!(q.is_empty(), "first packet only sets the baseline");
         queue_real_shots(&mut q, &mut last, &PlayerState { shots: 1, ..st(true, 7) }, 30.0, 33.0);
         assert_eq!(q.iter().copied().collect::<Vec<_>>(), vec![10.0, 20.0, 30.0]);
+    }
+
+    /// 0.25.0: a throw sets no "shooting" flag; the grenade count going down is the throw.
+    #[test]
+    fn a_grenade_throw_counts_as_one_shot() {
+        let grenade = 0x82AC_E2D4;
+        assert_eq!(crate::weapons::class_of(grenade), Some(crate::weapons::WeaponClass::Thrown));
+        let mut c = LocalShotCounter::default();
+        let base = c.step(&st(false, grenade), Some(5), 0.0);
+        assert_eq!(c.step(&st(false, grenade), Some(4), 33.0), base.wrapping_add(1), "one thrown");
+        assert_eq!(c.step(&st(false, grenade), Some(4), 66.0), base.wrapping_add(1), "nothing more");
+    }
+
+    #[test]
+    fn a_throw_counts_when_the_hand_is_empty_in_between() {
+        // The 2026-12-18 log: grenade -> weapon 0 for ~0.5 s -> grenade again, one fewer.
+        let grenade = 0x82AC_E2D4;
+        let mut c = LocalShotCounter::default();
+        let base = c.step(&st(false, grenade), Some(5), 0.0);
+        c.step(&st(false, 0), Some(0), 400.0);
+        assert_eq!(c.step(&st(false, grenade), Some(4), 900.0), base.wrapping_add(1), "one thrown");
+        assert_eq!(c.step(&st(false, grenade), Some(4), 933.0), base.wrapping_add(1), "nothing more");
+        c.step(&st(false, 0), Some(0), 1_000.0);
+        assert_eq!(c.step(&st(false, grenade), Some(3), 9_000.0), base.wrapping_add(1), "too late: not a throw");
     }
 
     #[test]

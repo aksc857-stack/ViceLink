@@ -17,6 +17,7 @@
 //!   despawns, and teleports with reasons.
 
 pub mod flinch;
+pub mod layer;
 pub mod looks;
 pub mod pose;
 pub mod seat;
@@ -314,13 +315,22 @@ struct RemotePlayer {
     track: PlayerTrack,
     last_sampled: Option<SampledPlayerState>,
     prev_target: Option<RemotePedTarget>,
+    /// 0.26.0: actions seen in this player's states, and their last report (theirs, ours then).
+    actions_seen: layer::ActionCounter,
+    actions_report: Option<([u8; vicelink_mp_proto::layer::action::COUNT], [u8; vicelink_mp_proto::layer::action::COUNT])>,
     copy: CopySlot,
     hidden_for_vehicle: bool,
     last_seat_try: Option<Instant>,
     /// Car-entry animation in progress: `(vehicle copy, started)`.
     enter_task: Option<(u64, Instant)>,
+    /// 0.26.0: the copy slides to the next seat with the game's own animation (car, seat, since).
+    shuffle_task: Option<(u64, u8, Instant)>,
     /// When the copy started getting out of its car with the game's animation (0.10.0).
     exit_task: Option<Instant>,
+    /// Shots held back since then: the copy did not hold the new gun yet (see [`SHOT_HOLD`]).
+    shot_hold_since: Option<Instant>,
+    /// When the copy was told to open a parachute: its state is read back once, a second later.
+    parachute_check: Option<Instant>,
     /// The car the copy was last seated in, checked once on foot so it is never left inside.
     last_car: u64,
     last_seat_target: Option<(u64, u8)>,
@@ -423,6 +433,8 @@ impl RemotePlayer {
             track: PlayerTrack::new(),
             last_sampled: None,
             prev_target: None,
+            actions_seen: layer::ActionCounter::default(),
+            actions_report: None,
             copy: CopySlot::PendingSpawn {
                 first_requested_at: now,
                 attempts: Attempts::new(),
@@ -433,7 +445,10 @@ impl RemotePlayer {
             hidden_for_vehicle: false,
             last_seat_try: None,
             enter_task: None,
+            shuffle_task: None,
             exit_task: None,
+            shot_hold_since: None,
+            parachute_check: None,
             last_car: 0,
             last_seat_target: None,
             smooth: smooth::SmoothStats::default(),
@@ -531,6 +546,15 @@ pub struct PlayerSyncModule {
     combat: crate::sync::combat::CombatState,
     /// Our `FriendId` went out this session.
     friend_id_sent: bool,
+    /// 0.26.0: our player keeps its seat (no automatic slide into the driver's seat).
+    seat_flag: layer::LocalSeatFlag,
+    /// 0.26.0: the car we told its driver we pull them out of (sent once per entry).
+    jack_sent: Option<u32>,
+    /// 0.26.0: our own action counts and when they were last sent.
+    local_actions: layer::ActionCounter,
+    actions_sent: Option<([u8; vicelink_mp_proto::layer::action::COUNT], Instant)>,
+    /// 0.26.0: a player pulls us out of our seat: (them, car, when it came).
+    jacked_by: Option<(u16, u32, Instant)>,
     /// Our camera as last told to the server ([`caps::CAMERA_POS`]): where, and when.
     cam_sent: Option<(Option<[f32; 3]>, Instant)>,
     /// Last logged description of our own outgoing state (`[local]` lines on change).
@@ -601,6 +625,11 @@ impl PlayerSyncModule {
             roster_names: HashMap::new(),
             combat: crate::sync::combat::CombatState::default(),
             friend_id_sent: false,
+            seat_flag: layer::LocalSeatFlag::default(),
+            jack_sent: None,
+            local_actions: layer::ActionCounter::default(),
+            actions_sent: None,
+            jacked_by: None,
             cam_sent: None,
             last_logged_local_state: None,
             coop_local_at: None,
@@ -839,9 +868,17 @@ impl PlayerSyncModule {
     }
 
     fn flush_diag_if_due(&mut self, now: Instant, ctx_logger: Option<&LogHandle>) {
-        for line in crate::pose::frame::take_learned() {
+        let learned = crate::pose::frame::take_learned();
+        if !learned.is_empty() {
+            let saved = crate::pose::frame::save_rigs();
             if let Some(log) = ctx_logger.or(self.logger.as_ref()) {
-                log.info(line);
+                for line in learned {
+                    log.info(line);
+                }
+                match saved {
+                    Ok(()) => log.info("[pose] learned rigs saved for the next game".to_string()),
+                    Err(e) => log.warn(format!("[pose] learned rigs not saved: {e}")),
+                }
             }
         }
         if let Some(line) = self.local_smooth.line_due(now)
@@ -1054,6 +1091,12 @@ impl SyncModule for PlayerSyncModule {
     }
 
     fn on_session_end(&mut self, reason: &str) {
+        // Bones seen since a rig became known (new animations) are kept too.
+        if let Err(e) = crate::pose::frame::save_rigs()
+            && let Some(log) = self.logger.as_ref()
+        {
+            log.warn(format!("[pose] learned rigs not saved: {e}"));
+        }
         clear_remote_diagnostics();
         leave_race_hold();
         self.combat.reset(0);
@@ -1198,6 +1241,34 @@ impl SyncModule for PlayerSyncModule {
         match msg {
             InboundMsg::ReliableEvent(ev) => {
                 let now = self.current_rx_time();
+                if let Some(vicelink_mp_proto::layer::LayerEvent::Actions { counts }) = vicelink_mp_proto::layer::LayerEvent::from_payload(&ev.payload) {
+                    if let Some(r) = self.remotes.get_mut(&ev.sender_id) {
+                        let seen = r.actions_seen.counts;
+                        if let Some((before, seen_before)) = r.actions_report {
+                            let missed = layer::missed_actions(counts, before, seen, seen_before);
+                            if missed.iter().any(|&m| m > 0)
+                                && let Some(log) = self.logger.as_ref()
+                            {
+                                let what: Vec<String> = missed.iter().enumerate().filter(|(_, m)| **m > 0).map(|(i, m)| format!("{m} {}", vicelink_mp_proto::layer::action::NAMES[i])).collect();
+                                log.info(format!("[actions] '{}' (#{}): {} not seen in their states (lost packets; the body still showed them)", r.name, ev.sender_id, what.join(", ")));
+                            }
+                        }
+                        r.actions_report = Some((counts, seen));
+                    }
+                    return;
+                }
+                if let Some(vicelink_mp_proto::layer::LayerEvent::Jack { net_id, seat }) = vicelink_mp_proto::layer::LayerEvent::from_payload(&ev.payload) {
+                    // Only a player we see getting into that very car, and only if we sit in that seat.
+                    let entering = self.remotes.get(&ev.sender_id).and_then(|r| r.last_sampled.as_ref()).is_some_and(|s| {
+                        s.state.state_id == PlayerDiscreteState::EnteringVehicle && s.state.vehicle_net_id == net_id
+                    });
+                    if entering && with_world(|w| w.local_vehicle) == Some((net_id, seat)) {
+                        self.jacked_by = Some((ev.sender_id, net_id, now));
+                    } else if let Some(log) = self.logger.as_ref() {
+                        log.info(format!("[jack] #{} says they pull us out of seat {seat} of {net_id:#x}: not so here (they are not getting in, or we are not there)", ev.sender_id));
+                    }
+                    return;
+                }
                 match ev.payload {
                     EventPayload::FriendId { id } => {
                         let name = self.roster_names.get(&ev.sender_id).cloned().unwrap_or_default();
@@ -1373,6 +1444,7 @@ impl SyncModule for PlayerSyncModule {
             }
             r
         });
+        remote.actions_seen.step(&msg.state);
 
         // What explains a long gap before this state (checked before it changes the paused flag).
         let our_stand = self.last_tick_now.map_or(Duration::ZERO, |t| rx_at.saturating_duration_since(t)).max(self.last_frame_gap);
@@ -1481,6 +1553,16 @@ impl SyncModule for PlayerSyncModule {
             let veh_slab = self.pools.vehicles.as_ref().map(|v| &v.slab);
             let ped_ctx = PedContext::new(ctx.title_base, ctx.rvas, ped_slab, veh_slab);
             if let Some(mut local) = self.local_reader.read(gt, &ped_ctx) {
+                // 0.25.0: an open parachute was never read, so the others saw a plain fall.
+                type Df = DiscreteFlags;
+                if local.on_foot
+                    && (local.discrete_flags.contains(Df::IN_AIR) || local.discrete_flags.contains(Df::FALLING))
+                    && !matches!(local.state_id, PedDiscreteState::Dead | PedDiscreteState::Ragdoll)
+                    && parachute_open(gt, &ped_ctx, local.entity)
+                {
+                    local.discrete_flags.set(Df::PARACHUTING, true);
+                    local.state_id = PedDiscreteState::Parachuting;
+                }
                 self.local_pos = local.pos;
                 self.local_entity = local.entity;
                 // The body's own "no weapon" item (0xeba4bbde on MP bodies) is not a weapon to copy.
@@ -1560,6 +1642,9 @@ impl SyncModule for PlayerSyncModule {
                     self.friend_id_sent = id == 0 || ctx.outbound.send_reliable_event(EventPayload::FriendId { id });
                 }
                 tick_local_combat(&mut self.combat, &self.roster_names, log, gt, &ped_ctx, &local, ctx);
+                if let Some(line) = self.seat_flag.tick(gt, &ped_ctx, local.entity, local.vehicle_ptr != 0, ctx.now) {
+                    log_line(log, line);
+                }
                 tick_local_race(log, gt, &local, ctx);
                 tick_camera_pos(&mut self.cam_sent, self.negotiated_caps, log, local.pos, ctx);
                 crate::resources::note_me(local.pos, local.heading_deg);
@@ -1598,7 +1683,23 @@ impl SyncModule for PlayerSyncModule {
                 }
                 let entering = if out_state.state_id == PlayerDiscreteState::EnteringVehicle { out_state.vehicle_net_id } else { 0 };
                 with_world(|w| w.local_entering_net_id = entering);
-                let clip = vicelink_game::ped::read_ped_clip_ammo(gt, &ped_ctx, local.entity_id);
+                tick_jack(&mut self.jack_sent, &mut self.jacked_by, log, gt, &ped_ctx, &local, &out_state, &self.remotes, ctx);
+                // Action counts (0.26.0): at most 4 a second, only when one changed.
+                self.local_actions.step(&out_state);
+                let counts = self.local_actions.counts;
+                if with_world(|w| w.layer_ok)
+                    && self.actions_sent.is_none_or(|(c, at)| c != counts && ctx.now.saturating_duration_since(at) >= Duration::from_millis(250))
+                    && ctx.outbound.send_reliable_event(vicelink_mp_proto::layer::LayerEvent::Actions { counts }.to_payload())
+                {
+                    self.actions_sent = Some((counts, ctx.now));
+                }
+                // A thrown weapon has no clip: its count is the ped's ammo of that type.
+                let clip = if crate::weapons::class_of(out_state.weapon_hash) == Some(crate::weapons::WeaponClass::Thrown) {
+                    vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, local.entity)
+                        .and_then(|h| vicelink_game::weapon_mods::ammo_of(gt, ctx.title_base, h, out_state.weapon_hash))
+                } else {
+                    vicelink_game::ped::read_ped_clip_ammo(gt, &ped_ctx, local.entity_id)
+                };
                 out_state.shots = self.local_shots.step(&out_state, clip, local_now_ms);
                 let desc = describe_player_state(&out_state);
                 if crate::coop::active()
@@ -2820,6 +2921,41 @@ impl SyncModule for PlayerSyncModule {
                         let moving_seats = task_age.is_none()
                             && seat::copy_in_any_seat(gt, &ped_ctx, copy.entity, veh_entity)
                             && !seat::copy_in_seat(gt, &ped_ctx, copy.entity, veh_entity, seat);
+                        // 0.26.0: front passenger <-> driver slides over with the game's animation
+                        // (0.25.x warped it out and back in). Bounded: warped after SHUFFLE_MAX.
+                        let slide = remote.shuffle_task.filter(|&(v, s, _)| v == veh_entity && s == seat);
+                        if slide.is_none() {
+                            remote.shuffle_task = None;
+                        }
+                        let slid = slide.is_some() && seat::copy_in_seat(gt, &ped_ctx, copy.entity, veh_entity, seat);
+                        if slid
+                            && let Some((_, _, t)) = slide
+                            && let Some(log) = ctx.logger.or(self.logger.as_ref())
+                        {
+                            log.info(format!("[seat] '{}' (#{player_id}): slid to seat {seat} after {:.1} s", remote.name, ctx.now.saturating_duration_since(t).as_secs_f32()));
+                        }
+                        if moving_seats && !slid {
+                            match slide {
+                                Some((_, _, t)) if ctx.now.saturating_duration_since(t) < layer::SHUFFLE_MAX => break 'warp,
+                                Some(_) => {
+                                    remote.shuffle_task = None;
+                                    if let Some(log) = ctx.logger.or(self.logger.as_ref()) {
+                                        log.info(format!("[seat] '{}' (#{player_id}): slide to seat {seat} not done after {} ms, seating the copy", remote.name, layer::SHUFFLE_MAX.as_millis()));
+                                    }
+                                }
+                                None if copy.active_seat.is_some_and(|from| layer::can_slide(from, seat))
+                                    && layer::task_shuffle_seat(gt, &ped_ctx, copy.entity, veh_entity) =>
+                                {
+                                    remote.shuffle_task = Some((veh_entity, seat, ctx.now));
+                                    if let Some(log) = ctx.logger.or(self.logger.as_ref()) {
+                                        log.info(format!("[seat] '{}' (#{player_id}): slides from seat {:?} to seat {seat} (game animation)", remote.name, copy.active_seat));
+                                    }
+                                    break 'warp;
+                                }
+                                None => {}
+                            }
+                        }
+                        let moving_seats = moving_seats && !slid;
                         if moving_seats {
                             seat::stop_copy_tasks(gt, &ped_ctx, copy.entity);
                             detach_ped_from_vehicle(gt, &ped_ctx, copy.entity);
@@ -2850,7 +2986,10 @@ impl SyncModule for PlayerSyncModule {
                             false
                         };
                         // The game seated the copy itself: the animation finished, nothing to warp.
-                        let in_by_anim = task_age.is_some() && seat::copy_in_seat(gt, &ped_ctx, copy.entity, veh_entity, seat);
+                        let in_by_anim = slid || (task_age.is_some() && seat::copy_in_seat(gt, &ped_ctx, copy.entity, veh_entity, seat));
+                        if slid {
+                            remote.shuffle_task = None;
+                        }
                         let mut entry_note: Option<String> = None;
                         if started {
                             remote.enter_task = Some((veh_entity, ctx.now));
@@ -2922,6 +3061,10 @@ impl SyncModule for PlayerSyncModule {
                             }
                             copy.active_vehicle_ptr = veh_entity;
                             copy.active_seat = Some(seat);
+                            // 0.26.0: the game must not move a passenger copy into the driver's seat.
+                            if seat != 0 {
+                                let _ = layer::keep_no_auto_shuffle(gt, &ped_ctx, copy.entity, true);
+                            }
                             remote.last_car = veh_entity;
                             remote.seated_net_id =
                                 (target.vehicle_net_id != 0).then_some(target.vehicle_net_id);
@@ -3129,7 +3272,10 @@ impl SyncModule for PlayerSyncModule {
                     live_pose_sync() && (self.negotiated_caps & caps::PED_POSE) != 0;
                 let looks_busy = self.looks_queue.has_pending_for(copy.entity);
                 // 0.21.0: seated copies take the pose too (SixM); a copy parked hidden does not.
-                let vehicle_blocked = remote.hidden_for_vehicle;
+                // While the copy plays its own get-in animation the pose stays off: the seat code
+                // turned it off every frame and it came back the next (0.25.0 test: 280 restarts,
+                // the copy shook all the way to the door).
+                let vehicle_blocked = remote.hidden_for_vehicle || remote.enter_task.is_some();
                 let _ = remote_in_vehicle;
 
                 let mut frame_pose = None;
@@ -3263,7 +3409,14 @@ impl SyncModule for PlayerSyncModule {
                 {
                     // Our own hit shows the game's reaction (SixM): the pose lets go for 160 ms,
                     // then comes back over 80 ms.
-                    let hit_weight = remote.flinch.map_or(1.0, |f| {
+                    // 0.25.1: not while they fight with fists or a melee weapon. The 2-player log
+                    // showed the pose let go 119 times in one 30 s fist fight, so the copy stood in
+                    // its idle task instead of throwing their punches.
+                    let close_fight = matches!(
+                        crate::weapons::class_of(sampled.state.weapon_hash),
+                        Some(crate::weapons::WeaponClass::Unarmed | crate::weapons::WeaponClass::Melee)
+                    );
+                    let hit_weight = remote.flinch.filter(|_| !close_fight).map_or(1.0, |f| {
                         let e = (local_now_ms - f.at_ms) as f32;
                         ((e - 160.0) / 80.0).clamp(0.0, 1.0)
                     });
@@ -3337,12 +3490,70 @@ impl SyncModule for PlayerSyncModule {
                     enable_unverified_natives: false,
                     ..DiscreteApplyOptions::default()
                 };
+                // A shot right after a weapon change: the copy may not hold that gun yet, and the
+                // game then fires its stand-in gun with its own sound (0.25.0 test). The shots wait
+                // for the gun up to SHOT_HOLD, then go as they are.
+                let mut target = target;
+                let gun = !matches!(
+                    crate::weapons::class_of(target.weapon_hash),
+                    None | Some(crate::weapons::WeaponClass::Unarmed | crate::weapons::WeaponClass::Melee | crate::weapons::WeaponClass::Thrown | crate::weapons::WeaponClass::Sports | crate::weapons::WeaponClass::Tool)
+                );
+                if target.shot_count != prev.shot_count
+                    && gun
+                    && remote.exit_task.is_none()
+                    && vicelink_game::ped::read_ped_weapon_hash(gt, &ped_ctx, copy.entity_id) != target.weapon_hash
+                    && ctx.now.saturating_duration_since(*remote.shot_hold_since.get_or_insert(ctx.now)) < SHOT_HOLD
+                {
+                    target.shot_count = prev.shot_count;
+                } else {
+                    remote.shot_hold_since = None;
+                }
                 // While the copy plays its get-out animation, on-foot tasks would cancel it.
+                // A throw from the copy is new (0.25.0): under the crash guard, so a game that
+                // falls over on it turns throws off at the next start and keeps the rest.
+                if target.state_id == PedDiscreteState::Parachuting && prev.state_id != PedDiscreteState::Parachuting {
+                    let r = open_copy_parachute(gt, &ped_ctx, copy.entity);
+                    remote.parachute_check = Some(ctx.now);
+                    log_line(ctx.logger.or(self.logger.as_ref()), format!(
+                        "[players] '{}' (#{player_id}) opened a parachute: their copy opens one ({})",
+                        remote.name,
+                        match r { Some(true) => "done", Some(false) => "the call failed", None => "off after a crash" }
+                    ));
+                }
+                if remote.parachute_check.is_some_and(|t| ctx.now.saturating_duration_since(t) >= std::time::Duration::from_secs(1)) {
+                    remote.parachute_check = None;
+                    let st = copy_parachute_state(gt, &ped_ctx, copy.entity);
+                    log_line(ctx.logger.or(self.logger.as_ref()), format!(
+                        "[players] '{}' (#{player_id}) copy's parachute a second later: state {st:?} (1 opening, 2 open; -1 or 0 none)",
+                        remote.name
+                    ));
+                }
+                let throwing = target.shot_count != prev.shot_count
+                    && crate::weapons::class_of(target.weapon_hash) == Some(crate::weapons::WeaponClass::Thrown);
                 let disc_out = if remote.exit_task.is_some() {
                     Default::default()
+                } else if throwing {
+                    crate::crash_guard::run("remote-throw", || apply_discrete_state(gt, &ped_ctx, copy, &prev, &target, disc_opts))
+                        .unwrap_or_else(|| {
+                            let mut held = target;
+                            held.shot_count = prev.shot_count;
+                            apply_discrete_state(gt, &ped_ctx, copy, &prev, &held, disc_opts)
+                        })
                 } else {
                     apply_discrete_state(gt, &ped_ctx, copy, &prev, &target, disc_opts)
                 };
+                let thrown_now = crate::weapons::class_of(target.weapon_hash) == Some(crate::weapons::WeaponClass::Thrown);
+                if disc_out.bullets_fired > 0 && thrown_now {
+                    // Their grenade, thrown here from their copy (0.25.0): its blast is theirs to report.
+                    crate::sync::combat::note_mirrored_blast_for(ctx.now, crate::sync::combat::MIRRORED_THROW_WINDOW);
+                    rocket_log = Some(format!(
+                        "[projectile] '{}' (#{player_id}) threw {} x {:#x} from their copy; explosions here are not reported for {} s",
+                        remote.name,
+                        disc_out.bullets_fired,
+                        target.weapon_hash,
+                        crate::sync::combat::MIRRORED_THROW_WINDOW.as_secs()
+                    ));
+                }
                 if disc_out.bullets_fired > 0
                     && crate::weapons::class_of(target.weapon_hash) == Some(crate::weapons::WeaponClass::Launcher)
                 {
@@ -3829,7 +4040,7 @@ fn tick_local_combat(
                 crate::sync::combat::session_pvp(),
                 match crate::weapons::class_of(local.weapon_hash) {
                     Some(crate::weapons::WeaponClass::Launcher) => "; [projectile] each rocket is fired again from our copy in the others' games",
-                    Some(crate::weapons::WeaponClass::Thrown) => "; [projectile] thrown weapons are not shown to others yet",
+                    Some(crate::weapons::WeaponClass::Thrown) => "; [projectile] each throw is thrown again from our copy in the others' games",
                     _ => "",
                 }
             ),
@@ -3997,7 +4208,7 @@ fn remote_diagnostics(player_id: u16, name: &str, target: &vicelink_game::ped::R
     let thrown = crate::weapons::class_of(target.weapon_hash) == Some(crate::weapons::WeaponClass::Thrown);
     if thrown && e.1 != target.weapon_hash {
         e.1 = target.weapon_hash;
-        out.push(format!("[projectile] '{name}' (#{player_id}) holds thrown weapon {:#x}: what they throw is not shown here (not synced yet); a hit on us from it is still reported", target.weapon_hash));
+        out.push(format!("[projectile] '{name}' (#{player_id}) holds thrown weapon {:#x}: each throw is thrown again from their copy (a sticky bomb is not set off here)", target.weapon_hash));
     } else if !thrown {
         e.1 = 0;
     }
@@ -4230,6 +4441,64 @@ fn apply_real_damage(
 
 /// Shooter side of PvP for one live copy: sends `PlayerHit` for health our bullets took and
 /// heals the copy back to full so it never dies locally from our hits.
+/// 0.26.0 jacks. Ours: when our game starts pulling someone out of the shared car we get into,
+/// its driver's game is told once (`IS_PED_JACKING`). Theirs: we get out of the seat they pull
+/// us from, if they are within reach of us, at most 3 s after they said so.
+#[allow(clippy::too_many_arguments)]
+fn tick_jack(
+    sent: &mut Option<u32>,
+    jacked_by: &mut Option<(u16, u32, Instant)>,
+    log: Option<&LogHandle>,
+    gt: &GameThread,
+    ped_ctx: &PedContext<'_>,
+    local: &vicelink_game::ped::LocalPedState,
+    out: &vicelink_mp_proto::PlayerState,
+    remotes: &HashMap<u16, RemotePlayer>,
+    ctx: &TickCtx<'_>,
+) {
+    use vicelink_game::natives::{self, Arg};
+    const IS_PED_JACKING: u64 = 0x04BD_0E20;
+    const JACK_REACH_M: f32 = 8.0;
+    const JACK_MAX_AGE: Duration = Duration::from_secs(3);
+    let layer_ok = with_world(|w| w.layer_ok);
+    if out.state_id != PlayerDiscreteState::EnteringVehicle || out.vehicle_net_id == 0 {
+        *sent = None;
+    } else if layer_ok && *sent != Some(out.vehicle_net_id) {
+        let someone_there = remotes.values().any(|r| {
+            r.last_sampled.as_ref().is_some_and(|s| s.state.vehicle_net_id == out.vehicle_net_id && s.state.seat == out.seat && s.state.in_vehicle())
+        });
+        let jacking = someone_there
+            && crate::crash_guard::run("jack-check", || {
+                let h = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, local.entity)?;
+                let f = ped_ctx.rvas.get("native.is_ped_jacking").unwrap_or(IS_PED_JACKING);
+                natives::call(gt, ped_ctx.base, f, &[Arg::Handle(h)]).map(natives::ret_bool)
+            })
+            .flatten()
+            .unwrap_or(false);
+        if jacking {
+            *sent = Some(out.vehicle_net_id);
+            let ev = vicelink_mp_proto::layer::LayerEvent::Jack { net_id: out.vehicle_net_id, seat: out.seat };
+            if ctx.outbound.send_reliable_event(ev.to_payload()) {
+                log_line(log, format!("[jack] we pull the player in seat {} of {:#x} out (they are told)", out.seat, out.vehicle_net_id));
+            }
+        }
+    }
+    let Some((who, net_id, at)) = *jacked_by else { return };
+    *jacked_by = None;
+    let age = ctx.now.saturating_duration_since(at);
+    let near = remotes.get(&who).and_then(|r| r.last_sampled.as_ref()).is_some_and(|s| {
+        let d = [s.state.pos[0] - local.pos[0], s.state.pos[1] - local.pos[1], s.state.pos[2] - local.pos[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= JACK_REACH_M
+    });
+    let still_in = with_world(|w| w.local_vehicle.is_some_and(|(id, _)| id == net_id));
+    if age > JACK_MAX_AGE || !near || !still_in {
+        log_line(log, format!("[jack] #{who} pulling us out of {net_id:#x} not done (age {} ms, near {near}, still in {still_in})", age.as_millis()));
+        return;
+    }
+    let ok = crate::crash_guard::run("jack-leave", || seat::task_leave_vehicle(gt, ped_ctx, local.entity)).unwrap_or(false);
+    log_line(log, format!("[jack] #{who} pulls us out of {net_id:#x}: {}", if ok { "we get out" } else { "getting out failed" }));
+}
+
 #[allow(clippy::too_many_arguments)]
 /// The shared car (and logical seat, `0` = driver) the local player is walking into, read from
 /// the game (`GET_VEHICLE_PED_IS_ENTERING` / `GET_SEAT_PED_IS_TRYING_TO_ENTER`, both read for
@@ -4257,6 +4526,9 @@ fn entering_vehicle_target(
         let mut v: Vec<(u32, u64)> = w.vehicle_copies.iter().map(|(id, c)| (*id, c.entity)).collect();
         if let Some((id, _)) = w.local_vehicle {
             v.push((id, w.local_vehicle_entity));
+        }
+        if let Some((id, ent)) = w.local_entering_shared {
+            v.push((id, ent));
         }
         v
     });
@@ -4374,8 +4646,16 @@ fn tick_copy_combat(
     let mut hit_bone = None;
     if let Some((drop, weapon_hash)) = sample {
         let victim_max = crate::sync::combat::remote_health(player_id).map(|(_, m)| m);
-        let damage = crate::sync::combat::scale_hit_damage(drop, nominal, victim_max);
+        let mut damage = crate::sync::combat::scale_hit_damage(drop, nominal, victim_max);
         let bone = crate::sync::combat::bone_to_send(copy_last_damage_bone(gt, ctx, ped));
+        // The copy no longer takes the game's critical headshot (flag 209 above): a gun to the
+        // head still kills, as it did when the copy died of it.
+        if crate::sync::combat::body_part(bone) == Some(crate::sync::combat::BodyPart::Head)
+            && crate::sync::combat::is_critical_gun(weapon_hash)
+            && let Some(vmax) = victim_max
+        {
+            damage = damage.max(vmax);
+        }
         let sent = ctx.outbound.send_reliable_event(EventPayload::PlayerHit {
             victim_id: player_id,
             damage,
@@ -4442,9 +4722,15 @@ fn tick_copy_armour(
     apply_invincibility(gt, ped_ctx, ped, ent_id, proofs);
     // 464 = PCF_CanBeAttackedByFriendlyPed (copies share the player's relationship group).
     set_copy_ped_config_flag(gt, ped_ctx.base, ped_ctx.rvas, ent_id, 464, pvp);
+    // 209 = PCF_NoCriticalHits: a headshot killed the copy here at once whatever its health
+    // (0.25.0 test: 8 copies deleted and made again mid-fight). The kill is sent instead.
+    set_copy_ped_config_flag(gt, ped_ctx.base, ped_ctx.rvas, ent_id, 209, true);
     combat.armour_applied(player_id, ped, mode);
     log_line(log, format!("[combat] copy of '{name}' (#{player_id}) {what}"));
 }
+
+/// `ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED(entity)`.
+const HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED: u64 = 0x03C0_D050;
 
 /// Zone owner (0.18.0): health the copy of follower `player_id` lost to anything but us (our
 /// people's bullets) is sent to that follower as `NpcHitPlayer`, then healed back. Our own hits
@@ -4461,7 +4747,9 @@ fn tick_copy_npc_hits(
 ) {
     let Some((cur, max)) = read_ped_health(ctx.title_base, ctx.rvas, ped) else { return };
     let drop = max - cur.max(0.0);
-    if drop < 1.0 {
+    // A dead copy is the player's own death shown here (or one just revived, its copy not made
+    // again yet): never a hit. The 2026-12-18 log: a revived player got 867 more from it.
+    if drop < 1.0 || cur <= 0.0 {
         return;
     }
     // Ours, by timing: the PvP path reports it (and heals the copy).
@@ -4493,7 +4781,22 @@ fn tick_copy_npc_hits(
     if by_us && pvp {
         return; // a PvP hit of ours: tick_copy_combat reports it
     }
-    if !by_us {
+    // Only a person's hit is news: a fall, a crash or a fire on the copy is the copy's own (its
+    // player never had it). The 2026-12-18 log: a parachute landing sent 767 to the player.
+    let by_a_person = !by_us && {
+        use vicelink_game::natives::{self, Arg, rva};
+        let key = |k: &str, d: u64| ctx.rvas.get(k).unwrap_or(d);
+        let h = vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, ped);
+        h.is_some_and(|h| {
+            let any_ped = natives::call(gt, ctx.title_base, key("native.has_entity_been_damaged_by_any_ped", HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED), &[Arg::Handle(h)]).is_some_and(natives::ret_bool);
+            let _ = natives::call(gt, ctx.title_base, key("native.clear_entity_last_damage_entity", rva::CLEAR_ENTITY_LAST_DAMAGE_ENTITY), &[Arg::Handle(h)]);
+            any_ped
+        })
+    };
+    if !by_us && !by_a_person {
+        log_line(log, format!("[combat] copy of player {player_id} lost {drop:.0} to no person (a fall, a crash or a fire here): not sent, healed"));
+    }
+    if by_a_person {
         let drop_u = drop.round().clamp(1.0, f32::from(vicelink_mp_proto::MAX_HIT_DAMAGE)) as u16;
         let victim_max = crate::sync::combat::remote_health(player_id).map(|(_, m)| m);
         let damage = crate::sync::combat::scale_hit_damage(drop_u, combat.copy_nominal_max(player_id, ped, max), victim_max);
@@ -5071,6 +5374,13 @@ fn tick_copy_weapon(
         match give_ped_weapon(gt, ped_ctx, ped, ent_id, want, true) {
             ArmResult::Failed => (false, "failed"),
             r => {
+                // 0.25.1: a copy given a gun holds no rounds for it, so the game swapped heavy guns
+                // (the LMG) out of its hand every 0.5-3.5 s and their shots used the stand-in gun's
+                // muffled sound. The copy never fires on its own (its bullets are ours), so endless
+                // rounds change nothing else.
+                if let Some(h) = handle {
+                    let _ = n("native.set_ped_infinite_ammo_all", rva::SET_PED_INFINITE_AMMO_ALL, &[Arg::Handle(h), Arg::Bool(true)]);
+                }
                 let native = set_in_hand(want);
                 let how = match r {
                     ArmResult::Equipped => "already owned",
@@ -5091,6 +5401,61 @@ fn tick_copy_weapon(
         log_line(log, format!("[weapons] copy of '{name}' (#{player_id}) now holds {want:#x} ({how})"));
     }
 }
+
+/// `PED::GET_PED_PARACHUTE_STATE` (`h -> i32`): 1 opening, 2 open (gliding).
+const GET_PED_PARACHUTE_STATE: u64 = 0x04BC_D4C0;
+/// `TASK::TASK_PARACHUTE(ped, give, instant)`: the copy opens a parachute of its own.
+const TASK_PARACHUTE: u64 = 0x044C_7670;
+/// `PED::FORCE_PED_TO_OPEN_PARACHUTE(ped)`.
+const FORCE_PED_TO_OPEN_PARACHUTE: u64 = 0x04BC_A190;
+
+/// Our player's parachute is open. New in 0.25.0: its first reads run under the crash guard
+/// (read only in the air, so rarely), then it counts as proven for this run.
+fn parachute_open(gt: &GameThread, ped_ctx: &PedContext<'_>, ped: u64) -> bool {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use vicelink_game::natives::{self, Arg};
+    static READS: AtomicU32 = AtomicU32::new(0);
+    let Some(h) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped) else { return false };
+    let read = || {
+        natives::call(gt, ped_ctx.base, ped_ctx.rvas.get("native.get_ped_parachute_state").unwrap_or(GET_PED_PARACHUTE_STATE), &[Arg::Handle(h)])
+            .map(natives::ret_i32)
+            .is_some_and(|s| s == 1 || s == 2)
+    };
+    let n = READS.load(Ordering::Relaxed);
+    if n >= 30 {
+        return read();
+    }
+    let open = crate::crash_guard::run("parachute-read", read);
+    if open.is_some() {
+        READS.store(n + 1, Ordering::Relaxed);
+    }
+    open.unwrap_or(false)
+}
+
+/// The remote player opened a parachute: their copy opens one too (under the crash guard).
+fn open_copy_parachute(gt: &GameThread, ped_ctx: &PedContext<'_>, ped: u64) -> Option<bool> {
+    use vicelink_game::natives::{self, Arg};
+    let h = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped)?;
+    // As the game's own script does it: the task (give one, at once), then forced open.
+    crate::crash_guard::run("remote-parachute", || {
+        let task = natives::call(gt, ped_ctx.base, ped_ctx.rvas.get("native.task_parachute").unwrap_or(TASK_PARACHUTE), &[Arg::Handle(h), Arg::Bool(true), Arg::Bool(true)]).is_some();
+        let open = natives::call(gt, ped_ctx.base, ped_ctx.rvas.get("native.force_ped_to_open_parachute").unwrap_or(FORCE_PED_TO_OPEN_PARACHUTE), &[Arg::Handle(h)]).is_some();
+        task && open
+    })
+}
+
+/// The copy's `GET_PED_PARACHUTE_STATE` (for the log).
+fn copy_parachute_state(gt: &GameThread, ped_ctx: &PedContext<'_>, ped: u64) -> Option<i32> {
+    use vicelink_game::natives::{self, Arg};
+    let h = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped)?;
+    crate::crash_guard::run("remote-parachute", || {
+        natives::call(gt, ped_ctx.base, ped_ctx.rvas.get("native.get_ped_parachute_state").unwrap_or(GET_PED_PARACHUTE_STATE), &[Arg::Handle(h)]).map(natives::ret_i32)
+    })
+    .flatten()
+}
+
+/// Longest a remote shot waits for its gun to be in the copy's hand (a few equip frames).
+const SHOT_HOLD: std::time::Duration = std::time::Duration::from_millis(400);
 
 fn log_line(log: Option<&LogHandle>, msg: impl Into<String>) {
     if let Some(log) = log {
@@ -5314,7 +5679,7 @@ mod tests {
     use crate::net::{NetClient, NetConfig, NetQueues};
     use crate::session::{SessionSnapshot, SessionState, parse_join_target};
     use crate::sync::players::track::{
-        IDLE_SEND_INTERVAL, MIN_INTERP_DELAY_MS, PlayerTrack, PushOutcome, SendCadence,
+        MIN_INTERP_DELAY_MS, PlayerTrack, PushOutcome, SendCadence,
         build_outbound_player_state,
     };
     use crate::sync::world::{self, VehicleCopy};
@@ -5382,7 +5747,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn send_cadence_enforces_30hz_on_change_and_5hz_when_idle() {
+    fn send_cadence_holds_30hz_on_any_frame_rate_moving_or_not() {
         let mut cadence = SendCadence::new(30);
         let t0 = Instant::now();
         let s0 = make_on_foot_state([10.0, 20.0, 5.0], [0.0; 3], 90.0);
@@ -5390,27 +5755,25 @@ mod tests {
         // First sample always sends immediately.
         assert!(cadence.should_send(t0, &s0));
         cadence.mark_sent(t0, s0);
-
-        // Unchanged state at 34 ms (30 Hz period) does NOT send when idle.
-        assert!(!cadence.should_send(t0 + Duration::from_millis(34), &s0));
-        assert!(!cadence.should_send(t0 + Duration::from_millis(199), &s0));
-
-        // Unchanged state at 200 ms (5 Hz heartbeat) DOES send.
-        assert!(cadence.should_send(t0 + IDLE_SEND_INTERVAL, &s0));
-
-        // Changed state before 33.3 ms is rate-limited (no 120 Hz flooding).
-        let s_moved = make_on_foot_state([10.5, 20.0, 5.0], [3.0, 0.0, 0.0], 90.0);
-        assert!(!cadence.should_send(t0 + Duration::from_millis(16), &s_moved));
-
-        // Changed state at >= 34 ms sends immediately at 30 Hz.
-        assert!(cadence.should_send(t0 + Duration::from_millis(34), &s_moved));
-        cadence.mark_sent(t0 + Duration::from_millis(34), s_moved);
-
-        // Flag / discrete state change also triggers at 30 Hz.
-        let mut s_jump = s_moved;
+        // Not before the period (no 120 Hz flooding), standing still or moving.
+        assert!(!cadence.should_send(t0 + Duration::from_millis(16), &s0));
+        // 0.25.0: at 40 frames a second (25 ms) it still sends 30 a second, standing still too
+        // (before: every second frame, 20 a second, and 5 a second when idle).
+        let mut sent = 1;
+        for f in 1..=40u64 {
+            let now = t0 + Duration::from_millis(25 * f);
+            if cadence.should_send(now, &s0) {
+                cadence.mark_sent(now, s0);
+                sent += 1;
+            }
+        }
+        assert!((30..=31).contains(&sent), "{sent} sends in one second");
+        // A jump take-off goes at once, between two scheduled sends.
+        let t1 = t0 + Duration::from_millis(1_000);
+        let mut s_jump = s0;
         s_jump.state_id = PlayerDiscreteState::Jumping;
         s_jump.flags |= pflag::IN_AIR;
-        assert!(cadence.should_send(t0 + Duration::from_millis(68), &s_jump));
+        assert!(cadence.should_send(t1 + Duration::from_millis(10), &s_jump));
     }
 
     #[test]
@@ -5463,7 +5826,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn track_orders_by_seq_and_timestamp_drops_old_and_interpolates_100ms_behind() {
+    fn track_orders_by_seq_and_timestamp_drops_old_and_interpolates_two_updates_behind() {
         let mut track = PlayerTrack::new();
         let t0 = Instant::now();
 
@@ -5502,12 +5865,13 @@ mod tests {
         );
         assert_eq!(track.last_seq(), Some(14));
 
-        // Sample at local_now = 150 ms -> ~100 ms behind = sender time ~1050 ms -> x ≈ 0.50 m.
-        assert!((track.delay_ms() - MIN_INTERP_DELAY_MS).abs() < 1e-3);
+        // Two 33 ms updates behind (0.26.0; 100 ms before): sampled at 150 ms -> x ≈ 1.5 - 10 * d.
+        let d = track.delay_ms();
+        assert!((MIN_INTERP_DELAY_MS..=70.0).contains(&d), "delay {d}");
         let s = track.sample(150.0).expect("sampled");
         assert!(s.snapped, "first sample should mark snapped");
         assert!(!s.extrapolating);
-        assert!((s.state.pos[0] - 0.50).abs() < 0.05, "pos={:?}", s.state.pos);
+        assert!((s.state.pos[0] - (1.5 - d as f32 / 100.0)).abs() < 0.05, "pos={:?}", s.state.pos);
         assert!((s.state.vel[0] - 10.0).abs() < 0.2, "vel={:?}", s.state.vel);
 
         // Second sample advances smoothly without snapping.
@@ -5771,6 +6135,13 @@ mod tests {
                 pos,
                 apply_hide_flags: true,
             }
+        );
+        // 5b. For the first moment (the car's copy being made) the copy stays in sight on foot.
+        assert_eq!(decide_vehicle_seat(&SeatInput { seat_lost_grace: true, ..wait_car }), SeatDecision::OnFoot);
+        assert_eq!(
+            decide_vehicle_seat(&SeatInput { seat_lost_grace: true, currently_hidden: true, ..wait_car }),
+            SeatDecision::HideNearPosition { pos, apply_hide_flags: false },
+            "already hidden: stays hidden"
         );
 
         // 6. Vehicle copy spawns while ped was hidden -> WarpIntoSeat with unhide_first = true.

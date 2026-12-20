@@ -301,6 +301,9 @@ pub struct SkyCameraModule {
     travel_top: Option<Instant>,
     /// A travel set the streaming focus: cleared when the sky is down.
     focus_set: bool,
+    /// A place far outside the map: where we stood before being held at it (put back if it
+    /// never loads).
+    place_home: Option<[f32; 3]>,
     /// First frame Start found no player (0.20.0: Pending ends after [`PENDING_MAX`]).
     pending_since: Option<Instant>,
 }
@@ -316,7 +319,7 @@ fn pending_expired(since: Instant, now: Instant) -> bool {
 
 impl SkyCameraModule {
     pub fn new(logger: Option<LogHandle>) -> Self {
-        Self { logger, phase: Phase::Idle, last_state: i32::MIN, leaving: false, sweep: true, coop: false, travel: None, travel_top: None, focus_set: false, pending_since: None }
+        Self { logger, phase: Phase::Idle, last_state: i32::MIN, leaving: false, sweep: true, coop: false, travel: None, travel_top: None, focus_set: false, place_home: None, pending_since: None }
     }
 
     fn log(&self, ctx: &TickCtx<'_>, msg: String) {
@@ -343,6 +346,19 @@ impl SkyCameraModule {
             leaving: false,
             travel_busy: false,
         }
+    }
+
+    /// Puts us (or the car we drive) at `p`, held still (`freeze`) or let go.
+    fn hold_mover(ctx: &TickCtx<'_>, gt: &GameThread, p: [f32; 3], freeze: bool) {
+        if ctx.rvas.local_player_ped == 0 {
+            return;
+        }
+        let Some(ped) = veh_read::<u64>((ctx.title_base + ctx.rvas.local_player_ped) as usize).filter(|p| (*p as usize) >= USER_MIN_ADDR) else { return };
+        let car = crate::sync::world::with_world(|w| w.local_vehicle.is_some_and(|(_, seat)| seat == 0).then_some(w.local_vehicle_entity)).filter(|c| *c != 0);
+        let Some(h) = get_script_handle(gt, ctx.title_base, ctx.rvas, car.unwrap_or(ped)) else { return };
+        let _ = Self::n(ctx, gt, "native.request_collision_at_coord", switch_rva::REQUEST_COLLISION_AT_COORD, &[Arg::Vec3(p)]);
+        let _ = Self::n(ctx, gt, "native.set_entity_coords_no_offset", rva::SET_ENTITY_COORDS_NO_OFFSET, &[Arg::Handle(h), Arg::Vec3(p), Arg::Bool(true), Arg::Bool(true), Arg::Bool(false), Arg::F32(-1.0)]);
+        let _ = Self::n(ctx, gt, "native.freeze_entity_position", rva::FREEZE_ENTITY_POSITION, &[Arg::Handle(h), Arg::Bool(freeze)]);
     }
 
     /// Where the player stands and faces, or `None` while there is no player ped yet.
@@ -409,6 +425,16 @@ impl SkyCameraModule {
             self.focus_set = true;
         }
         let mut land = t.pos;
+        // A known place (its height is known): the game streams the ground only around where we
+        // are, so we are held just above it while the camera waits up here (the sky far away
+        // never loaded the arcade worlds: "no ground found in 12s").
+        let place = t.need_ground && t.probe_z < 1000.0;
+        if place {
+            if self.place_home.is_none() {
+                self.place_home = Self::player_place(ctx, gt).map(|p| p.0);
+            }
+            Self::hold_mover(ctx, gt, [t.pos[0], t.pos[1], t.pos[2] + 1.0], true);
+        }
         if t.need_ground {
             #[repr(C, align(16))]
             struct V4([f32; 4]);
@@ -430,10 +456,16 @@ impl SkyCameraModule {
                 return;
             } else {
                 self.log(ctx, format!("[sky] travel to {}: no ground found in {:?}; staying here", t.to, ground_wait(&t)));
+                if let Some(home) = self.place_home.take() {
+                    Self::hold_mover(ctx, gt, home, false);
+                }
                 crate::toasts::push(crate::toasts::ToastKind::Warn, "That place did not load: try again", ctx.now);
                 self.travel = None;
                 return;
             }
+        }
+        if self.place_home.take().is_some() {
+            Self::hold_mover(ctx, gt, land, false);
         }
         self.log(ctx, format!("[sky] travel: at the top, jumping to ({:.1}, {:.1}, {:.1})", land[0], land[1], land[2]));
         crate::sync::character::request_teleport(land, t.to);
@@ -559,6 +591,14 @@ impl SyncModule for SkyCameraModule {
         let Some(gt) = ctx.game else { return };
         if ctx.title_base < USER_MIN_ADDR as u64 {
             return;
+        }
+        // A place's travel ended any other way (the session ended, the sky was cut short): we
+        // are never left frozen at it; back where we stood.
+        if self.travel.is_none()
+            && let Some(home) = self.place_home.take()
+        {
+            Self::hold_mover(ctx, gt, home, false);
+            self.log(ctx, "[sky] a place's travel was cut short: back where we stood".to_owned());
         }
         if crate::free_tools::take_waypoint() {
             Self::waypoint(ctx, gt);

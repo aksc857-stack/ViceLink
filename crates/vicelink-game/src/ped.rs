@@ -4217,6 +4217,9 @@ mod tests {
         // Huge error still strictly capped at converge_base_m <= CONVERGE_MAX_STEP_M.
         let c_big = soft_converge(&s, [0.0, 0.0, 0.0], [50.0, 0.0, 5.0], DEFAULT_DT_S).unwrap();
         assert!(c_big.step_m <= CONVERGE_MAX_STEP_M + 1e-5);
+        // 0.25.1: a copy 1 m off at 40 fps is pulled in at ~4 m/s (0.25.0: 1.6 m/s, copies 1-2 m behind).
+        let c_40 = soft_converge(&s, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 1.0 / 40.0).unwrap();
+        assert!(c_40.step_m >= 0.09 && c_40.step_m <= CONVERGE_MAX_STEP_M + 1e-5, "{}", c_40.step_m);
 
         // Hermite midpoint along straight constant-velocity segment.
         let (hp, hv) = hermite(

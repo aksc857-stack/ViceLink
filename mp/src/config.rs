@@ -25,6 +25,8 @@ pub const DEFAULT_DUEL_ACCEPT_KEY_VK: u32 = 0x59;
 pub const DEFAULT_DUEL_DECLINE_KEY_VK: u32 = 0x58;
 /// Default key that takes the Vice Link phone out (`F2`, 0.25.0).
 pub const DEFAULT_PHONE_KEY_VK: u32 = 0x71;
+/// `U`: next seat in the car (0.26.0). Free in LarpCity's default controls.
+pub const DEFAULT_SEAT_KEY_VK: u32 = 0x55;
 /// Default debug key for re-running the Phase 0 skeleton diagnostic probe (`VK_HOME`, off LarpCity F5/F7-F10).
 pub const DEFAULT_SKELETON_PROBE_KEY_VK: u32 = 0x24;
 /// Default debug key for cycling the Phase 1 mirror ped model (`VK_DELETE`, off LarpCity F5/F7-F10).
@@ -213,9 +215,14 @@ pub struct MpConfig {
     pub mod_sounds: bool,
     /// Takes the Vice Link phone out and puts it away (0.25.0).
     pub phone_key: u32,
+    /// Moves our player to the next free seat of the car (0.26.0).
+    pub seat_key: u32,
     /// Lets the game's own phone out on a server (default `false`: its Contacts app closes the
     /// game outside the story). For testing the game's phone only.
     pub game_phone_test: bool,
+    /// The character holds the game's phone while the Vice Link phone is out, ours drawn over
+    /// its screen (default `false` until proven in the game).
+    pub phone_in_hand: bool,
     /// Show other players' names above their heads (default `true`).
     pub nameplates: bool,
     /// Show other players on the map and radar at any distance (default `true`).
@@ -324,7 +331,9 @@ impl Default for MpConfig {
             duel_decline_key: DEFAULT_DUEL_DECLINE_KEY_VK,
             mod_sounds: true,
             phone_key: DEFAULT_PHONE_KEY_VK,
+            seat_key: DEFAULT_SEAT_KEY_VK,
             game_phone_test: false,
+            phone_in_hand: false,
             nameplates: true,
             player_blips: true,
             arabic: false,
@@ -502,6 +511,16 @@ impl MpConfig {
                 "phone_key" => {
                     if let Some(vk) = parse_vk(val) {
                         cfg.phone_key = vk;
+                    }
+                }
+                "seat_key" => {
+                    if let Some(vk) = parse_vk(val) {
+                        cfg.seat_key = vk;
+                    }
+                }
+                "phone_in_hand" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.phone_in_hand = b;
                     }
                 }
                 "game_phone_test" => {
@@ -744,6 +763,10 @@ impl MpConfig {
         ));
         out.push_str(&format!("mod_sounds = {} ; Vice Link's own sounds (countdowns, kills, results, messages)\r\n", self.mod_sounds));
         out.push_str(&format!("phone_key = 0x{:02X} ; {} (the Vice Link phone)\r\n", self.phone_key, vk_display_name(self.phone_key)));
+        out.push_str(&format!("seat_key = 0x{:02X} ; {} (next seat in the car)\r\n", self.seat_key, vk_display_name(self.seat_key)));
+        if self.phone_in_hand {
+            out.push_str("phone_in_hand = true ; the character holds the game's phone while the Vice Link phone is out\r\n");
+        }
         if self.game_phone_test {
             out.push_str("game_phone_test = true ; the game's own phone comes out on a server (testing only: its Contacts app closes the game)\r\n");
         }
@@ -1184,7 +1207,9 @@ mod tests {
             duel_decline_key: 0x4B,
             mod_sounds: false,
             phone_key: 0x50,
+            seat_key: 0x4F,
             game_phone_test: true,
+            phone_in_hand: true,
             nameplates: false,
             player_blips: false,
             // Stays English: loading applies it to the whole overlay (and every test in this run).
@@ -1237,7 +1262,9 @@ mod tests {
         assert!(!reloaded.empty_world);
         assert!(!reloaded.nameplates && !reloaded.player_blips && !reloaded.mod_sounds);
         assert_eq!(reloaded.phone_key, 0x50, "phone_key round-trips");
+        assert_eq!(reloaded.seat_key, 0x4F, "seat_key round-trips");
         assert!(reloaded.game_phone_test, "game_phone_test round-trips");
+        assert!(reloaded.phone_in_hand, "phone_in_hand round-trips");
         assert_eq!(reloaded.chat_key, 0x59, "chat_key = Y round-trips");
         assert_eq!(reloaded.scoreboard_key, 0x09, "scoreboard_key round-trips");
         assert_eq!(super::parse_vk("t"), Some(0x54));

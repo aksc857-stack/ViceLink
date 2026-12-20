@@ -65,7 +65,9 @@ impl Server {
         // area at the next assignment back in it.
         self.npc_area_again(id);
         if zone != WORLD && self.npc_client_any_zone(idx) {
-            self.clients[idx].reliable.enqueue(0, EventPayload::ZoneState { owner_id: 0, followers: 0 });
+            // "Follow nobody": its own zone with no one following (an owner id of 0 does not
+            // encode; in 0.25.0 that held every later event of the session back).
+            self.clients[idx].reliable.enqueue(0, EventPayload::ZoneState { owner_id: id, followers: 0 });
         }
         for i in peers(self, zone) {
             self.show_to(i, idx);
@@ -165,6 +167,29 @@ mod tests {
         let late = Instant::now();
         let _d = join(&mut srv, 4, "Di", all, late);
         assert_eq!(srv.dimension_of(b), 7);
+    }
+
+    /// 0.25.0: opening a race sent the racer a zone owner of 0, which does not encode; every
+    /// later event to that player was held back (no new players, calls or invites all session).
+    #[test]
+    fn a_racer_still_hears_everything_after_the_race_zone() {
+        let t = Instant::now();
+        let mut srv = Server::new(Config { npc_sync: true, ..Config::default() }, t);
+        let all = caps::ALL_V3 | caps::RACE | caps::NPC_SYNC | caps::NPC_FULL;
+        let _a = join(&mut srv, 1, "Ana", all, t);
+        let b = join(&mut srv, 2, "Bo", all, t);
+        let out = srv.set_dimension(b, 0x5243_0001, t);
+        let ev = events(&out, 2);
+        assert!(ev.iter().any(|e| matches!(e.payload, EventPayload::ZoneState { owner_id, followers: 0 } if owner_id == b)), "follow nobody: its own zone: {ev:?}");
+        let out = srv.set_dimension(b, WORLD, t + Duration::from_millis(100));
+        let _ = out;
+        let late = t + Duration::from_millis(200);
+        let out = join(&mut srv, 3, "Cy", all, late);
+        let _ = out;
+        let out = say(&mut srv, 1, 0, "still here", late + Duration::from_millis(50));
+        assert!(events(&out, 2).iter().any(|e| matches!(&e.payload, EventPayload::Chat { text } if text == "still here")), "later events still reach the racer");
+        let i = srv.clients.iter().position(|c| c.id == b).unwrap();
+        assert!(srv.clients[i].reliable.take_refused().is_empty());
     }
 
     #[test]

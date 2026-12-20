@@ -1,6 +1,6 @@
 [package]
 name = "vicelink-mp"
-version = "0.25.0"
+version = "0.26.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
@@ -18,7 +18,7 @@ vicelink-hookhub = { path = "../crates/vicelink-hookhub" }
 vicelink-icons = { path = "../crates/vicelink-icons" }
 vicelink-mp-proto = { path = "../crates/vicelink-mp-proto" }
 vicelink-mp-server = { path = "../mp-server", default-features = false } # no owner scripts in the mod (in-game hosts have none)
-vicelink-mp-ui = { path = "../crates/vicelink-mp-ui" }
+vicelink-mp-ui = { path = "../crates/vicelink-mp-ui", features = ["preview"] }
 vicelink-luau = { path = "../crates/vicelink-luau" } # SixM-style resource client scripts (docs/MODDING.md)
 vicelink-report = { path = "../crates/vicelink-report" }
 serde = { version = "1", features = ["derive"] }

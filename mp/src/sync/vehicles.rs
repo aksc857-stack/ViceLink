@@ -25,6 +25,8 @@
 
 pub mod radio;
 mod car_hits;
+mod car_layer;
+pub mod seat_cycle;
 mod garage;
 mod mission_cars;
 mod park;
@@ -207,6 +209,8 @@ const STATUS_LOG_COOLDOWN: Duration = Duration::from_secs(1);
 /// (`mode == 0`) at night without affecting instant manual toggle (`mode == 1 / 2`) latency.
 const AUTO_LIGHTS_DROP_HOLD: Duration = Duration::from_millis(600);
 
+/// 0.26.0: a car we walk into is looked for this close (the game starts entries a few metres away).
+const ENTRY_SHARE_MAX_M: f32 = 15.0;
 /// How often the local player's last-driven parked vehicle is polled during post-exit grace
 /// so door-shut and lights-off transitions are spotted promptly (~10 Hz).
 pub const POST_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -1883,6 +1887,9 @@ pub struct LocalVehicleInput {
     pub post_exit_lost: bool,
     /// `true` when another ped (`!= local_ped`) currently occupies the vehicle's driver seat.
     pub remote_driver_present: bool,
+    /// 0.26.0: on foot and walking into this car (entity, entity id, model): it is shared now,
+    /// so the others see us get in from the first step, not once we sit.
+    pub entering: Option<(u64, u32, u64)>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1984,6 +1991,8 @@ pub struct VehiclesModule {
     mission_cars: mission_cars::MissionCars,
     garage: garage::Garage,
     car_hits: car_hits::CarHits,
+    car_layer: car_layer::CarLayer,
+    seat_cycle: seat_cycle::SeatCycle,
     /// 0.21.0: the server knows `caps::VEHICLE_PARK` (else the 0.20.0 parked keepalive).
     park_enabled: bool,
     /// Cars we own and nobody drives (see [`park`]).
@@ -2049,6 +2058,8 @@ impl VehiclesModule {
             mission_cars: mission_cars::MissionCars::default(),
             garage: garage::Garage::default(),
             car_hits: car_hits::CarHits::default(),
+            car_layer: car_layer::CarLayer::default(),
+            seat_cycle: seat_cycle::SeatCycle::default(),
             park_enabled: false,
             loose: Vec::new(),
         }
@@ -2222,10 +2233,21 @@ impl VehiclesModule {
         Duration::from_secs_f64(1.0 / f64::from(hz))
     }
 
+    /// `last_send_at` is the scheduled time of the last send, so the rate holds at 30 a second
+    /// on any frame rate (0.25.0: "33 ms since the last" fell on every second frame at ~40 fps).
     #[inline]
     fn is_send_due(&self, now: Instant) -> bool {
         self.last_send_at
-            .is_none_or(|t| now.saturating_duration_since(t) >= self.send_interval())
+            .is_none_or(|t| now + Duration::from_millis(4) >= t + self.send_interval())
+    }
+
+    /// The slot the send at `now` filled: the next on the schedule, or `now` after a stall.
+    fn send_slot(&self, now: Instant) -> Instant {
+        let period = self.send_interval();
+        match self.last_send_at {
+            Some(t) if now.saturating_duration_since(t) < period * 2 => t + period,
+            _ => now,
+        }
     }
 
     /// Deterministic entry point for ingesting a remote `VehicleState` at explicit timestamp `now`
@@ -2498,6 +2520,42 @@ impl VehiclesModule {
         }
     }
 
+    /// 0.26.0: a car nobody shares that we start to walk into is shared now (as a car we just
+    /// left: its state goes out at the grace rate, then it is parked). Getting in as the driver
+    /// keeps the same id; walking away leaves it parked for the others like any car we leave.
+    fn share_on_entry(&mut self, input: &LocalVehicleInput, now: Instant, logger: Option<&LogHandle>) {
+        let Some((entity, entity_id, model)) = input.entering else {
+            world::with_world(|w| w.local_entering_shared = None);
+            return;
+        };
+        if entity == 0 || model == 0 || self.remote_copy_net_id_for_entity(entity).is_some() {
+            return;
+        }
+        // Already sent: the car we just left or the one we already shared on this walk.
+        if let Some(g) = self.post_exit_grace.as_ref() {
+            if g.entity == entity {
+                world::with_world(|w| w.local_entering_shared = Some((g.net_id, entity)));
+                return;
+            }
+            // The car we just left is still sent fast: it is parked first (never cut short).
+            if !g.is_parked() {
+                return;
+            }
+        }
+        let known = self.local_entity_ids.contains_key(&entity);
+        let net_id = self.resolve_or_assign_local_net_id(entity, entity_id, model, logger);
+        self.start_post_exit_grace(
+            ActiveLocalDriver { net_id, entity, entity_id, model, last_doors_mask: None, last_status_flags: None },
+            now,
+            logger,
+        );
+        world::with_world(|w| w.local_entering_shared = Some((net_id, entity)));
+        self.log_info(
+            logger,
+            format!("[sync_vehicles] getting into car net_id={net_id:#x} ({}): shared from the first step", if known { "known" } else { "new" }),
+        );
+    }
+
     fn stop_post_exit_grace(&mut self, reason: PostExitStopReason, logger: Option<&LogHandle>) {
         if let Some(grace) = self.post_exit_grace.take() {
             self.local_looks_tracker.forget_parked();
@@ -2656,6 +2714,7 @@ impl VehiclesModule {
                 w.local_vehicle = None;
                 w.local_vehicle_entity = 0;
             });
+            self.share_on_entry(input, now, logger);
             self.step_post_exit_grace(input, outbound, now, logger);
             return;
         }
@@ -2976,7 +3035,7 @@ impl VehiclesModule {
             }
             if state.is_valid() {
                 let _ = outbound.send_vehicle_state(state);
-                self.last_send_at = Some(now);
+                self.last_send_at = Some(self.send_slot(now));
                 self.counters.states_out += 1;
             }
         }
@@ -3708,6 +3767,26 @@ impl VehiclesModule {
     // Live game-thread tick helpers (only invoked when `ctx.game == Some(gt)`)
     // -----------------------------------------------------------------------
 
+    /// The car the local ped is walking into (`GET_VEHICLE_PED_IS_ENTERING`), found among the
+    /// live cars within [`ENTRY_SHARE_MAX_M`] by its script handle.
+    fn read_entering_car(&self, gt: &GameThread, base: u64, rvas: &RvaTable, local_ped: u64, here: [f32; 3]) -> Option<(u64, u32, u64)> {
+        use vicelink_game::natives::{self, Arg, ret_handle, rva};
+        let me = get_script_handle(gt, base, rvas, local_ped)?;
+        let f = rvas.get("native.get_vehicle_ped_is_entering").unwrap_or(rva::GET_VEHICLE_PED_IS_ENTERING);
+        let want = natives::call(gt, base, f, &[Arg::Handle(me), Arg::Bool(false)]).map(ret_handle)?;
+        if !want.is_valid() {
+            return None;
+        }
+        let pool = self.pools.vehicles.as_ref()?;
+        pool.iter_live()
+            .filter(|e| {
+                read_position_in_slab(&pool.slab, e.ptr, rvas)
+                    .is_some_and(|p| ((p[0] - here[0]).powi(2) + (p[1] - here[1]).powi(2) + (p[2] - here[2]).powi(2)).sqrt() <= ENTRY_SHARE_MAX_M)
+            })
+            .find(|e| get_script_handle(gt, base, rvas, e.ptr as u64) == Some(want))
+            .map(|e| (e.ptr as u64, e.entity_id, e.model_hash64))
+    }
+
     fn read_local_game_input(
         &mut self,
         gt: &GameThread,
@@ -3749,6 +3828,9 @@ impl VehiclesModule {
             0
         };
         out.vehicle_entity = cur_veh;
+        if cur_veh == 0 && local_ped != 0 {
+            out.entering = self.read_entering_car(gt, base, rvas, local_ped, out.local_pos);
+        }
 
         if cur_veh == 0 || local_ped == 0 {
             self.local_cached_veh = 0;
@@ -5021,6 +5103,7 @@ impl SyncModule for VehiclesModule {
         self.local_entity_ids.clear();
         self.local_doors_open.clear();
         self.door_echo = None;
+        self.car_layer.reset();
         self.caretake = None;
         self.remote_passenger_of.clear();
         self.resume_adopt = None;
@@ -5110,6 +5193,7 @@ impl SyncModule for VehiclesModule {
         self.local_entity_ids.clear();
         self.local_doors_open.clear();
         self.door_echo = None;
+        self.car_layer.reset();
         self.caretake = None;
         self.remote_passenger_of.clear();
         self.resume_adopt = None;
@@ -5177,6 +5261,16 @@ impl SyncModule for VehiclesModule {
                 }
             }
             InboundMsg::ReliableEvent(ev) => {
+                if let EventPayload::Unknown { tag, .. } = ev.payload
+                    && tag == vicelink_mp_proto::layer::tag::SERVER_OK
+                    && ev.sender_id == 0
+                {
+                    world::with_world(|w| w.layer_ok = true);
+                    self.log_info(None, "[layer] this server passes on tyres, locks, jacks and action counts".to_string());
+                }
+                if let Some(lev) = vicelink_mp_proto::layer::LayerEvent::from_payload(&ev.payload) {
+                    self.on_car_layer_event(ev.sender_id, lev, None);
+                }
                 if let EventPayload::VehicleLooks(ref vlooks) = ev.payload {
                     let _ = self.on_vehicle_looks_at(ev.sender_id, vlooks.clone());
                 }
@@ -5213,6 +5307,7 @@ impl SyncModule for VehiclesModule {
     fn on_roster_change(&mut self, change: &RosterChange, _roster: &[RosterPlayer]) {
         match *change {
             RosterChange::Joined { player_id, .. } => {
+                self.car_layer.resend_all();
                 if self.looks_enabled && player_id != 0 && player_id != self.local_player_id {
                     self.local_looks_tracker.on_newcomer_joined(Instant::now());
                 }
@@ -5290,6 +5385,10 @@ impl SyncModule for VehiclesModule {
                 ctx.logger,
             );
 
+            // Seat key (0.26.0): the next free seat of our car.
+            let speed = local_input.snapshot.as_ref().map_or(0.0, |s| vicelink_mp_proto::vec3_len(s.lin_vel));
+            self.step_seat_cycle_game(gt, ctx.title_base, ctx.rvas, local_input.local_ped, local_input.vehicle_entity, speed, ctx.now, ctx.logger);
+
             // Pause care (0.21.0): a paused owner's car we keep going.
             self.step_caretake_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, ctx.now, ctx.logger);
             // Parked cars (0.21.0): ours nobody drives, sent while they move, watched while parked.
@@ -5299,6 +5398,8 @@ impl SyncModule for VehiclesModule {
             self.step_garage_game(gt, ctx.title_base, ctx.rvas, &local_input, ctx.outbound, ctx.now, ctx.logger);
             // Bullets on car copies hurt the owner's real car (0.19.0).
             self.step_car_hits_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, local_input.local_ped, local_input.vehicle_entity, ctx.now, ctx.logger);
+            // Tyres and locks of shared cars (0.26.0).
+            self.step_car_layer_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, ctx.now, ctx.logger);
 
             // Zone owner: share the street cars around us (0.18.0).
             self.step_world_cars_game(gt, ctx.title_base, ctx.rvas, ctx.outbound, local_input.vehicle_entity, ctx.now, ctx.logger);
@@ -6747,6 +6848,34 @@ mod tests {
         let mut evs = Vec::new();
         queues.outbound_events.drain_into(&mut evs, 32);
         evs.into_iter().filter_map(|e| if let crate::net::OutboundEvent::Reliable(p) = e { Some(p) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_car_we_walk_into_is_shared_from_the_first_step_and_keeps_its_id_when_we_drive() {
+        world::clear();
+        let mut m = VehiclesModule::new(None);
+        m.on_session_start(&start_info(2));
+        let queues = Arc::new(NetQueues::new());
+        let outbound = queues.outbound_sender();
+        let t0 = Instant::now();
+        let (veh, model) = (0x4000_0000u64, 0x9861_6824_B640_027Au64);
+        let snap = sample_snapshot(veh, model, GameVehicleClass::Road);
+        let walk = LocalVehicleInput { local_ped: 0x2000_0000, entering: Some((veh, snap.entity_id, model)), ..LocalVehicleInput::default() };
+        m.step_local_input(&walk, &outbound, t0, 0, None, None);
+        let id = m.post_exit_grace().map(|g| g.net_id).expect("shared at the first step");
+        assert_eq!(world::with_world(|w| w.local_entering_shared), Some((id, veh)));
+        // Walking on: still the same share, no second id.
+        m.step_local_input(&walk, &outbound, t0 + Duration::from_millis(100), 0, None, None);
+        assert_eq!(m.post_exit_grace().map(|g| g.net_id), Some(id));
+        // Seated as the driver: the same id is driven.
+        let drv = LocalVehicleInput { local_ped: 0x2000_0000, vehicle_entity: veh, seat: Some(0), snapshot: Some(snap), ..LocalVehicleInput::default() };
+        m.step_local_input(&drv, &outbound, t0 + Duration::from_secs(2), 0, None, None);
+        assert_eq!(m.active_driver_net_id(), Some(id));
+        assert!(m.post_exit_grace().is_none());
+        // On foot, not walking into anything: nothing is marked.
+        let foot = LocalVehicleInput { local_ped: 0x2000_0000, ..LocalVehicleInput::default() };
+        m.step_local_input(&foot, &outbound, t0 + Duration::from_secs(3), 0, None, None);
+        assert_eq!(world::with_world(|w| w.local_entering_shared), None);
     }
 
     #[test]
